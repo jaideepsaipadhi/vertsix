@@ -4691,6 +4691,15 @@ def test_cftp_matches_brute_force_at_six_distinct_weights():
     measure, and scores it with a chi-square over all 42 configurations rather
     than a max-deviation bound.
 
+    Two statistics are computed from the one histogram: the chi-square over
+    all 42 configurations, and a z-score on each of the six mean vertex
+    densities. The second is what carries the power against a wrong weight,
+    and it is free.
+
+    It also measures its own power, by scoring samples drawn from a measure
+    5% off in one weight and requiring that they be rejected. An exactness
+    test that cannot fail is the failure mode this suite has actually had.
+
     (A genuine relabelling WITHIN a pair stays invisible to any distributional
     test, and provably so: under DWBC #a1=#a2, #b1=#b2 and #c1-#c2=n, so every
     configuration's weight is (a1a2)^#a1 (b1b2)^#b1 (c1c2)^#c2 times the
@@ -4711,30 +4720,84 @@ def test_cftp_matches_brute_force_at_six_distinct_weights():
     assert len(cfgs) == 42, f"n=4 DWBC has 42 states, got {len(cfgs)}"
     keys = {c.astype(np.int64).tobytes(): i for i, c in enumerate(cfgs)}
 
-    N = 6000
-    counts = np.zeros(len(cfgs))
-    for seed in range(N):
-        H, _ = cftp_sample(n, w, master_seed=777000 + seed)
-        k = keys.get(np.asarray(H, dtype=np.int64).tobytes())
-        assert k is not None, "CFTP produced a configuration outside the state space"
-        counts[k] += 1
-
-    expected = probs * N
-    assert expected.min() > 5.0, (
-        f"chi-square needs every expected count above 5, min is "
-        f"{expected.min():.2f} -- raise N")
-    chi2 = float(((counts - expected) ** 2 / expected).sum())
+    N = 60000
     dof = len(cfgs) - 1
-    try:
-        from scipy.stats import chi2 as chi2_dist
-        p = float(chi2_dist.sf(chi2, dof))
-    except ImportError:
-        # Wilson-Hilferty normal approximation, accurate to ~1e-3 here
-        z = ((chi2 / dof) ** (1/3) - (1 - 2/(9*dof))) / math.sqrt(2/(9*dof))
-        p = 0.5 * math.erfc(z / math.sqrt(2))
+
+    # Mean vertex counts per type, exactly, and their standard deviations.
+    # These come out of the same histogram the chi-square uses, so the second
+    # statistic below is free.
+    TYPES = ("a1", "a2", "b1", "b2", "c1", "c2")
+    tab = np.array([[classify_vertices(H, n).get(t, 0) for t in TYPES]
+                    for H in cfgs], dtype=float)
+    mu = probs @ tab
+    sd = np.sqrt(np.maximum(probs @ (tab ** 2) - mu ** 2, 0.0))
+
+    def score(sample_weights, seed0):
+        """Draw N samples from sample_weights and score them against the exact
+        law of w, two ways. Passing sample_weights != w is how the test
+        measures its own power: those samples come from a different measure.
+
+        Returns (chi-square p-value, largest |z| over the six vertex
+        densities)."""
+        counts = np.zeros(len(cfgs))
+        for seed in range(N):
+            H, _ = cftp_sample(n, sample_weights, master_seed=seed0 + seed)
+            k = keys.get(np.asarray(H, dtype=np.int64).tobytes())
+            assert k is not None, (
+                "CFTP produced a configuration outside the state space")
+            counts[k] += 1
+
+        expected = probs * N
+        assert expected.min() > 5.0, (
+            f"chi-square needs every expected count above 5, min is "
+            f"{expected.min():.2f} -- raise N")
+        stat = float(((counts - expected) ** 2 / expected).sum())
+        try:
+            from scipy.stats import chi2 as chi2_dist
+            pval = float(chi2_dist.sf(stat, dof))
+        except ImportError:
+            # Wilson-Hilferty normal approximation, accurate to ~1e-3 here
+            t = ((stat / dof) ** (1/3) - (1 - 2/(9*dof))) / math.sqrt(2/(9*dof))
+            pval = 0.5 * math.erfc(t / math.sqrt(2))
+
+        obs = (counts @ tab) / N
+        se = np.where(sd > 0, sd / math.sqrt(N), 1.0)
+        return pval, float(np.max(np.abs((obs - mu) / se)))
+
+    p, zmax = score(w, 777000)
     assert p > 1e-3, (
         f"CFTP does not reproduce the exact measure at asymmetric weights: "
-        f"chi2={chi2:.1f} on {dof} dof, p={p:.2e}")
+        f"chi-square p={p:.2e} on {dof} dof")
+    assert zmax < 5.0, (
+        f"the sampled vertex densities are off: largest |z| over the six "
+        f"types is {zmax:.2f}")
+
+    # And the test must be able to fail. N used to be 6000, at which a 10%
+    # error in a single weight scored chi-square p = 2.6e-3 and a 5% error
+    # p = 0.026 -- neither distinguishable from noise by the threshold above,
+    # and a 2% error was invisible. That is the shape of the bug this suite's
+    # header records as having passed every exactness test.
+    #
+    # The density statistic is what carries the power. A wrong weight moves
+    # the vertex densities directly -- d log Z / d log c1 = E[#c1] -- so the
+    # sample means resolve it far better than a 42-cell chi-square, which
+    # spends most of its degrees of freedom on rare configurations. Measured
+    # at N = 60000 against a c1 error: 5% gives |z| = 9.2 where chi-square
+    # gives p = 1.2e-11, and 2% gives |z| = 4.7 where chi-square gives
+    # p = 3.3e-3.
+    #
+    # Planting the error in _weight_table and running this test confirms it:
+    # 5% and 2% both fail, 1% passes. So the sensitivity is about 2% in one
+    # weight, against "not even 10% reliably" before. The assertion below is
+    # set at 5%, with margin, so it states a property that holds rather than
+    # one that only just holds.
+    perturbed = dict(w)
+    perturbed["c1"] = w["c1"] * 1.05
+    bad_p, bad_z = score(perturbed, 999000)
+    assert bad_z > 7.0 and bad_p < 1e-6, (
+        f"the exactness check cannot see a 5% error in c1: chi-square "
+        f"p={bad_p:.2e}, largest density |z|={bad_z:.2f}. Whatever it is now "
+        f"testing, it is not that the measure is right -- raise N.")
 
 
 def test_delta_is_bounded_by_one_half_inside_the_monotone_region():
