@@ -18,6 +18,15 @@ from __future__ import annotations
 
 import numpy as np
 
+# Optional C accelerator. Imported defensively: it compiles on first use, and
+# nothing it can fail at -- missing compiler, read-only cache, unknown
+# platform -- may stop this module importing. _csweep is None only if the
+# module itself is absent or broken.
+try:
+    from . import _csweep
+except Exception:  # pragma: no cover - import must never be fatal
+    _csweep = None
+
 # The (l,t,b,r) -> label map lives in domains.FACE, which is the single
 # source for it; _weight_table below is the only encoding of it in this
 # module. An unused copy used to sit here, and after the b1/b2 correction it
@@ -310,14 +319,49 @@ def cftp_sample(n, weights, master_seed=None, initial_T=None, max_T=1 << 20,
     T, attempts, violations = initial_T, 0, 0
     while T <= max_T:
         attempts += 1
-        Hlo = extremal_height(n, "lo")
-        Hhi = extremal_height(n, "hi")
+        Hlo = np.ascontiguousarray(extremal_height(n, "lo"))
+        Hhi = np.ascontiguousarray(extremal_height(n, "hi"))
+
+        # Three tiers, fastest first. All three are bit-for-bit identical to
+        # the numpy reference -- they consume the same random values at the
+        # same positions -- so the choice is purely about speed.
+        #
+        # END-TO-END through this function at Delta=-1, from
+        # experiments/bench_sweep.py, which reproduces the table:
+        #
+        #        n   sweeps     numpy     numba        C    C vs numpy
+        #       16      256     0.24s     0.01s    0.01s        21x
+        #       32     1024     1.05s     0.06s    0.08s        12x
+        #       64    16384    10.71s     1.42s    2.00s         5x
+        #      128    65536    82.70s        --   29.90s         2.8x
+        #
+        # These are deliberately NOT the per-sweep kernel numbers, which are
+        # roughly twice as flattering (49x at n=16, 12x at n=64): that loop is
+        # cache-hot and reuses a handful of random fields, where the real one
+        # allocates a fresh (n+1)^2 field per iteration and drives two chains
+        # that are far apart. The speedup shrinks with n because the kernel
+        # stops being the whole story -- at n=128 generating the random field
+        # is already 30% of each iteration, so the sweep backend can no longer
+        # be worth more than about 3x there.
+        #
+        # numba stays preferred because it is still 1.2-2x ahead of C. But it
+        # is an optional heavy dependency and in practice usually absent --
+        # it was absent in the environment the C path was written in -- so
+        # the middle tier is what most installs actually get.
         idx_tuple = tuple(colour_idx) if _HAS_NUMBA else None
+        sweep_lo = sweep_hi = None
+        if not _HAS_NUMBA and _csweep is not None and _csweep.available():
+            sweep_lo = _csweep.Sweeper(Hlo, tbl, colour_idx, size).sweep
+            sweep_hi = _csweep.Sweeper(Hhi, tbl, colour_idx, size).sweep
+
         for k in range(T, 0, -1):
             rnd = _rand_field(master_seed, k, Hlo.shape)
             if _HAS_NUMBA:
                 _sweep_compiled(Hlo.ravel(), tbl, rnd.ravel(), idx_tuple, size)
                 _sweep_compiled(Hhi.ravel(), tbl, rnd.ravel(), idx_tuple, size)
+            elif sweep_lo is not None:
+                sweep_lo(rnd)
+                sweep_hi(rnd)
             else:
                 Hlo = _sweep(Hlo, tbl, rnd, colour_idx, size)
                 Hhi = _sweep(Hhi, tbl, rnd, colour_idx, size)

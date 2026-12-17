@@ -1759,42 +1759,154 @@ def test_poll_loop_tolerates_transient_failures():
         "poll interval does not back off as the job ages")
 
 
-def test_compiled_sweep_matches_numpy_exactly():
-    """The optional compiled sweep must be the SAME computation, not an
-    approximation: it consumes the same random values at the same positions,
-    so for a given seed it must reproduce the numpy result bit for bit.
+def test_every_sweep_backend_matches_numpy_exactly():
+    """All accelerated sweeps must be the SAME computation as numpy, not an
+    approximation: each consumes the same random values at the same positions,
+    so for a given seed each must reproduce the numpy result bit for bit and
+    coalesce at the same sweep.
 
-    Measured speedups: 76x at n=40, 30x at n=80, 16x at n=128; end to end
-    n=80 at Delta=-3 went from 52s to 5.9s at the same 16384 sweeps.
-    numba is optional -- without it the numpy path is used and remains the
-    reference.
+    There are three tiers now -- numba, the compiled C sweep, numpy -- and
+    this test covers each against numpy independently, skipping only the tiers
+    that are actually absent. The previous version tested numba alone and
+    skipped entirely without it, which left the whole fast path unverified on
+    any machine that had not installed an optional extra.
+
+    It also had a trap that the C tier introduced. The old test obtained "the
+    numpy path" by setting _HAS_NUMBA = False, which now selects C instead, so
+    it would have compared numba against C while reporting that it had
+    compared numba against numpy -- passing, and checking something other than
+    what it said. Both flags are forced here, and the helper is the only way
+    the test reaches a backend.
+
+    Speeds are not asserted; experiments/bench_sweep.py measures them.
     """
     import pytest
 
     import sixvertex.cftp_exact as ce
-    if not ce._HAS_NUMBA:
-        # pytest.skip, not a bare return. A bare return here reported PASS,
-        # so on any machine without numba -- it is an optional extra -- the
-        # claim that the compiled sweep is bit-for-bit identical to the numpy
-        # reference was being reported as verified while nothing ran. Two
-        # other tests in this file had the same shape and were converted
-        # earlier; this was the straggler.
-        pytest.skip("numba is not installed; nothing to compare the numpy "
-                    "reference against")
 
-    w = dict(a1=1., a2=1., b1=1., b2=1.,
-             c1=math.sqrt(8), c2=math.sqrt(8))
-    for seed in range(4):
-        ce._HAS_NUMBA = True
-        A, ia = ce.cftp_sample(16, w, master_seed=seed)
-        ce._HAS_NUMBA = False
-        B, ib = ce.cftp_sample(16, w, master_seed=seed)
-        ce._HAS_NUMBA = True
-        assert np.array_equal(A, B), (
-            f"compiled and numpy sweeps disagree at seed {seed}")
-        assert ia["sweeps"] == ib["sweeps"], (
-            "compiled path coalesces at a different time; the randomness is "
-            "not being consumed identically")
+    def sample(backend, n, w, seed):
+        """cftp_sample with exactly one backend enabled.
+
+        The flags are swapped and put back rather than the module reloaded.
+        importlib.reload rebinds every function in the module to a NEW object
+        while sixvertex/__init__.py still holds the old one, so a later test
+        asserting `sixvertex.cftp_sample is cftp_exact.cftp_sample` failed
+        with two functions of the same name at different addresses -- a
+        failure a thousand lines away from the test that caused it.
+        """
+        saved = (ce._HAS_NUMBA, ce._csweep)
+        try:
+            if backend != "numba":
+                ce._HAS_NUMBA = False
+            if backend != "c":
+                ce._csweep = None
+            return ce.cftp_sample(n, w, master_seed=seed)
+        finally:
+            ce._HAS_NUMBA, ce._csweep = saved
+
+    original_flags = (ce._HAS_NUMBA, ce._csweep)
+    have_numba = ce._HAS_NUMBA
+    have_c = ce._csweep is not None and ce._csweep.available()
+    if not (have_numba or have_c):
+        pytest.skip("neither numba nor the compiled C sweep is available; "
+                    "there is no accelerated path to compare against numpy")
+
+    weights = [
+        dict(a1=1., a2=1., b1=1., b2=1., c1=math.sqrt(8), c2=math.sqrt(8)),
+        dict(a1=1., a2=1., b1=1., b2=1., c1=1., c2=1.),
+        dict(a1=1.3, a2=0.8, b1=0.9, b2=1.1, c1=2.0, c2=1.7),
+    ]
+    # sample() restores the flags itself, including on failure. An earlier
+    # version restored only on success, and a failing assertion then left
+    # _csweep = None so the kernel test that follows SKIPPED instead of
+    # running -- one failure silently masking the next.
+    tested = []
+    try:
+        for backend, present in (("numba", have_numba), ("c", have_c)):
+            if not present:
+                continue
+            tested.append(backend)
+            for wi, w in enumerate(weights):
+                for seed in range(3):
+                    A, ia = sample(backend, 16, w, seed)
+                    B, ib = sample("numpy", 16, w, seed)
+                    assert np.array_equal(A, B), (
+                        f"{backend} and numpy sweeps disagree at "
+                        f"weights[{wi}], seed {seed}: "
+                        f"{int((A != B).sum())} sites differ")
+                    assert ia["sweeps"] == ib["sweeps"], (
+                        f"{backend} coalesces at {ia['sweeps']} sweeps "
+                        f"against numpy's {ib['sweeps']}; the randomness is "
+                        f"not being consumed identically")
+    finally:
+        # sample() restores per call; confirm the module really is back as
+        # found, so a leak here cannot quietly disable a later test.
+        assert (ce._HAS_NUMBA, ce._csweep) == original_flags, (
+            f"backend flags leaked: left {(ce._HAS_NUMBA, ce._csweep)!r}, "
+            f"found {original_flags!r}")
+
+    assert tested, "no backend was actually exercised"
+
+
+def test_the_c_sweep_kernel_is_bitwise_identical_including_zero_weights():
+    """Kernel-level identity, where the end-to-end backend test cannot reach.
+
+    cftp_sample compares whole samples, and a whole sample is a coarse probe:
+    a difference in the update only shows up if it survives to coalescence.
+    Three of five mutations planted in the C kernel passed that test. Two of
+    them are genuinely unreachable -- the 0.5 tie-break needs tot == 0, and
+    `<` versus `<=` needs rf[p] to equal pu exactly -- but the third was the
+    flippability check, and deleting it really is undetectable at strictly
+    positive weights, for the reason given in _sweep.c: the illegal branch
+    scores 0 and the site is written back unchanged.
+
+    It becomes very detectable at b1 = b2 = 0, where the VALID branch of a
+    non-flippable site also scores 0, tot collapses to 0, and the tie-break
+    overwrites the site at random -- 145 corrupted sites in one sweep at
+    n = 16. Those weights are not contrived: b1b2 = 0 <= c1c2 satisfies the
+    monotone region, so cftp_sample accepts them.
+
+    So this compares the two kernels sweep by sweep on raw bit patterns,
+    across weight sets that include the degenerate ones, which is what makes
+    the dropped check fail here.
+    """
+    import pytest
+
+    import sixvertex.cftp_exact as ce
+
+    cs = ce._csweep
+    if cs is None or not cs.available():
+        pytest.skip(f"the compiled C sweep is unavailable "
+                    f"({cs.status() if cs else 'module missing'})")
+
+    weights = {
+        "uniform": dict(a1=1., a2=1., b1=1., b2=1., c1=1., c2=1.),
+        "delta -3": dict(a1=1., a2=1., b1=1., b2=1.,
+                         c1=math.sqrt(8), c2=math.sqrt(8)),
+        "asymmetric": dict(a1=1.3, a2=0.8, b1=0.9, b2=1.1, c1=2.0, c2=1.7),
+        "b1=b2=0": dict(a1=1., a2=1., b1=0., b2=0., c1=2., c2=2.),
+        "a1=0": dict(a1=0., a2=1., b1=1., b2=1., c1=2., c2=2.),
+    }
+    rng = np.random.default_rng(20261217)
+    compared = 0
+    for name, w in weights.items():
+        tbl = ce._weight_table(w)
+        for n in (8, 16, 33):
+            colour_idx, size = ce._colour_indices(n)
+            H0 = np.ascontiguousarray(ce.extremal_height(n, "lo"))
+            A, B = H0.copy(), H0.copy()
+            sweeper = cs.Sweeper(B, tbl, colour_idx, size)
+            for step in range(8):
+                rnd = np.ascontiguousarray(rng.random((size, size)))
+                ce._sweep(A, tbl, rnd, colour_idx, size)
+                sweeper.sweep(rnd)
+                compared += 1
+                # uint64 view: equality on the bit patterns, not on floats
+                assert np.array_equal(A.view(np.uint64), B.view(np.uint64)), (
+                    f"C kernel differs from numpy at weights {name!r}, n={n}, "
+                    f"sweep {step}: {int((A != B).sum())} of {A.size} sites")
+
+    assert compared == len(weights) * 3 * 8, compared
 
 
 def test_adaptive_start_saves_work_without_changing_the_law():
