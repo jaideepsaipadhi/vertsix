@@ -10095,9 +10095,10 @@ def test_the_sixteen_entry_table_matches_the_face_arithmetic():
 
 
 def test_every_scan_path_agrees_with_the_numpy_sweep():
-    """Three code paths perform a sweep in the fast tier -- the flat
-    class-by-class transcription, the parity-split scalar loop, and the AVX2
-    loop -- and all three must equal the numpy reference bit for bit.
+    """Several code paths perform a sweep in the fast tier -- the flat
+    class-by-class transcription, and the parity-split loop at every vector
+    width compiled in (scalar, AVX2, AVX-512) -- and all of them must equal
+    the numpy reference bit for bit.
 
     The vector path is exact by construction, not approximately: the only
     operations a scan performs are equality and ordering comparisons on
@@ -10131,14 +10132,16 @@ def test_every_scan_path_agrees_with_the_numpy_sweep():
             for k in range(12, 0, -1):
                 rnd = _rand_field(55, k, H.shape)
                 want = _sweep(H.copy(), tbl, rnd, colour_idx, size).ravel()
-                for name, use_avx in (("flat", None), ("split-scalar", False),
-                                      ("split-avx", True)):
+                paths = [("flat", None)]
+                paths += [(f"split-level-{lv}", lv)
+                          for lv in range(_csweep2.simd_level() + 1)]
+                for name, level in paths:
                     got = H.copy().ravel()
                     field = np.ascontiguousarray(rnd.ravel())
-                    if use_avx is None:
+                    if level is None:
                         _csweep2.scan_flat(got, pu, n, field)
                     else:
-                        _csweep2.scan_split_flat(got, pu, n, field, use_avx)
+                        _csweep2.scan_split_flat(got, pu, n, field, level)
                     compared += 1
                     assert (want.view(np.uint64)
                             == got.view(np.uint64)).all(), (

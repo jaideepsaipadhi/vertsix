@@ -73,7 +73,7 @@
  *
  * Measured per chain: 88.2 -> 15.9 us at n = 128, 29.5 -> 4.8 us at n = 64.
  *
- * 4. THE LOOP, AND TWO CORES                              (30 us -> ~15 us)
+ * 4. THE LOOP, AND THE FILL                           (20.9 us -> 18.3 us)
  *
  * The shipped tier returned to Python once per sweep to build a SeedSequence, a
  * Generator and an (n+1)^2 array, then made two ctypes calls. Here Python
@@ -81,15 +81,10 @@
  * and hands over the whole schedule, so the k-loop runs entirely in C and
  * allocates nothing per sweep.
  *
- * Within a sweep the lo and hi chains are independent -- they share the random
- * field and touch disjoint memory -- so they run on separate threads. The fill
- * is sequential in itself, an LCG being what it is, but the stream can be
- * entered anywhere, so each thread jumps to the start of its own half.
- *
- * With the scan down to 16 us the fill is now the larger term, and it is near
- * its floor: 1.8 ns per double is about five cycles, which is what one 128-bit
- * multiply-add costs. Beating it would mean leaving numpy's stream, which would
- * invalidate every recorded seed, so it is left alone.
+ * Once the scan was vectorised the fill became the larger term, so it is
+ * vectorised too: see the block above fill_split_range. It stays numpy's own
+ * PCG64 stream -- leaving it would invalidate every recorded seed -- and a test
+ * checks the result against rng.random on raw bit patterns.
  *
  * 5. STOPPING THE SECOND CHAIN EARLY
  *
@@ -139,7 +134,7 @@
 #include <omp.h>
 #endif
 
-#ifdef __AVX2__
+#if defined(__AVX2__) || defined(__AVX512F__)
 #include <immintrin.h>
 #endif
 
@@ -257,8 +252,9 @@ void sixvertex_scan_flat(double *H, const double *pu, i64 n, const double *rf) {
 /* ------------------------------------------------- parity-split layout */
 
 /* Row stride of each parity array: half the columns, plus slack so that a
- * four-wide load starting at the last site cannot run off the end. */
-i64 sixvertex_row_stride(i64 n) { return (n / 2) + 8; }
+ * wide load starting at the last site cannot run off the end. Sized for the
+ * widest kernel here (eight doubles), not the narrowest. */
+i64 sixvertex_row_stride(i64 n) { return (n / 2) + 16; }
 
 void sixvertex_split(const double *H, i64 n, double *A0, double *A1) {
     const i64 size = n + 1, Wp = sixvertex_row_stride(n);
@@ -300,6 +296,80 @@ void sixvertex_merge(double *H, i64 n, const double *A0, const double *A1) {
  * without a jump: `cur` is always the state whose output is the next index, so
  * the per-row tail just single-steps it.
  */
+
+#ifdef __AVX512F__
+/* ---------------------------------------------- vectorised PCG64 ------
+ *
+ * Eight cursors eight apart, advanced together. The 128-bit multiply has no
+ * AVX-512 instruction, so it is built from 32-bit limb products; the xsl_rr
+ * output rotate is vprorvq and the conversion to double is vcvtuqq2pd, both
+ * of which do exist. This is the same stream, lane b emitting exactly the
+ * indices congruent to b: the composition (M^8, C_8) is the exact eight-step
+ * composition of the recurrence, and a test checks the result against
+ * numpy's rng.random bit for bit.
+ *
+ * Measured 1.67 -> 0.94 ns per double against one scalar cursor. Two vectors
+ * (sixteen cursors) reach 0.75 by giving the multiply two independent
+ * dependency chains, but one vector is what the per-row structure below can
+ * re-seed cheaply, and the fill is no longer the dominant term once it is
+ * this fast.
+ */
+#define MASK32_512 _mm512_set1_epi64(0xffffffffLL)
+
+/* full 64x64 -> 128 per lane, from 32-bit limb products */
+static inline void v_mul64(__m512i a, __m512i b, __m512i *hi, __m512i *lo) {
+    const __m512i a0 = _mm512_and_si512(a, MASK32_512);
+    const __m512i a1 = _mm512_srli_epi64(a, 32);
+    const __m512i b0 = _mm512_and_si512(b, MASK32_512);
+    const __m512i b1 = _mm512_srli_epi64(b, 32);
+    const __m512i a0b0 = _mm512_mul_epu32(a0, b0);
+    const __m512i m1 = _mm512_add_epi64(_mm512_mul_epu32(a1, b0),
+                                        _mm512_srli_epi64(a0b0, 32));
+    const __m512i m2 = _mm512_add_epi64(_mm512_mul_epu32(a0, b1),
+                                        _mm512_and_si512(m1, MASK32_512));
+    *lo = _mm512_or_si512(_mm512_slli_epi64(m2, 32),
+                          _mm512_and_si512(a0b0, MASK32_512));
+    *hi = _mm512_add_epi64(_mm512_mul_epu32(a1, b1),
+            _mm512_add_epi64(_mm512_srli_epi64(m1, 32),
+                             _mm512_srli_epi64(m2, 32)));
+}
+
+/* low 64 bits of a*b; three vpmuludq rather than one multi-uop vpmullq */
+static inline __m512i v_mullo(__m512i a, __m512i b) {
+    const __m512i a0 = _mm512_and_si512(a, MASK32_512);
+    const __m512i a1 = _mm512_srli_epi64(a, 32);
+    const __m512i b0 = _mm512_and_si512(b, MASK32_512);
+    const __m512i b1 = _mm512_srli_epi64(b, 32);
+    return _mm512_add_epi64(
+        _mm512_mul_epu32(a0, b0),
+        _mm512_slli_epi64(_mm512_add_epi64(_mm512_mul_epu32(a0, b1),
+                                           _mm512_mul_epu32(a1, b0)), 32));
+}
+
+/* (hi:lo) <- (hi:lo) * (mhi:mlo) + (chi:clo), mod 2^128, per lane */
+static inline void v_lcg(__m512i *shi, __m512i *slo,
+                         __m512i mhi, __m512i mlo,
+                         __m512i chi, __m512i clo) {
+    __m512i phi, plo;
+    v_mul64(*slo, mlo, &phi, &plo);
+    phi = _mm512_add_epi64(phi, v_mullo(*slo, mhi));
+    phi = _mm512_add_epi64(phi, v_mullo(*shi, mlo));
+    const __m512i nlo = _mm512_add_epi64(plo, clo);
+    const __mmask8 carry = _mm512_cmplt_epu64_mask(nlo, clo);
+    __m512i nhi = _mm512_add_epi64(phi, chi);
+    *shi = _mm512_mask_add_epi64(nhi, carry, nhi, _mm512_set1_epi64(1));
+    *slo = nlo;
+}
+
+/* xsl_rr, then numpy's (u >> 11) * 2**-53 */
+static inline __m512d v_out(__m512i hi, __m512i lo) {
+    const __m512i x = _mm512_xor_si512(hi, lo);
+    const __m512i o = _mm512_rorv_epi64(x, _mm512_srli_epi64(hi, 58));
+    return _mm512_mul_pd(_mm512_cvtepu64_pd(_mm512_srli_epi64(o, 11)),
+                         _mm512_set1_pd(1.0 / 9007199254740992.0));
+}
+#endif
+
 static void fill_split_range(double *R0, double *R1, i64 n, u128 s0, u128 inc,
                              i64 p_from, i64 p_to) {
     const i64 size = n + 1, Wp = sixvertex_row_stride(n);
@@ -313,6 +383,28 @@ static void fill_split_range(double *R0, double *R1, i64 n, u128 s0, u128 inc,
     u128 cur = ((p_from > 0) ? pcg_advance(s0, inc, (u128)p_from) : s0) * M1
                + inc;
 
+#ifdef __AVX512F__
+    /* Lane b of a group is cur advanced by b: state -> M^b state + C_b, with
+     * C_b = (M^(b-1) + ... + M + 1) inc. Lane 0 is the identity. And every
+     * group advances by eight. */
+    uint64_t bmh[8], bml[8], bch[8], bcl[8];
+    u128 Mp = 1, Cp = 0;                 /* after the loop: M^8 and C_8 */
+    for (int b = 0; b < 8; ++b) {
+        bmh[b] = (uint64_t)(Mp >> 64); bml[b] = (uint64_t)Mp;
+        bch[b] = (uint64_t)(Cp >> 64); bcl[b] = (uint64_t)Cp;
+        Cp += Mp * inc;
+        Mp *= M1;
+    }
+    const __m512i vb_mhi = _mm512_loadu_si512((const void *)bmh);
+    const __m512i vb_mlo = _mm512_loadu_si512((const void *)bml);
+    const __m512i vb_chi = _mm512_loadu_si512((const void *)bch);
+    const __m512i vb_clo = _mm512_loadu_si512((const void *)bcl);
+    const __m512i v8_mhi = _mm512_set1_epi64((long long)(uint64_t)(Mp >> 64));
+    const __m512i v8_mlo = _mm512_set1_epi64((long long)(uint64_t)Mp);
+    const __m512i v8_chi = _mm512_set1_epi64((long long)(uint64_t)(Cp >> 64));
+    const __m512i v8_clo = _mm512_set1_epi64((long long)(uint64_t)Cp);
+#endif
+
     i64 i = p_from / size, j = p_from - i * size, p = p_from;
 
     while (p < p_to) {
@@ -321,6 +413,38 @@ static void fill_split_range(double *R0, double *R1, i64 n, u128 s0, u128 inc,
         i64 end = size;
         if (p + (end - j) > p_to) end = j + (p_to - p);
 
+#if defined(__AVX512F__) && !defined(VERTSIX_NO_VECTOR_FILL)
+        /* Eight consecutive indices per step. They start at an even j, so
+         * their destinations are fixed: the four even ones to r0[u..u+3] and
+         * the four odd ones to r1[u..u+3], picked out by two permutes. The
+         * lane cursors are re-seeded from `cur` once per row by a single
+         * vector multiply-add against the precomputed (M^b, C_b) -- seven
+         * scalar multiplies per row would cost a quarter of the fill. */
+        if ((j & 1) == 0 && j + 7 < end) {
+            __m512i shi = _mm512_set1_epi64((long long)(uint64_t)(cur >> 64));
+            __m512i slo = _mm512_set1_epi64((long long)(uint64_t)cur);
+            v_lcg(&shi, &slo, vb_mhi, vb_mlo, vb_chi, vb_clo);
+            const __m512i ev = _mm512_setr_epi64(0, 2, 4, 6, 0, 0, 0, 0);
+            const __m512i od = _mm512_setr_epi64(1, 3, 5, 7, 0, 0, 0, 0);
+            for (; j + 7 < end; j += 8, p += 8) {
+                const __m512d d = v_out(shi, slo);
+                const i64 u = j >> 1;
+                _mm256_storeu_pd(r0 + u, _mm512_castpd512_pd256(
+                                     _mm512_permutexvar_pd(ev, d)));
+                _mm256_storeu_pd(r1 + u, _mm512_castpd512_pd256(
+                                     _mm512_permutexvar_pd(od, d)));
+                v_lcg(&shi, &slo, v8_mhi, v8_mlo, v8_chi, v8_clo);
+            }
+            /* Lane 0 now holds the state whose output is index p, so the
+             * scalar paths below and the next row continue from it. */
+            {
+                uint64_t hbuf[8], lbuf[8];
+                _mm512_storeu_si512((void *)hbuf, shi);
+                _mm512_storeu_si512((void *)lbuf, slo);
+                cur = (((u128)hbuf[0]) << 64) | lbuf[0];
+            }
+        }
+#endif
         if ((j & 1) == 0 && j + 3 < end) {
             u128 t0 = cur,          t1 = t0 * M1 + inc;
             u128 t2 = t1 * M1 + inc, t3 = t2 * M1 + inc;
@@ -424,22 +548,85 @@ static inline void split_row_avx(double *ctr, const double *oth,
 }
 #endif
 
+#ifdef __AVX512F__
+/* Eight sites per instruction.
+ *
+ * The sixteen-entry p_up table is the reason this width is worth having.
+ * Under AVX2 it needs a gather, which is the slowest step in that kernel;
+ * permutex2var_pd selects from the concatenation of two eight-double vectors
+ * by the low four bits of each index, which IS a sixteen-entry lookup for all
+ * eight lanes in one instruction. The four-bit pattern itself is built with
+ * four masked adds instead of four and-with-constant plus three ors.
+ *
+ * Exact for the same reason as the AVX2 kernel: no operation here rounds.
+ * Measured 16.5 -> 11.4 us per chain at n = 128. The gain is 1.45x rather
+ * than the 2x the width suggests, because with eight lanes a group is less
+ * often entirely non-flippable, so the early-out fires less.
+ */
+static inline void split_row_avx512(double *ctr, const double *oth,
+                                    const double *pu, const double *rfc,
+                                    i64 Wp, i64 i, i64 u0, i64 u1, int off) {
+    double *C = ctr + i * Wp;
+    const double *CN = ctr + (i - 1) * Wp, *CS = ctr + (i + 1) * Wp;
+    const double *ON = oth + (i - 1) * Wp, *OC = oth + i * Wp,
+                 *OS = oth + (i + 1) * Wp;
+    const double *R = rfc + i * Wp;
+    const __m512d PL = _mm512_loadu_pd(pu), PH = _mm512_loadu_pd(pu + 8);
+    const __m512d one = _mm512_set1_pd(1.0);
+    const __m512i k8 = _mm512_set1_epi64(8), k4 = _mm512_set1_epi64(4),
+                  k2 = _mm512_set1_epi64(2), k1 = _mm512_set1_epi64(1);
+    i64 u = u0;
+    for (; u + 7 <= u1; u += 8) {
+        const i64 a = u - 1 + off, b = u + off;
+        const __m512d N = _mm512_loadu_pd(CN + u), S = _mm512_loadu_pd(CS + u);
+        const __m512d W = _mm512_loadu_pd(OC + a), E = _mm512_loadu_pd(OC + b);
+        const __mmask8 f = _mm512_cmp_pd_mask(N, S, _CMP_EQ_OQ)
+                         & _mm512_cmp_pd_mask(S, E, _CMP_EQ_OQ)
+                         & _mm512_cmp_pd_mask(E, W, _CMP_EQ_OQ);
+        if (!f) continue;                       /* no flippable lane */
+
+        const __m512d v = N;
+        __m512i idx = _mm512_setzero_si512();
+        idx = _mm512_mask_add_epi64(idx, _mm512_cmp_pd_mask(
+                  _mm512_loadu_pd(ON + a), v, _CMP_GT_OQ), idx, k8);
+        idx = _mm512_mask_add_epi64(idx, _mm512_cmp_pd_mask(
+                  _mm512_loadu_pd(ON + b), v, _CMP_GT_OQ), idx, k4);
+        idx = _mm512_mask_add_epi64(idx, _mm512_cmp_pd_mask(
+                  _mm512_loadu_pd(OS + a), v, _CMP_GT_OQ), idx, k2);
+        idx = _mm512_mask_add_epi64(idx, _mm512_cmp_pd_mask(
+                  _mm512_loadu_pd(OS + b), v, _CMP_GT_OQ), idx, k1);
+
+        const __m512d puv = _mm512_permutex2var_pd(PL, idx, PH);
+        const __mmask8 lt = _mm512_cmp_pd_mask(_mm512_loadu_pd(R + u), puv,
+                                               _CMP_LT_OQ);
+        const __m512d sel = _mm512_mask_blend_pd(lt, _mm512_sub_pd(v, one),
+                                                 _mm512_add_pd(v, one));
+        /* Masked, so sites that are not flippable are not even written. */
+        _mm512_mask_storeu_pd(C + u, f, sel);
+    }
+    if (u <= u1)
+        split_row_scalar(ctr, oth, pu, rfc, Wp, i, u, u1, off);
+}
+#endif
+
 /* One full sweep of one chain in the split layout. The class order 0, 1, 2, 3
  * is preserved: (i even, j even), (i even, j odd), (i odd, j even),
  * (i odd, j odd). */
 static void scan_split(double *A0, double *A1, const double *pu,
                        const double *R0, const double *R1, i64 n,
-                       int use_avx) {
+                       int level) {
     const i64 Wp = sixvertex_row_stride(n);
     const i64 eu0 = 1, eu1 = (n - 1) / 2;   /* even columns: j = 2u   */
     const i64 ou0 = 0, ou1 = (n - 2) / 2;   /* odd columns:  j = 2u+1 */
     void (*row)(double *, const double *, const double *, const double *,
                 i64, i64, i64, i64, int) = split_row_scalar;
 #ifdef __AVX2__
-    if (use_avx) row = split_row_avx;
-#else
-    (void)use_avx;
+    if (level >= 1) row = split_row_avx;
 #endif
+#ifdef __AVX512F__
+    if (level >= 2) row = split_row_avx512;
+#endif
+    (void)level;
     for (i64 i = 2; i <= n - 1; i += 2) row(A0, A1, pu, R0, Wp, i, eu0, eu1, 0);
     for (i64 i = 2; i <= n - 1; i += 2) row(A1, A0, pu, R1, Wp, i, ou0, ou1, 1);
     for (i64 i = 1; i <= n - 1; i += 2) row(A0, A1, pu, R0, Wp, i, eu0, eu1, 0);
@@ -448,7 +635,7 @@ static void scan_split(double *A0, double *A1, const double *pu,
 
 /* Exposed for tests: one sweep of a flat H through the split path. */
 void sixvertex_scan_split_flat(double *H, const double *pu, i64 n,
-                               const double *rf, int use_avx) {
+                               const double *rf, int level) {
     const i64 size = n + 1, Wp = sixvertex_row_stride(n);
     const size_t pb = (size_t)size * Wp * sizeof(double);
     double *A0 = calloc(1, pb), *A1 = calloc(1, pb);
@@ -456,14 +643,19 @@ void sixvertex_scan_split_flat(double *H, const double *pu, i64 n,
     if (A0 && A1 && R0 && R1) {
         sixvertex_split(H, n, A0, A1);
         sixvertex_split(rf, n, R0, R1);
-        scan_split(A0, A1, pu, R0, R1, n, use_avx);
+        scan_split(A0, A1, pu, R0, R1, n, level);
         sixvertex_merge(H, n, A0, A1);
     }
     free(A0); free(A1); free(R0); free(R1);
 }
 
-int sixvertex_has_avx2(void) {
-#ifdef __AVX2__
+/* Widest vector kernel compiled in: 2 = AVX-512 (eight doubles), 1 = AVX2
+ * (four), 0 = scalar. Lower levels only cost speed; all are bit-identical,
+ * and a test pins them against each other. */
+int sixvertex_simd_level(void) {
+#ifdef __AVX512F__
+    return 2;
+#elif defined(__AVX2__)
     return 1;
 #else
     return 0;
@@ -481,7 +673,7 @@ int sixvertex_has_avx2(void) {
  */
 i64 sixvertex_run(double *Hlo, double *Hhi, const double *pu, i64 n, i64 T,
                   const uint64_t *seeds, i64 check_every, int nthreads,
-                  int use_avx) {
+                  int level) {
     const i64 size = n + 1, Wp = sixvertex_row_stride(n);
     const size_t pb = (size_t)size * Wp * sizeof(double);
     int coalesced = 0;
@@ -527,8 +719,8 @@ i64 sixvertex_run(double *Hlo, double *Hhi, const double *pu, i64 n, i64 T,
             const int nch = coalesced ? 1 : 2;
             #pragma omp for schedule(static)
             for (int ch = 0; ch < nch; ++ch) {
-                if (ch) scan_split(B0, B1, pu, R0, R1, n, use_avx);
-                else    scan_split(A0, A1, pu, R0, R1, n, use_avx);
+                if (ch) scan_split(B0, B1, pu, R0, R1, n, level);
+                else    scan_split(A0, A1, pu, R0, R1, n, level);
             }
 
             /* omp master, NOT omp single. A single carries an implicit

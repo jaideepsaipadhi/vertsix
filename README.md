@@ -498,10 +498,10 @@ End to end through `cftp_sample` at `Delta = -1`, reproducible with
 
 | `n` | sweeps | numpy | numba | C | vectorised | vs C | vs numpy |
 |---|---|---|---|---|---|---|---|
-| 16 | 256 | 0.27 s | 0.01 s | 0.01 s | 0.00 s | 3.3x | -- |
-| 32 | 1024 | 1.04 s | 0.06 s | 0.08 s | 0.02 s | 4.8x | 52x |
-| 64 | 16384 | 10.46 s | 1.41 s | 2.00 s | 0.32 s | 6.3x | 33x |
-| 128 | 65536 | 77.87 s | 21.66 s | 29.09 s | 3.51 s | 8.3x | 22x |
+| 16 | 256 | 0.25 s | 0.01 s | 0.01 s | 0.00 s | 2.7x | -- |
+| 32 | 1024 | 1.07 s | 0.06 s | 0.08 s | 0.02 s | 4.0x | 54x |
+| 64 | 16384 | 10.96 s | 1.44 s | 2.01 s | 0.29 s | 6.9x | 38x |
+| 128 | 65536 | 77.74 s | 21.90 s | 29.72 s | 2.77 s | 10.7x | 28x |
 
 These are end-to-end, not per-sweep, and that distinction has earned its
 place twice. A micro-benchmark that reuses one random field drives `H` to a
@@ -511,11 +511,23 @@ change look worthwhile that measured as nothing once fixed -- a lagged
 wavefront over the colour classes "gained" 1.5x and actually gained 0.98x.
 `_sweep2.c` records what was tried and rejected alongside what works.
 
-**Threading is available but off by default.** The two chains of a sweep are
-independent and can run on separate threads, but with the scan down to ~13 us
-per chain at `n=128` the OpenMP barriers cost more than the split saves:
-median 53.8 us/sweep on one thread against 56.7 us on two, over five
-repetitions on a two-core machine.
+**Threading is on by default**, with two threads -- as many as there is work
+for, since a sweep has exactly two chains. It earns 41.6 -> 29.3 us per sweep
+at `n=128`. That only became true once the random fill was vectorised: with a
+scalar fill a second thread bought nothing at all, because a scalar LCG is
+latency-bound on its own dependent multiply. Measured back to back in one
+binary, so the three rows are comparable:
+
+| | 1 thread | 2 threads |
+|---|---|---|
+| AVX2 scan, scalar fill | 56.1 us | 58.0 us |
+| AVX-512 scan, scalar fill | 48.3 us | 48.5 us |
+| AVX-512 scan, vector fill | 43.6 us | **27.1 us** |
+
+Two explanations offered along the way were wrong -- that the OpenMP barriers
+were too expensive (they are 0.42 us) and that numpy's OpenBLAS spin-wait was
+stealing a core -- which is why that is one measurement rather than several
+taken apart.
 
 4. **Adaptive starting window.** The doubling schedule runs 8, 16, ... up to
    the coalescence time `T`, so total work is `2T - T_start` -- starting at 8

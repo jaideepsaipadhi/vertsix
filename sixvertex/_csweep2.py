@@ -10,19 +10,15 @@ described and measured in _sweep2.c:
     access unit stride and lets four sites be updated per instruction;
   * the k-loop itself moves into C, so a sweep costs no Python at all.
 
-Measured end to end through cftp_sample at Delta = -3, against the _csweep
-tier, with the sample verified identical each time:
+Per sweep at n = 128, measured back to back, the sweep itself went 53.9 us ->
+27.1 us as the scan moved to AVX-512 (16.5 -> 11.4 us per chain), the random
+fill was vectorised, and the two chains were put on separate threads. See
+_sweep2.c for the decomposition and for what was tried and rejected.
 
-       n          T     _csweep    this tier   speedup
-      64      16384       1.83 s       0.45 s      4.0x
-      96      32768       6.41 s       1.42 s      4.5x
-     128     131072      44.47 s       8.98 s      5.0x
-
-The remaining cost is split roughly half and half between the sweep and
-seeding. Building the schedule of PCG64 states is pure numpy -- about 5.7 us
-of the 7.9 us per sweep is SeedSequence itself -- and is the price of keeping
-numpy's exact random stream, which is what makes every recorded seed still
-reproduce its sample.
+What is left is split between the sweep and seeding. Building the schedule of
+PCG64 states is pure numpy -- about 5.7 us of the 7.9 us per sweep is
+SeedSequence itself -- and is the price of keeping numpy's exact random
+stream, which is what makes every recorded seed still reproduce its sample.
 
 WHAT THIS MODULE NEEDS FROM ITS CALLER, and why the API is shaped this way.
 The driver runs a whole attempt in one call, so it needs the seeded PCG64
@@ -76,14 +72,14 @@ def _configure(lib):
     lib.sixvertex_scan_flat.argtypes = [_D, _D, _LL, _D]
     lib.sixvertex_scan_split_flat.restype = None
     lib.sixvertex_scan_split_flat.argtypes = [_D, _D, _LL, _D, _I]
+    lib.sixvertex_simd_level.restype = _I
+    lib.sixvertex_simd_level.argtypes = []
     lib.sixvertex_fill_split.restype = None
     lib.sixvertex_fill_split.argtypes = [
         _D, _D, _LL, ctypes.c_uint64, ctypes.c_uint64,
         ctypes.c_uint64, ctypes.c_uint64]
     lib.sixvertex_row_stride.restype = _LL
     lib.sixvertex_row_stride.argtypes = [_LL]
-    lib.sixvertex_has_avx2.restype = _I
-    lib.sixvertex_has_avx2.argtypes = []
 
 
 def available() -> bool:
@@ -104,13 +100,14 @@ def status() -> str:
     return _status
 
 
-def has_avx2() -> bool:
-    """Whether the cached object was compiled with AVX2 available.
+def simd_level() -> int:
+    """Widest vector kernel compiled in: 2 = AVX-512, 1 = AVX2, 0 = scalar.
 
-    False only costs speed: the scalar path over the same split layout is
-    bit-identical, and a test pins the two against each other.
+    A lower level only costs speed. All three produce identical output over
+    the same split layout, and a test pins every available one against the
+    others and against the numpy sweep.
     """
-    return bool(available() and _lib.sixvertex_has_avx2())
+    return int(_lib.sixvertex_simd_level()) if available() else 0
 
 
 def _p(a):
@@ -179,7 +176,7 @@ def schedule(master_seed: int, T: int, k_stop: int = 1) -> np.ndarray:
     return np.array(out, dtype=np.uint64)
 
 
-def run(Hlo, Hhi, pu, n, sched, check_every=64, nthreads=1, use_avx=True):
+def run(Hlo, Hhi, pu, n, sched, check_every=64, nthreads=2, level=None):
     """Advance a coupled pair through a whole attempt, in place.
 
     Hlo and Hhi are flat, contiguous, float64, length (n+1)^2. Returns the
@@ -189,11 +186,13 @@ def run(Hlo, Hhi, pu, n, sched, check_every=64, nthreads=1, use_avx=True):
     nthreads above 2 is clamped: a sweep has exactly two chains to run, so a
     third thread can only wait at barriers.
     """
+    lib = _need()
     T = sched.size // 4
-    det = _need().sixvertex_run(
+    if level is None:
+        level = simd_level()
+    det = lib.sixvertex_run(
         _p(Hlo), _p(Hhi), _p(pu), n, T,
-        sched.ctypes.data_as(_U), check_every, int(nthreads),
-        1 if use_avx else 0)
+        sched.ctypes.data_as(_U), check_every, int(nthreads), int(level))
     if det == -2:
         raise MemoryError("sixvertex_run could not allocate its buffers")
     return int(det)
@@ -204,10 +203,11 @@ def scan_flat(H, pu, n, rf):
     _need().sixvertex_scan_flat(_p(H), _p(pu), n, _p(rf))
 
 
-def scan_split_flat(H, pu, n, rf, use_avx=True):
+def scan_split_flat(H, pu, n, rf, level=None):
     """One sweep of a flat H through the split layout, for tests."""
-    _need().sixvertex_scan_split_flat(_p(H), _p(pu), n, _p(rf),
-                                   1 if use_avx else 0)
+    if level is None:
+        level = simd_level()
+    _need().sixvertex_scan_split_flat(_p(H), _p(pu), n, _p(rf), int(level))
 
 
 def fill_split(n, state, inc):

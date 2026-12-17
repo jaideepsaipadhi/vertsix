@@ -345,9 +345,10 @@ def cftp_sample(n, weights, master_seed=None, initial_T=None, max_T=1 << 20,
         # experiments/bench_sweep.py, which reproduces the table:
         #
         #     n   sweeps    numpy    numba        C   _sweep2   vs C
-        #    16      256    0.27s    0.01s    0.01s     0.00s    3.3x
-        #    32     1024    1.04s    0.06s    0.08s     0.02s    4.8x
-        #    64    16384   10.46s    1.41s    2.00s     0.32s    6.3x
+        #    16      256    0.25s    0.01s    0.01s     0.00s    2.7x
+        #    32     1024    1.07s    0.06s    0.08s     0.02s    4.0x
+        #    64    16384   10.96s    1.44s    2.01s     0.29s    6.9x
+        #   128    65536   77.74s   21.90s   29.72s     2.77s   10.7x
         #
         # These are deliberately NOT per-sweep kernel numbers. Micro-benchmarks
         # of this loop have been wrong twice, in opposite directions and for
@@ -359,9 +360,11 @@ def cftp_sample(n, weights, master_seed=None, initial_T=None, max_T=1 << 20,
         #
         # The top tier runs the whole k-loop in C: the per-site face
         # arithmetic collapses to a sixteen-entry table, the grid is stored
-        # split by column parity so the update vectorises four sites at a
-        # time, and the second chain is dropped once the two have met. See
-        # _sweep2.c, which documents what was tried and rejected as well.
+        # split by column parity so the update vectorises eight sites at a
+        # time under AVX-512, the random field is generated eight at a time
+        # too, the two chains run on separate threads, and the second chain
+        # is dropped once they have met. See _sweep2.c, which documents what
+        # was tried and rejected as well.
         #
         # numba stays ahead of the single-sweep C tier, so it is preferred
         # over that one; but it is an optional heavy dependency and in
