@@ -511,10 +511,10 @@ End to end through `cftp_sample` at `Delta = -1`, reproducible with
 
 | `n` | sweeps | numpy | numba | C | vectorised | vs C | vs numpy |
 |---|---|---|---|---|---|---|---|
-| 16 | 256 | 0.25 s | 0.01 s | 0.01 s | 0.00 s | 4.7x | -- |
-| 32 | 1024 | 1.03 s | 0.06 s | 0.08 s | 0.01 s | 6.9x | -- |
-| 64 | 16384 | 10.81 s | 1.42 s | 2.00 s | 0.11 s | 17.5x | 98x |
-| 128 | 65536 | 79.59 s | 21.34 s | 29.23 s | 1.23 s | 23.7x | 65x |
+| 16 | 256 | 0.24 s | 0.01 s | 0.01 s | 0.00 s | 5.7x | -- |
+| 32 | 1024 | 1.02 s | 0.06 s | 0.08 s | 0.01 s | 8.0x | -- |
+| 64 | 10240 | 6.65 s | 0.87 s | 1.20 s | 0.08 s | 15.6x | 83x |
+| 128 | 40960 | 49.94 s | 13.45 s | 18.27 s | 0.80 s | 22.7x | 62x |
 
 These are end-to-end, not per-sweep, and that distinction has earned its
 place twice. A micro-benchmark that reuses one random field drives `H` to a
@@ -547,17 +547,41 @@ Getting any gain from threading took four wrong turns, all recorded in
   the other one scans costs 24.6 -> 28.1 us at `n=128` and 42.7 -> 56.5 at
   `n=192`, which is that transfer, measured directly.
 
-4. **Adaptive starting window.** The doubling schedule runs 8, 16, ... up to
-   the coalescence time `T`, so total work is `2T - T_start` -- starting at 8
-   does roughly twice the sweeps the answer needs. Starting nearer `T` removes
-   that. Restricted to `n >= 64`: `T/n^2` is not constant (about 0.9 at n=24
-   rising to 5 at n=80), so a fixed factor overshoots at small n, and
-   overshooting costs work. Measured: no change below the threshold, 50% fewer
-   sweeps at `n=80` and `n=96`.
+4. **Adaptive starting window**, now a function of the weights and not only
+   of `n`, because the coalescence time is. The doubling multiplies `T` by two
+   until the chains meet, so total work is about twice the first `T` that
+   works; the only lever is the quality of the first guess, since a factor of
+   two is already the optimal growth rate.
+
+   The quantity to estimate is the smallest `T` the doubling accepts, which is
+   *not* the forward coalescence time -- a run of length `s` uses the **last**
+   `s` random fields, not the first `s`, so watching the chains meet partway
+   through a long run tells you nothing about whether a short run would have
+   coalesced. So it was measured by doing what `cftp_sample` does: try 8, 16,
+   32, ... and record the first `T` that works, over five seeds a point.
+
+   | `T*/n^2`, median of 5 seeds | n=64 | n=96 | n=128 |
+   |---|---|---|---|
+   | Δ = 0 | 1.00 | 1.78 | 1.00 |
+   | Δ = −1 | 1.00 | 1.78 | 2.00 |
+   | Δ = −2 | 1.00 | 1.78 | 2.00 |
+   | Δ = −3 | 2.00 | 3.56 | **8.00** |
+
+   For `Δ >= -2` every one of sixty runs had `T* <= 2n^2`, with no trend in
+   `n`, so the window is `2.5n^2` -- a 25% margin, and deliberately *not*
+   rounded up to a power of two, since the doubling sequence does not need
+   powers of two and the rounding alone wastes up to 2x. At `Δ = -3` the ratio
+   quadruples from n=64 to n=128 and the five seeds at n=96 spanned a factor
+   of four, which three sizes cannot be fitted against, so that branch is left
+   exactly as it was.
+
+   Measured end to end: **1.42x to 1.60x fewer sweeps** for `Δ >= -2`,
+   unchanged at `Δ = -3`, identical samples throughout.
 
    This affects efficiency only -- coalescence certifies the sample, so any
-   window is exact. Confirmed by sampling: max deviation from the brute-force
-   law at n=4 was 0.0151 with both `start=8` and `start=1024`.
+   window is exact, and a sample is independent of `T` once the chains have
+   met. Verified directly: at `n=64` the windows 10240, 16384 and 1048576 all
+   produce the identical configuration.
 
 Through the server, `n=80` at `Delta=-3` completed in **6.0 s** with the
 compiled sweep alone (16384 sweeps), against 52 s on the numpy path; with the

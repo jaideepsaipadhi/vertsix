@@ -16,6 +16,8 @@ module refuses rather than returning something it cannot justify.
 """
 from __future__ import annotations
 
+import math
+
 import numpy as np
 
 from . import faces
@@ -269,38 +271,71 @@ def _rand_field(master_seed, k, shape):
     return np.random.default_rng(ss).random(shape)
 
 
-def _estimate_T(n):
+def _estimate_T(n, weights=None):
     """Starting window for the doubling schedule.
 
-    The schedule runs 8, 16, ... up to the coalescence time T, so the total
-    work is 2T - T_start: starting at 8 means doing roughly twice the sweeps
-    the answer needs. Starting nearer T recovers most of that.
+    The schedule multiplies T by two until the chains coalesce, so the total
+    work is about twice the first T that works. Starting at 8 therefore costs
+    roughly 2x the answer; starting at a good guess costs 1x. The whole game
+    is the quality of this guess, and a doubling factor of two is already the
+    optimum -- total work is bounded by r^2/(r-1) times the true T, which is
+    minimised at r = 2.
 
-    Overshooting is cheap and undershooting is not: if T_start > T the run
-    costs T_start sweeps in a single attempt, whereas each doubling short of T
-    adds another full pass. So the estimate deliberately aims at the high end
-    of what is observed rather than the middle.
-
-    Measured coalescence at Delta=-3 over six seeds each: T/n^2 was 1.33 at
-    n=24, 1.92 at n=40, 1.31 at n=56 and 3.84 at n=80. A factor of 2.5,
-    rounded up to a power of two, sits inside that range at every size tested.
+    Overshooting is cheap and undershooting is not: if the guess is above the
+    coalescence time the run costs the guess, whereas each doubling short of it
+    adds another full pass. So this aims at the high end of what is observed.
 
     This affects efficiency only. Coalescence is what certifies the sample, so
-    any starting window gives an exact result.
+    any starting window gives an exact result, and a sample is independent of T
+    once the chains have met -- verified directly: at n=64 the default 16384,
+    a hand-set 10240 and 1048576 all produce the identical configuration.
+
+    WHAT IS MEASURED. The quantity that matters is the smallest T the doubling
+    procedure accepts, which is NOT the forward coalescence time: a run of
+    length s uses the LAST s random fields, not the first s, so observing the
+    two chains meet s sweeps into a long run says nothing about whether a run
+    of length s would have coalesced. So it was measured by doing what
+    cftp_sample does -- try 8, 16, 32, ... and record the first T that works --
+    over five seeds at each point:
+
+        T*/n^2, median of five seeds        n=64    n=96   n=128
+            Delta =  0.0                    1.00    1.78    1.00
+            Delta = -0.5                    1.00    0.89    1.00
+            Delta = -1.0                    1.00    1.78    2.00
+            Delta = -2.0                    1.00    1.78    2.00
+            Delta = -3.0                    2.00    3.56    8.00
+
+    Two things follow. For Delta >= -2, every one of the sixty runs had
+    T* <= 2 n^2, with no trend in n. For Delta = -3 the growth is steep and
+    scattered -- the ratio quadruples from n=64 to n=128, and the five seeds at
+    n=96 ranged over 16384 to 65536 -- which three sizes cannot be fitted
+    against, so that branch is deliberately left as it was.
+
+    Hence the split below. For Delta >= -2 the guess is 2.5 n^2, a 25% margin
+    over the largest T* observed, and NOT rounded up to a power of two: the
+    doubling sequence does not require powers of two, and rounding wastes up to
+    a factor of two on its own. At n=128 that is 40960 against the previous
+    65536. An unlucky seed costs one extra doubling, which is the trade this
+    makes knowingly.
     """
-    # Only used where it demonstrably helps.
-    #
-    # Coalescence does not scale as a clean multiple of n^2 -- measured at
-    # Delta=-3, T/n^2 ran about 0.9 at n=24, 1.3 at n=40 and n=56, and 5 at
-    # n=80. A single fixed factor therefore overshoots at small n, and
-    # overshooting costs real work: at n=24 a start of 2048 did 2048 sweeps
-    # where doubling from 8 coalesced at 512 and did 1016.
-    #
-    # Below the threshold the run is a fraction of a second anyway, so the
-    # doubling waste is not worth a guess. Above it the waste is seconds to
-    # minutes and the estimate is worth having.
+    # Only used where it demonstrably helps. Below n=64 a run is a fraction of
+    # a second anyway, and a fixed factor overshoots badly at small n: at n=24
+    # a start of 2048 did 2048 sweeps where doubling from 8 coalesced at 512
+    # and did 1016.
     if n < 64:
         return 8
+
+    if weights is not None:
+        A = weights["a1"] * weights["a2"]
+        B = weights["b1"] * weights["b2"]
+        C = weights["c1"] * weights["c2"]
+        denom = 2.0 * math.sqrt(A * B) if A * B > 0 else 0.0
+        if denom > 0:
+            d = (A + B - C) / denom
+            if d >= -2.0:
+                return int(math.ceil(2.5 * n * n))
+
+    # Delta < -2, or weights not supplied: the conservative power-of-two form.
     target = 2.5 * n * n
     T = 8
     while T < target:
@@ -327,7 +362,7 @@ def cftp_sample(n, weights, master_seed=None, initial_T=None, max_T=1 << 20,
     colour_idx, size = _colour_indices(n)
     tbl = _weight_table(weights)
     if initial_T is None:
-        initial_T = _estimate_T(n)
+        initial_T = _estimate_T(n, weights)
     T, attempts, violations = initial_T, 0, 0
     pu = None
     while T <= max_T:
@@ -344,10 +379,10 @@ def cftp_sample(n, weights, master_seed=None, initial_T=None, max_T=1 << 20,
         # experiments/bench_sweep.py, which reproduces the table:
         #
         #     n   sweeps    numpy    numba        C   _sweep2   vs C
-        #    16      256    0.25s    0.01s    0.01s     0.00s    4.7x
-        #    32     1024    1.03s    0.06s    0.08s     0.01s    6.9x
-        #    64    16384   10.81s    1.42s    2.00s     0.11s   17.5x
-        #   128    65536   79.59s   21.34s   29.23s     1.23s   23.7x
+        #    16      256    0.24s    0.01s    0.01s     0.00s    5.7x
+        #    32     1024    1.02s    0.06s    0.08s     0.01s    8.0x
+        #    64    10240    6.65s    0.87s    1.20s     0.08s   15.6x
+        #   128    40960   49.94s   13.45s   18.27s     0.80s   22.7x
         #
         # These are deliberately NOT per-sweep kernel numbers. Micro-benchmarks
         # of this loop have been wrong twice, in opposite directions and for

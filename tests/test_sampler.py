@@ -10304,3 +10304,70 @@ def test_the_c_seed_schedule_matches_numpys_seedsequence():
             st["inc"] >> 64, st["inc"] & M64), (
             f"the schedule's entry for k={k} is not the state _rand_field "
             f"would have used")
+
+
+def test_the_starting_window_is_delta_aware_and_never_changes_the_sample():
+    """The doubling start is now a function of the weights, not only of n,
+    because the coalescence time is. Measured over five seeds at each point,
+    the smallest T the doubling procedure accepts, as T*/n^2:
+
+            Delta =  0.0 / -0.5 / -1.0 / -2.0     1.00 to 2.00, no trend in n
+            Delta = -3.0                          2.00, 3.56, 8.00 at n=64,96,128
+
+    So for Delta >= -2 every one of sixty runs had T* <= 2 n^2 and the guess
+    can be 2.5 n^2, while at Delta = -3 the ratio quadruples from n=64 to
+    n=128 and the five seeds at n=96 ranged over a factor of four -- not
+    something three sizes can be fitted against, so that branch is unchanged.
+
+    Two things are asserted. That the split exists and goes the right way,
+    which is what makes the saving (1.42x to 1.60x fewer sweeps at Delta
+    >= -2, measured end to end). And that it cannot matter to the answer: a
+    sample is independent of T once the chains have met, so changing the
+    window must leave the configuration alone. The second is the one that
+    makes the first safe to tune at all.
+    """
+    import math
+
+    from sixvertex.cftp_exact import _estimate_T, cftp_sample
+
+    def weights(delta):
+        c = math.sqrt(2.0 - 2.0 * delta)
+        return dict(a1=1., a2=1., b1=1., b2=1., c1=c, c2=c)
+
+    for n in (64, 96, 128):
+        easy = _estimate_T(n, weights(-1.0))
+        hard = _estimate_T(n, weights(-3.0))
+        plain = _estimate_T(n)
+        assert easy == math.ceil(2.5 * n * n), (
+            f"the Delta >= -2 window at n={n} is {easy}, not 2.5 n^2")
+        assert easy >= 2 * n * n, (
+            f"the window {easy} at n={n} is below the largest T* observed")
+        assert hard == plain, (
+            f"the Delta < -2 window at n={n} changed, from {plain} to {hard}; "
+            f"the measurements do not support tuning that branch")
+        assert easy < plain, (
+            f"the Delta >= -2 window at n={n} is not below the old "
+            f"power-of-two form ({easy} against {plain}), so it saves nothing")
+
+    # Delta exactly at the boundary takes the tuned branch; just past it does not.
+    assert _estimate_T(64, weights(-2.0)) == math.ceil(2.5 * 64 * 64)
+    assert _estimate_T(64, weights(-2.5)) == _estimate_T(64)
+
+    # Below the threshold n the weights make no difference.
+    for n in (8, 24, 40, 56):
+        assert _estimate_T(n, weights(-1.0)) == 8
+        assert _estimate_T(n, weights(-3.0)) == 8
+
+    # And the window cannot change the configuration, at a size where the
+    # tuned and untuned windows genuinely differ.
+    w = weights(-1.0)
+    n = 64
+    ref = None
+    for T0 in (None, _estimate_T(n), 4 * n * n, 1 << 16):
+        got, info = cftp_sample(n, w, master_seed=11, initial_T=T0)
+        if ref is None:
+            ref = got
+            continue
+        assert np.array_equal(got, ref), (
+            f"starting window {T0} changed the sample at n={n}: "
+            f"{int((got != ref).sum())} sites differ")
