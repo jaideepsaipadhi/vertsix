@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Benchmark the three sweep backends, end to end.
+"""Benchmark the sweep backends, end to end.
 
 Quoting a speedup from a micro-benchmark of the kernel is how this file came
 to exist. Timing _sweep() in a tight loop over five reused random fields on
@@ -15,8 +15,10 @@ produces, because they are what a caller experiences.
 
     python3 experiments/bench_sweep.py [--sizes 16,32,64] [--delta -1.0]
 
-Each backend is forced by reloading cftp_exact and disabling the tiers above
-it, so all three run the identical code path a user would get.
+Each backend is forced by disabling the tiers above it, so every one runs the
+identical code path a user would get. Any tier added to cftp_exact must be
+added to only() as well -- otherwise it silently shadows the tier being
+measured and the script reports a backend against itself.
 """
 from __future__ import annotations
 
@@ -44,20 +46,25 @@ def only(backend):
     lines from its cause before this was written the other way.
     """
     import sixvertex.cftp_exact as m
-    saved = (m._HAS_NUMBA, m._csweep)
+    saved = (m._HAS_NUMBA, m._csweep, m._csweep2)
     try:
         if backend != "numba":
             m._HAS_NUMBA = False
         if backend != "c":
             m._csweep = None
+        if backend != "c2":
+            m._csweep2 = None
         yield m
     finally:
-        m._HAS_NUMBA, m._csweep = saved
+        m._HAS_NUMBA, m._csweep, m._csweep2 = saved
 
 
 def run(n, w, seed, backend):
     with only(backend) as m:
         if backend == "c" and (m._csweep is None or not m._csweep.available()):
+            return None, None
+        if backend == "c2" and (m._csweep2 is None
+                                or not m._csweep2.available()):
             return None, None
         if backend == "numba" and not m._HAS_NUMBA:
             return None, None
@@ -80,10 +87,10 @@ def main():
 
     print(f"end-to-end cftp_sample, Delta={args.delta}, seed={args.seed}")
     print(f"{'n':>5} {'sweeps':>8} {'numpy':>9} {'numba':>9} {'C':>9} "
-          f"{'C vs numpy':>11} {'identical':>10}")
+          f"{'C/vec':>9} {'vec vs C':>10} {'identical':>10}")
     for n in sizes:
         out = {}
-        for backend in ("numpy", "numba", "c"):
+        for backend in ("numpy", "numba", "c", "c2"):
             el, res = run(n, w, args.seed, backend)
             out[backend] = (el, res)
 
@@ -97,13 +104,14 @@ def main():
             el = out[b][0]
             return f"{el:7.2f}s" if el is not None else "      --"
 
-        tn, tc = out["numpy"][0], out["c"][0]
-        ratio = f"{tn / tc:9.1f}x" if (tn and tc) else "       --"
+        tc, t2 = out["c"][0], out["c2"][0]
+        ratio = f"{tc / t2:8.1f}x" if (tc and t2) else "      --"
         print(f"{n:5d} {ref[1]['sweeps']:8d} {fmt('numpy'):>9} "
-              f"{fmt('numba'):>9} {fmt('c'):>9} {ratio:>11} {str(same):>10}")
+              f"{fmt('numba'):>9} {fmt('c'):>9} {fmt('c2'):>9} "
+              f"{ratio:>10} {str(same):>10}")
 
     print("\nidentical compares the SAMPLE and the sweep count across "
-          "backends;\nall three are bit-for-bit the same computation, so "
+          "backends;\nevery tier is bit-for-bit the same computation, so "
           "anything but True is a bug.")
 
 

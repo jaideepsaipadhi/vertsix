@@ -1798,18 +1798,19 @@ def test_every_sweep_backend_matches_numpy_exactly():
     so for a given seed each must reproduce the numpy result bit for bit and
     coalesce at the same sweep.
 
-    There are three tiers now -- numba, the compiled C sweep, numpy -- and
-    this test covers each against numpy independently, skipping only the tiers
-    that are actually absent. The previous version tested numba alone and
-    skipped entirely without it, which left the whole fast path unverified on
-    any machine that had not installed an optional extra.
+    There are four tiers now -- the vectorised driver, numba, the compiled C
+    sweep, numpy -- and this test covers each against numpy independently,
+    skipping only the tiers that are actually absent. The first version tested
+    numba alone and skipped entirely without it, which left the whole fast
+    path unverified on any machine that had not installed an optional extra.
 
-    It also had a trap that the C tier introduced. The old test obtained "the
-    numpy path" by setting _HAS_NUMBA = False, which now selects C instead, so
-    it would have compared numba against C while reporting that it had
-    compared numba against numpy -- passing, and checking something other than
-    what it said. Both flags are forced here, and the helper is the only way
-    the test reaches a backend.
+    It also has a trap that each new tier makes worse. Obtaining "the numpy
+    path" by setting _HAS_NUMBA = False selected C once C existed, and then
+    selected the vectorised driver once that existed -- so the test would have
+    compared a tier against ITSELF while reporting that it had compared it
+    against numpy: passing, and checking nothing. Every flag is forced here,
+    and the helper is the only way the test reaches a backend. Any tier added
+    later must be added to it.
 
     Speeds are not asserted; experiments/bench_sweep.py measures them.
     """
@@ -1827,22 +1828,26 @@ def test_every_sweep_backend_matches_numpy_exactly():
         with two functions of the same name at different addresses -- a
         failure a thousand lines away from the test that caused it.
         """
-        saved = (ce._HAS_NUMBA, ce._csweep)
+        saved = (ce._HAS_NUMBA, ce._csweep, ce._csweep2)
         try:
             if backend != "numba":
                 ce._HAS_NUMBA = False
             if backend != "c":
                 ce._csweep = None
+            if backend != "c2":
+                ce._csweep2 = None
             return ce.cftp_sample(n, w, master_seed=seed)
         finally:
-            ce._HAS_NUMBA, ce._csweep = saved
+            ce._HAS_NUMBA, ce._csweep, ce._csweep2 = saved
 
-    original_flags = (ce._HAS_NUMBA, ce._csweep)
+    original_flags = (ce._HAS_NUMBA, ce._csweep, ce._csweep2)
     have_numba = ce._HAS_NUMBA
     have_c = ce._csweep is not None and ce._csweep.available()
-    if not (have_numba or have_c):
-        pytest.skip("neither numba nor the compiled C sweep is available; "
-                    "there is no accelerated path to compare against numpy")
+    have_c2 = ce._csweep2 is not None and ce._csweep2.available()
+    if not (have_numba or have_c or have_c2):
+        pytest.skip("no accelerated sweep is available (neither numba, the "
+                    "compiled C sweep, nor the vectorised driver); there is "
+                    "nothing to compare against numpy")
 
     weights = [
         dict(a1=1., a2=1., b1=1., b2=1., c1=math.sqrt(8), c2=math.sqrt(8)),
@@ -1855,7 +1860,8 @@ def test_every_sweep_backend_matches_numpy_exactly():
     # running -- one failure silently masking the next.
     tested = []
     try:
-        for backend, present in (("numba", have_numba), ("c", have_c)):
+        for backend, present in (("numba", have_numba), ("c", have_c),
+                                 ("c2", have_c2)):
             if not present:
                 continue
             tested.append(backend)
@@ -1874,8 +1880,10 @@ def test_every_sweep_backend_matches_numpy_exactly():
     finally:
         # sample() restores per call; confirm the module really is back as
         # found, so a leak here cannot quietly disable a later test.
-        assert (ce._HAS_NUMBA, ce._csweep) == original_flags, (
-            f"backend flags leaked: left {(ce._HAS_NUMBA, ce._csweep)!r}, "
+        assert (ce._HAS_NUMBA, ce._csweep,
+                ce._csweep2) == original_flags, (
+            f"backend flags leaked: left "
+            f"{(ce._HAS_NUMBA, ce._csweep, ce._csweep2)!r}, "
             f"found {original_flags!r}")
 
     assert tested, "no backend was actually exercised"
@@ -9991,3 +9999,246 @@ def test_the_page_quotes_the_figures_its_own_csvs_give():
     assert abs(float(th[0]) - float(tm.group(1))) < 0.02, (
         f"the page says theta = {tm.group(1)} at Delta=-3; recomputing gives "
         f"{float(th[0]):.3f}")
+
+
+def test_the_vectorised_tier_reproduces_numpys_random_stream():
+    """The fast tier generates the random field itself, in C, from the PCG64
+    state numpy seeded. That is only legitimate if it is numpy's stream and
+    not merely a stream: every recorded seed in experiments/seeds.py has to
+    keep reproducing its sample.
+
+    So this compares raw uint64 bit patterns against rng.random(), not values
+    to a tolerance. Odd n is included deliberately: the fill writes four
+    consecutive indices at a time into two parity arrays, and when the row
+    length is odd the row boundary falls mid-group, which is exactly where an
+    off-by-one in the tail would hide.
+    """
+    import pytest
+
+    from sixvertex import _csweep2
+    if not _csweep2.available():
+        pytest.skip(f"vectorised tier unavailable: {_csweep2.status()}")
+
+    for n in (3, 4, 5, 8, 16, 33, 64, 127):
+        size = n + 1
+        Wp = _csweep2.row_stride(n)
+        for k in (1, 2, 7):
+            ss = np.random.SeedSequence([4242, k])
+            rng = np.random.default_rng(ss)
+            st = rng.bit_generator.state["state"]
+            want = rng.random(size * size).reshape(size, size)
+
+            R0, R1 = _csweep2.fill_split(n, st["state"], st["inc"])
+            got = np.empty((size, size))
+            for i in range(size):
+                for j in range(size):
+                    got[i, j] = (R1 if j & 1 else R0)[i * Wp + (j >> 1)]
+
+            assert (want.view(np.uint64) == got.view(np.uint64)).all(), (
+                f"the C fill departs from numpy's PCG64 stream at n={n}, "
+                f"k={k}: {int((want != got).sum())} of {size * size} values "
+                f"differ. Every seed on record depends on this matching.")
+
+
+def test_the_sixteen_entry_table_matches_the_face_arithmetic():
+    """The fast tier's whole premise: at a flippable site the four diagonals
+    are forced to v +- 1, and p_up depends only on which, so there are just
+    sixteen possible values of it.
+
+    This checks the table against the face weights computed the long way, at
+    every one of the sixteen patterns and at several v -- including v far from
+    zero, which is the part of the claim that is about floating point rather
+    than about the model. If translating a neighbourhood by v ever perturbed a
+    face index, the table would be right at v = 0 and wrong elsewhere, and a
+    test fixed at one v would not see it.
+    """
+    import pytest
+
+    from sixvertex import _csweep2
+    from sixvertex.cftp_exact import _face_weights, _weight_table
+    if not _csweep2.available():
+        pytest.skip(f"vectorised tier unavailable: {_csweep2.status()}")
+
+    weights = [
+        dict(a1=1., a2=1., b1=1., b2=1., c1=1., c2=1.),
+        dict(a1=1., a2=1., b1=1., b2=1., c1=math.sqrt(8), c2=math.sqrt(8)),
+        dict(a1=0.5, a2=0.7, b1=1.3, b2=0.9, c1=2.0, c2=1.7),
+        dict(a1=1., a2=1., b1=0.0, b2=0.0, c1=1., c2=1.),
+    ]
+    for wi, w in enumerate(weights):
+        tbl = _weight_table(w)
+        pu = _csweep2.weight_pu(tbl)
+        for m in range(16):
+            for v in (0.0, 1.0, 7.0, -5.0, 64.0, 129.0):
+                A = np.array([v + (1.0 if m & 8 else -1.0)])   # NW
+                B = np.array([v + (1.0 if m & 4 else -1.0)])   # NE
+                C = np.array([v + (1.0 if m & 2 else -1.0)])   # SW
+                D = np.array([v + (1.0 if m & 1 else -1.0)])   # SE
+                N = S = E = W = np.array([v])
+                up, dn = N + 1, N - 1
+                wu = (_face_weights(A, N, W, up, tbl)
+                      * _face_weights(N, B, up, E, tbl)
+                      * _face_weights(W, up, C, S, tbl)
+                      * _face_weights(up, E, S, D, tbl))
+                wd = (_face_weights(A, N, W, dn, tbl)
+                      * _face_weights(N, B, dn, E, tbl)
+                      * _face_weights(W, dn, C, S, tbl)
+                      * _face_weights(dn, E, S, D, tbl))
+                tot = wu + wd
+                want = float(np.where(tot > 0, wu / np.maximum(tot, 1e-300),
+                                      0.5)[0])
+                assert np.float64(want).view(np.uint64) == \
+                    np.float64(pu[m]).view(np.uint64), (
+                    f"p_up table entry {m} disagrees with the face "
+                    f"arithmetic at weights[{wi}], v={v}: table {pu[m]!r} "
+                    f"against {want!r}")
+
+
+def test_every_scan_path_agrees_with_the_numpy_sweep():
+    """Three code paths perform a sweep in the fast tier -- the flat
+    class-by-class transcription, the parity-split scalar loop, and the AVX2
+    loop -- and all three must equal the numpy reference bit for bit.
+
+    The vector path is exact by construction, not approximately: the only
+    operations a scan performs are equality and ordering comparisons on
+    heights and v +- 1 on small integers, none of which round. All the
+    rounding is in the sixteen-entry table, which is scalar. This test is what
+    holds that reasoning to account, and it covers odd n, where the
+    four-at-a-time loop leaves a scalar tail.
+    """
+    import pytest
+
+    from sixvertex import _csweep2
+    from sixvertex.cftp_exact import (_colour_indices, _rand_field, _sweep,
+                                      _weight_table, extremal_height)
+    if not _csweep2.available():
+        pytest.skip(f"vectorised tier unavailable: {_csweep2.status()}")
+
+    weights = [
+        dict(a1=1., a2=1., b1=1., b2=1., c1=math.sqrt(8), c2=math.sqrt(8)),
+        dict(a1=0.5, a2=0.7, b1=1.3, b2=0.9, c1=2.0, c2=1.7),
+        # b1 = b2 = 0 makes the flippability test load-bearing rather than
+        # redundant; see the note in _sweep.c.
+        dict(a1=1., a2=1., b1=0.0, b2=0.0, c1=1., c2=1.),
+    ]
+    compared = 0
+    for wi, w in enumerate(weights):
+        tbl = _weight_table(w)
+        pu = _csweep2.weight_pu(tbl)
+        for n in (4, 5, 9, 16, 17, 33):
+            colour_idx, size = _colour_indices(n)
+            H = np.ascontiguousarray(extremal_height(n, "lo"))
+            for k in range(12, 0, -1):
+                rnd = _rand_field(55, k, H.shape)
+                want = _sweep(H.copy(), tbl, rnd, colour_idx, size).ravel()
+                for name, use_avx in (("flat", None), ("split-scalar", False),
+                                      ("split-avx", True)):
+                    got = H.copy().ravel()
+                    field = np.ascontiguousarray(rnd.ravel())
+                    if use_avx is None:
+                        _csweep2.scan_flat(got, pu, n, field)
+                    else:
+                        _csweep2.scan_split_flat(got, pu, n, field, use_avx)
+                    compared += 1
+                    assert (want.view(np.uint64)
+                            == got.view(np.uint64)).all(), (
+                        f"the {name} scan disagrees with the numpy sweep at "
+                        f"weights[{wi}], n={n}, k={k}: "
+                        f"{int((want != got).sum())} sites differ")
+                H = _sweep(H, tbl, rnd, colour_idx, size)
+    assert compared >= 500, f"only {compared} scans compared"
+
+
+def test_dropping_the_second_chain_early_does_not_change_the_sample():
+    """Once the two chains agree they stay equal, so the driver stops running
+    the second one and copies it back at the end. That is a real saving and a
+    real risk: if it ever fired early, the sample would be wrong in a way no
+    single-sweep test would catch.
+
+    Checking every sweep and effectively never checking must give identical
+    samples. They cannot differ for a correct implementation -- the check only
+    decides WHEN the shortcut starts, never what the surviving chain does.
+
+    Comparing the settings against EACH OTHER is not enough on its own, and
+    this test said it was until a mutation showed otherwise. Declaring the
+    chains coalesced before the first sweep makes Hlo == Hhi vacuously true,
+    so cftp_sample returns the lo chain with no coalescence certificate at
+    all -- and every check_every setting is then equally wrong, so they still
+    agree and the test still passed. (The suite caught it elsewhere, in the
+    backend comparison and against the brute-force oracle, but not here,
+    where it was supposed to be caught.) So each setting is also compared
+    against the reference tier, where the shortcut does not exist to fire.
+    """
+    import pytest
+
+    import sixvertex.cftp_exact as ce
+    from sixvertex import _csweep2
+    if not _csweep2.available():
+        pytest.skip(f"vectorised tier unavailable: {_csweep2.status()}")
+
+    saved = ce._COALESCENCE_CHECK_EVERY
+    weights = dict(a1=1., a2=1., b1=1., b2=1., c1=math.sqrt(8),
+                   c2=math.sqrt(8))
+    try:
+        for n in (8, 16, 24):
+            for seed in range(3):
+                out = {}
+                for every in (1, 7, 64, 10 ** 9):
+                    ce._COALESCENCE_CHECK_EVERY = every
+                    out[every] = ce.cftp_sample(n, weights, master_seed=seed)
+                # The reference: a tier with no second chain to drop.
+                saved_tier = ce._csweep2
+                try:
+                    ce._csweep2 = None
+                    ref, iref = ce.cftp_sample(n, weights, master_seed=seed)
+                finally:
+                    ce._csweep2 = saved_tier
+                for every, (got, igot) in out.items():
+                    assert np.array_equal(got, ref), (
+                        f"checking coalescence every {every} sweeps changed "
+                        f"the sample at n={n}, seed={seed}: "
+                        f"{int((got != ref).sum())} sites differ from the "
+                        f"never-checked run")
+                    assert igot["sweeps"] == iref["sweeps"], (
+                        f"check_every={every} changed the coalescence time "
+                        f"at n={n}, seed={seed}: {igot['sweeps']} against "
+                        f"the reference tier's {iref['sweeps']}")
+    finally:
+        ce._COALESCENCE_CHECK_EVERY = saved
+
+
+def test_the_thread_count_does_not_change_the_sample():
+    """The two chains of a sweep run on separate threads when asked. They
+    touch disjoint memory and share only the random field, which is read-only
+    by then, so the result must not depend on how many threads ran it.
+
+    Threading is off by default because it measured slower on two cores, but
+    the code path exists and callers with cores to spare may use it, so it is
+    verified rather than left to the comment that says it is safe.
+    """
+    import pytest
+
+    from sixvertex import _csweep2
+    from sixvertex.cftp_exact import _weight_table, extremal_height
+    if not _csweep2.available():
+        pytest.skip(f"vectorised tier unavailable: {_csweep2.status()}")
+
+    w = dict(a1=1., a2=1., b1=1., b2=1., c1=math.sqrt(8), c2=math.sqrt(8))
+    pu = _csweep2.weight_pu(_weight_table(w))
+    for n in (8, 17, 32):
+        sched = _csweep2.schedule(2024, 150)
+        results = []
+        for nthreads in (1, 2, 3):
+            lo = np.ascontiguousarray(extremal_height(n, "lo")).ravel()
+            hi = np.ascontiguousarray(extremal_height(n, "hi")).ravel()
+            _csweep2.run(lo, hi, pu, n, sched, check_every=16,
+                         nthreads=nthreads)
+            results.append((nthreads, lo.copy(), hi.copy()))
+        base_n, base_lo, base_hi = results[0]
+        for nthreads, lo, hi in results[1:]:
+            assert (base_lo.view(np.uint64) == lo.view(np.uint64)).all(), (
+                f"the lo chain depends on the thread count at n={n}: "
+                f"{nthreads} threads differs from {base_n} in "
+                f"{int((base_lo != lo).sum())} sites")
+            assert (base_hi.view(np.uint64) == hi.view(np.uint64)).all(), (
+                f"the hi chain depends on the thread count at n={n}")

@@ -145,8 +145,12 @@ sixvertex/__init__.py      public API: sample(), delta(), MAX_EXACT_N
 sixvertex/faces.py         THE (l,t,b,r) -> weight labelling. Single source; the rest derive
 sixvertex/exact.py         sequential exact sampler (transfer matrix); ANY weights, n <= MAX_EXACT_N
 sixvertex/cftp_exact.py    CFTP on DWBC, general weights inside c1c2 >= a1a2, c1c2 >= b1b2
-sixvertex/_sweep.c         the sweep kernel in C; bit-identical to the numpy reference
+sixvertex/_sweep.c         one sweep in C; bit-identical to the numpy reference
 sixvertex/_csweep.py       builds _sweep.c on first use and binds it; numpy fallback
+sixvertex/_sweep2.c        the whole CFTP loop in C: 16-entry p_up table, parity-split
+                           layout, AVX2 scan, early second-chain drop
+sixvertex/_csweep2.py      builds _sweep2.c, seeds its schedule from numpy's PCG64
+sixvertex/_cbuild.py       shared build-and-cache machinery for both C accelerators
 sixvertex/domains.py       general Gorin-Kenyon domains: masks, boundary heights, CFTP
 sixvertex/stochastic.py    stochastic six-vertex model, exact in one sweep, Delta >= 1
 sixvertex/sampler.py       general-weight MCMC engine (torch + numpy fallback); the live view
@@ -454,41 +458,64 @@ Three optimisations, all found by profiling rather than guesswork:
    so three quarters of every array the classifier touched was discarded
    immediately. Per-sweep cost at `n=200` fell from 14.4 ms to 0.51 ms.
 
-3. **Compiled sweep**, in three tiers. The numpy sweep still allocates a
-   dozen temporaries per colour class; a compiled explicit loop avoids them.
-   All three tiers produce **bit-for-bit identical output** -- the same
-   random values are consumed at the same positions, so they are the same
-   computation rather than an approximation, and the suite checks that at
-   both whole-sample and per-sweep level.
+3. **Compiled sweep**, in four tiers. All four produce **bit-for-bit
+   identical output** -- the same random values are consumed at the same
+   positions, so they are the same computation rather than an approximation,
+   and the suite checks that at whole-sample, per-sweep and random-stream
+   level. Any seed on record reproduces its sample whichever tier runs.
 
-   1. **numba**, if installed (`pip install vertsix[fast]`). Fastest, and
-      preferred when present.
-   2. **C** (`sixvertex/_sweep.c`), needing only a compiler. Compiled on
-      first use into a hash-keyed cache and loaded with ctypes -- no build
-      step, no wheels, nothing that can stop the package importing. This
-      tier exists because numba is an optional heavy dependency that in
-      practice is usually *absent*, so a plain `pip install vertsix` got the
-      numpy path and the compiled path's correctness contract went
-      unenforced along with it.
-   3. **numpy**, always available, and the reference the other two are
+   1. **Vectorised driver** (`sixvertex/_sweep2.c`), the default where a
+      compiler exists. It runs the entire CFTP loop in C rather than one
+      sweep at a time, and rests on three observations:
+
+      - At a flippable site all four von Neumann neighbours equal some `v`,
+        so each diagonal is forced to `v+-1` and `p_up` depends on just four
+        sign bits -- **sixteen possible values**, tabulated once per weight
+        table. That replaces eight table lookups, eight multiplications and
+        thirty-two comparisons per site with four comparisons and one load.
+      - Storing the grid **split by column parity** makes every neighbour
+        access unit stride, which lets the update run **four sites per
+        instruction** under AVX2. This is exact rather than close: a scan
+        performs only equality and ordering comparisons on heights and
+        `v+-1` on small integers, none of which round. All the rounding is
+        in the sixteen-entry table, which is scalar.
+      - Once the two chains agree they stay equal, so the **second chain is
+        dropped** for the rest of the run.
+
+      The random field is still numpy's own PCG64 stream, generated in C by
+      re-deriving it from the state numpy seeded -- which is what keeps every
+      recorded seed valid.
+   2. **numba**, if installed (`pip install vertsix[fast]`).
+   3. **C** (`sixvertex/_sweep.c`), a direct transcription of one sweep,
+      needing only a compiler. Compiled on first use into a hash-keyed cache
+      and loaded with ctypes -- no build step, no wheels, nothing that can
+      stop the package importing.
+   4. **numpy**, always available, and the reference the other three are
       checked against.
 
 End to end through `cftp_sample` at `Delta = -1`, reproducible with
 `python3 experiments/bench_sweep.py`:
 
-| `n` | sweeps | numpy | numba | C | C vs numpy |
-|---|---|---|---|---|---|
-| 16 | 256 | 0.24 s | 0.01 s | 0.01 s | 21x |
-| 32 | 1024 | 1.05 s | 0.06 s | 0.08 s | 12x |
-| 64 | 16384 | 10.71 s | 1.42 s | 2.00 s | 5x |
-| 128 | 65536 | 82.70 s | -- | 29.90 s | 2.8x |
+| `n` | sweeps | numpy | numba | C | vectorised | vs C | vs numpy |
+|---|---|---|---|---|---|---|---|
+| 16 | 256 | 0.27 s | 0.01 s | 0.01 s | 0.00 s | 3.3x | -- |
+| 32 | 1024 | 1.04 s | 0.06 s | 0.08 s | 0.02 s | 4.8x | 52x |
+| 64 | 16384 | 10.46 s | 1.41 s | 2.00 s | 0.32 s | 6.3x | 33x |
+| 128 | 65536 | 77.87 s | 21.66 s | 29.09 s | 3.51 s | 8.3x | 22x |
 
-These are end-to-end, not per-sweep. The kernel micro-benchmark is about
-twice as flattering (49x at `n=16`) because it is cache-hot and reuses a few
-random fields where the real loop allocates a fresh one each iteration. The
-speedup also shrinks with `n` because the sweep stops being the whole story:
-by `n=128` generating the random field is already 30% of each iteration, so
-no sweep backend can be worth more than about 3x there.
+These are end-to-end, not per-sweep, and that distinction has earned its
+place twice. A micro-benchmark that reuses one random field drives `H` to a
+near-fixed point where almost nothing flips, and one taken from the frozen
+start sees a 1% active fraction where a real run has 14-40%. Both made a
+change look worthwhile that measured as nothing once fixed -- a lagged
+wavefront over the colour classes "gained" 1.5x and actually gained 0.98x.
+`_sweep2.c` records what was tried and rejected alongside what works.
+
+**Threading is available but off by default.** The two chains of a sweep are
+independent and can run on separate threads, but with the scan down to ~13 us
+per chain at `n=128` the OpenMP barriers cost more than the split saves:
+median 53.8 us/sweep on one thread against 56.7 us on two, over five
+repetitions on a two-core machine.
 
 4. **Adaptive starting window.** The doubling schedule runs 8, 16, ... up to
    the coalescence time `T`, so total work is `2T - T_start` -- starting at 8
