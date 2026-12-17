@@ -513,6 +513,12 @@ static void fill_split_range(double *R0, double *R1, i64 n, u128 s0, u128 inc,
     const __m512i v8_mlo = _mm512_set1_epi64((long long)(uint64_t)Mp);
     const __m512i v8_chi = _mm512_set1_epi64((long long)(uint64_t)(Cp >> 64));
     const __m512i v8_clo = _mm512_set1_epi64((long long)(uint64_t)Cp);
+    /* and the sixteen-step composition, by squaring the eight-step one */
+    const u128 M16 = Mp * Mp, C16 = Mp * Cp + Cp;
+    const __m512i v16_mhi = _mm512_set1_epi64((long long)(uint64_t)(M16 >> 64));
+    const __m512i v16_mlo = _mm512_set1_epi64((long long)(uint64_t)M16);
+    const __m512i v16_chi = _mm512_set1_epi64((long long)(uint64_t)(C16 >> 64));
+    const __m512i v16_clo = _mm512_set1_epi64((long long)(uint64_t)C16);
 #endif
 
     i64 i = p_from / size, j = p_from - i * size, p = p_from;
@@ -524,33 +530,42 @@ static void fill_split_range(double *R0, double *R1, i64 n, u128 s0, u128 inc,
         if (p + (end - j) > p_to) end = j + (p_to - p);
 
 #if defined(__AVX512F__) && !defined(VERTSIX_NO_VECTOR_FILL)
-        /* Eight consecutive indices per step. They start at an even j, so
-         * their destinations are fixed: the four even ones to r0[u..u+3] and
-         * the four odd ones to r1[u..u+3], picked out by two permutes. The
-         * lane cursors are re-seeded from `cur` once per row by a single
-         * vector multiply-add against the precomputed (M^b, C_b) -- seven
-         * scalar multiplies per row would cost a quarter of the fill. */
-        if ((j & 1) == 0 && j + 7 < end) {
-            __m512i shi = _mm512_set1_epi64((long long)(uint64_t)(cur >> 64));
-            __m512i slo = _mm512_set1_epi64((long long)(uint64_t)cur);
-            v_lcg(&shi, &slo, vb_mhi, vb_mlo, vb_chi, vb_clo);
-            const __m512i ev = _mm512_setr_epi64(0, 2, 4, 6, 0, 0, 0, 0);
-            const __m512i od = _mm512_setr_epi64(1, 3, 5, 7, 0, 0, 0, 0);
-            for (; j + 7 < end; j += 8, p += 8) {
-                const __m512d d = v_out(shi, slo);
+        /* Sixteen consecutive indices per step, as two vectors of eight.
+         *
+         * Two vectors rather than one because a single vector leaves the
+         * 128-bit multiply with one dependency chain and runs at its latency:
+         * measured 0.94 ns per double with eight cursors against 0.75 with
+         * sixteen, on a flat harness. Thirty-two cursors gained nothing
+         * further (0.76) and forty-eight lost (0.77) to register pressure.
+         *
+         * The indices start at an even j, so destinations are fixed: the
+         * eight even ones to r0[u..u+7] and the eight odd ones to r1[u..u+7],
+         * picked out by two permutex2var across the pair. The lane cursors
+         * are re-seeded from `cur` once per row -- one vector multiply-add
+         * against the precomputed (M^b, C_b) for the low eight, and one more
+         * advance of eight for the high eight. */
+        if ((j & 1) == 0 && j + 15 < end) {
+            __m512i lo_hi = _mm512_set1_epi64((long long)(uint64_t)(cur >> 64));
+            __m512i lo_lo = _mm512_set1_epi64((long long)(uint64_t)cur);
+            v_lcg(&lo_hi, &lo_lo, vb_mhi, vb_mlo, vb_chi, vb_clo);
+            __m512i hi_hi = lo_hi, hi_lo = lo_lo;
+            v_lcg(&hi_hi, &hi_lo, v8_mhi, v8_mlo, v8_chi, v8_clo);
+            const __m512i ev = _mm512_setr_epi64(0, 2, 4, 6, 8, 10, 12, 14);
+            const __m512i od = _mm512_setr_epi64(1, 3, 5, 7, 9, 11, 13, 15);
+            for (; j + 15 < end; j += 16, p += 16) {
+                const __m512d a = v_out(lo_hi, lo_lo);
+                const __m512d b = v_out(hi_hi, hi_lo);
                 const i64 u = j >> 1;
-                _mm256_storeu_pd(r0 + u, _mm512_castpd512_pd256(
-                                     _mm512_permutexvar_pd(ev, d)));
-                _mm256_storeu_pd(r1 + u, _mm512_castpd512_pd256(
-                                     _mm512_permutexvar_pd(od, d)));
-                v_lcg(&shi, &slo, v8_mhi, v8_mlo, v8_chi, v8_clo);
+                _mm512_storeu_pd(r0 + u, _mm512_permutex2var_pd(a, ev, b));
+                _mm512_storeu_pd(r1 + u, _mm512_permutex2var_pd(a, od, b));
+                v_lcg(&lo_hi, &lo_lo, v16_mhi, v16_mlo, v16_chi, v16_clo);
+                v_lcg(&hi_hi, &hi_lo, v16_mhi, v16_mlo, v16_chi, v16_clo);
             }
-            /* Lane 0 now holds the state whose output is index p, so the
-             * scalar paths below and the next row continue from it. */
+            /* The low vector's lane 0 is the state whose output is index p. */
             {
                 uint64_t hbuf[8], lbuf[8];
-                _mm512_storeu_si512((void *)hbuf, shi);
-                _mm512_storeu_si512((void *)lbuf, slo);
+                _mm512_storeu_si512((void *)hbuf, lo_hi);
+                _mm512_storeu_si512((void *)lbuf, lo_lo);
                 cur = (((u128)hbuf[0]) << 64) | lbuf[0];
             }
         }

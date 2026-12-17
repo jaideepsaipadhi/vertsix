@@ -381,8 +381,8 @@ def cftp_sample(n, weights, master_seed=None, initial_T=None, max_T=1 << 20,
         #     n   sweeps    numpy    numba        C   _sweep2   vs C
         #    16      256    0.24s    0.01s    0.01s     0.00s    5.7x
         #    32     1024    1.02s    0.06s    0.08s     0.01s    8.0x
-        #    64    10240    6.65s    0.87s    1.20s     0.08s   15.6x
-        #   128    40960   49.94s   13.45s   18.27s     0.80s   22.7x
+        #    64    10240    6.55s    0.89s    1.24s     0.08s   14.9x
+        #   128    40960   50.54s   13.21s   18.31s     0.70s   26.3x
         #
         # These are deliberately NOT per-sweep kernel numbers. Micro-benchmarks
         # of this loop have been wrong twice, in opposite directions and for

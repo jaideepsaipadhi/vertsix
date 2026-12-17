@@ -513,8 +513,8 @@ End to end through `cftp_sample` at `Delta = -1`, reproducible with
 |---|---|---|---|---|---|---|---|
 | 16 | 256 | 0.24 s | 0.01 s | 0.01 s | 0.00 s | 5.7x | -- |
 | 32 | 1024 | 1.02 s | 0.06 s | 0.08 s | 0.01 s | 8.0x | -- |
-| 64 | 10240 | 6.65 s | 0.87 s | 1.20 s | 0.08 s | 15.6x | 83x |
-| 128 | 40960 | 49.94 s | 13.45 s | 18.27 s | 0.80 s | 22.7x | 62x |
+| 64 | 10240 | 6.55 s | 0.89 s | 1.24 s | 0.08 s | 14.9x | 82x |
+| 128 | 40960 | 50.54 s | 13.21 s | 18.31 s | 0.70 s | 26.3x | 72x |
 
 These are end-to-end, not per-sweep, and that distinction has earned its
 place twice. A micro-benchmark that reuses one random field drives `H` to a
