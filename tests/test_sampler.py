@@ -10097,8 +10097,15 @@ def test_the_sixteen_entry_table_matches_the_face_arithmetic():
 def test_every_scan_path_agrees_with_the_numpy_sweep():
     """Several code paths perform a sweep in the fast tier -- the flat
     class-by-class transcription, and the parity-split loop at every vector
-    width compiled in (scalar, AVX2, AVX-512) -- and all of them must equal
-    the numpy reference bit for bit.
+    width compiled in (scalar, AVX2, AVX-512), in both the four-pass and the
+    windowed traversal -- and all of them must equal the numpy reference bit
+    for bit.
+
+    The windowed traversal is the one the driver uses, and its one-row lag is
+    the minimum: running the odd rows any further ahead breaks class 0's
+    requirement that the odd rows it reads are still untouched, which this
+    catches. Lagging further behind stays correct and only widens the window,
+    so a mutation that does that passes -- inert, rather than a gap here.
 
     The vector path is exact by construction, not approximately: the only
     operations a scan performs are equality and ordering comparisons on
@@ -10132,16 +10139,18 @@ def test_every_scan_path_agrees_with_the_numpy_sweep():
             for k in range(12, 0, -1):
                 rnd = _rand_field(55, k, H.shape)
                 want = _sweep(H.copy(), tbl, rnd, colour_idx, size).ravel()
-                paths = [("flat", None)]
-                paths += [(f"split-level-{lv}", lv)
-                          for lv in range(_csweep2.simd_level() + 1)]
-                for name, level in paths:
+                paths = [("flat", None, False)]
+                for lv in range(_csweep2.simd_level() + 1):
+                    paths.append((f"split-windowed-{lv}", lv, False))
+                    paths.append((f"split-classwise-{lv}", lv, True))
+                for name, level, classwise in paths:
                     got = H.copy().ravel()
                     field = np.ascontiguousarray(rnd.ravel())
                     if level is None:
                         _csweep2.scan_flat(got, pu, n, field)
                     else:
-                        _csweep2.scan_split_flat(got, pu, n, field, level)
+                        _csweep2.scan_split_flat(got, pu, n, field, level,
+                                                 classwise)
                     compared += 1
                     assert (want.view(np.uint64)
                             == got.view(np.uint64)).all(), (

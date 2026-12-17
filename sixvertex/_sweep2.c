@@ -117,12 +117,14 @@
  * stores cost more than it does. The vector path gets the same effect honestly,
  * by testing four lanes at once and storing under a mask.
  *
- * A LAGGED WAVEFRONT over the four classes, to work them inside a four-row
- * window instead of four passes over the grid, was also tried and removed: 0.98
- * to 1.01x, i.e. nothing. The apparent 1.5x it first showed came from a
- * micro-benchmark that reused ONE random field for 400 sweeps, which drives H
- * to a near-fixed point where almost nothing flips. Every number in this header
- * comes from a harness that draws a fresh field each sweep.
+ * A LAGGED WAVEFRONT was rejected once and is now in use; see the note on
+ * scan_split_wave. It was worth nothing on the flat scalar layout and is worth
+ * 1.08 to 1.15x now, because the scan has since become fast enough to be
+ * limited by memory. Its first apparent 1.5x was spurious for a third reason
+ * again -- a micro-benchmark that reused ONE random field for 400 sweeps,
+ * which drives H to a near-fixed point where almost nothing flips. Every
+ * number in this header comes from a harness that draws a fresh field each
+ * sweep.
  */
 
 #include <math.h>
@@ -717,17 +719,11 @@ static inline void split_row_avx512(double *ctr, const double *oth,
 }
 #endif
 
-/* One full sweep of one chain in the split layout. The class order 0, 1, 2, 3
- * is preserved: (i even, j even), (i even, j odd), (i odd, j even),
- * (i odd, j odd). */
-static void scan_split(double *A0, double *A1, const double *pu,
-                       const double *R0, const double *R1, i64 n,
-                       int level) {
-    const i64 Wp = sixvertex_row_stride(n);
-    const i64 eu0 = 1, eu1 = (n - 1) / 2;   /* even columns: j = 2u   */
-    const i64 ou0 = 0, ou1 = (n - 2) / 2;   /* odd columns:  j = 2u+1 */
-    void (*row)(double *, const double *, const double *, const double *,
-                i64, i64, i64, i64, int) = split_row_scalar;
+typedef void (*split_row_fn)(double *, const double *, const double *,
+                             const double *, i64, i64, i64, i64, int);
+
+static inline split_row_fn pick_row(int level) {
+    split_row_fn row = split_row_scalar;
 #ifdef __AVX2__
     if (level >= 1) row = split_row_avx;
 #endif
@@ -735,15 +731,98 @@ static void scan_split(double *A0, double *A1, const double *pu,
     if (level >= 2) row = split_row_avx512;
 #endif
     (void)level;
+    return row;
+}
+
+/* One full sweep of one chain, four passes over the grid, one per colour
+ * class, in the order 0, 1, 2, 3: (i even, j even), (i even, j odd),
+ * (i odd, j even), (i odd, j odd). Kept as the in-file reference that the
+ * windowed traversal below is checked against. */
+static void scan_split_classwise(double *A0, double *A1, const double *pu,
+                                 const double *R0, const double *R1, i64 n,
+                                 int level) {
+    const i64 Wp = sixvertex_row_stride(n);
+    const i64 eu0 = 1, eu1 = (n - 1) / 2;   /* even columns: j = 2u   */
+    const i64 ou0 = 0, ou1 = (n - 2) / 2;   /* odd columns:  j = 2u+1 */
+    const split_row_fn row = pick_row(level);
     for (i64 i = 2; i <= n - 1; i += 2) row(A0, A1, pu, R0, Wp, i, eu0, eu1, 0);
     for (i64 i = 2; i <= n - 1; i += 2) row(A1, A0, pu, R1, Wp, i, ou0, ou1, 1);
     for (i64 i = 1; i <= n - 1; i += 2) row(A0, A1, pu, R0, Wp, i, eu0, eu1, 0);
     for (i64 i = 1; i <= n - 1; i += 2) row(A1, A0, pu, R1, Wp, i, ou0, ou1, 1);
 }
 
+/* The same sweep, with all four classes done inside a four-row window rather
+ * than four passes over the whole grid.
+ *
+ * A site reads only rows i-1, i, i+1, so working the even rows ascending and
+ * letting the odd rows trail by one reproduces the class order exactly:
+ *
+ *   - class 0 at even i reads odd rows i-1 and i+1, which must still hold
+ *     their pre-sweep values. With the odd rows trailing by one, only odd
+ *     rows up to i-3 have been touched when even row i is reached, and
+ *     neither i-1 nor i+1 is among them.
+ *   - class 1 at even i reads row i at j+-1: class 0 sites, already updated,
+ *     as the class order requires.
+ *   - class 2 at odd r reads even rows r-1 and r+1, which must be past
+ *     classes 0 and 1; odd row r is only started once even row r+1 is done.
+ *   - class 3 at odd r reads row r at j+-1: class 2 sites, already updated.
+ *
+ * The trailing distance is one row, and the asymmetry matters. Trailing by
+ * MORE is still correct -- it only widens the window and gives up the
+ * locality this exists for -- so a mutation that lags by three rows passes
+ * the equivalence test, correctly: it is an inert mutation, not a gap in the
+ * test. Trailing by LESS, or running ahead, breaks class 0's requirement that
+ * the odd rows it reads are untouched, and that is caught. A test compares
+ * this against scan_split_classwise rather than trusting the argument.
+ *
+ * THIS WAS REMOVED ONCE AND IS BACK ON BETTER EVIDENCE. On the flat layout,
+ * before the sixteen-entry table and the vector kernels, it measured 0.98 to
+ * 1.01x, i.e. nothing, and was deleted as a measurement artifact. That was
+ * the right call for the code as it then was: the scan was slow enough that
+ * it was not limited by memory. Now that a scan is three times faster, H
+ * traffic matters, and four interleaved repetitions per size show
+ * non-overlapping distributions -- scan time per sweep, one thread:
+ *
+ *        n      class-by-class        windowed
+ *       64      10.42-10.51 us     9.48-9.78 us     1.08x
+ *      128      25.21-25.82 us    22.31-22.89 us    1.13x
+ *      192      41.57-42.34 us    36.06-37.69 us    1.15x
+ *
+ * The gain grows with n, as it should if the cause is H no longer fitting in
+ * cache. The first measurement was a single timing per configuration while
+ * the state drifted; these are interleaved and repeated.
+ */
+static void scan_split_wave(double *A0, double *A1, const double *pu,
+                            const double *R0, const double *R1, i64 n,
+                            int level) {
+    const i64 Wp = sixvertex_row_stride(n);
+    const i64 eu0 = 1, eu1 = (n - 1) / 2;
+    const i64 ou0 = 0, ou1 = (n - 2) / 2;
+    const split_row_fn row = pick_row(level);
+    i64 r = 1;                                  /* next odd row to finish */
+    for (i64 i = 2; i <= n - 1; i += 2) {
+        row(A0, A1, pu, R0, Wp, i, eu0, eu1, 0);        /* class 0 */
+        row(A1, A0, pu, R1, Wp, i, ou0, ou1, 1);        /* class 1 */
+        for (; r <= i - 1 && r <= n - 1; r += 2) {
+            row(A0, A1, pu, R0, Wp, r, eu0, eu1, 0);    /* class 2 */
+            row(A1, A0, pu, R1, Wp, r, ou0, ou1, 1);    /* class 3 */
+        }
+    }
+    for (; r <= n - 1; r += 2) {                        /* drain */
+        row(A0, A1, pu, R0, Wp, r, eu0, eu1, 0);
+        row(A1, A0, pu, R1, Wp, r, ou0, ou1, 1);
+    }
+}
+
+static inline void scan_split(double *A0, double *A1, const double *pu,
+                              const double *R0, const double *R1, i64 n,
+                              int level) {
+    scan_split_wave(A0, A1, pu, R0, R1, n, level);
+}
+
 /* Exposed for tests: one sweep of a flat H through the split path. */
 void sixvertex_scan_split_flat(double *H, const double *pu, i64 n,
-                               const double *rf, int level) {
+                               const double *rf, int level, int classwise) {
     const i64 size = n + 1, Wp = sixvertex_row_stride(n);
     const size_t pb = (size_t)size * Wp * sizeof(double);
     double *A0 = calloc(1, pb), *A1 = calloc(1, pb);
@@ -751,7 +830,8 @@ void sixvertex_scan_split_flat(double *H, const double *pu, i64 n,
     if (A0 && A1 && R0 && R1) {
         sixvertex_split(H, n, A0, A1);
         sixvertex_split(rf, n, R0, R1);
-        scan_split(A0, A1, pu, R0, R1, n, level);
+        if (classwise) scan_split_classwise(A0, A1, pu, R0, R1, n, level);
+        else           scan_split_wave(A0, A1, pu, R0, R1, n, level);
         sixvertex_merge(H, n, A0, A1);
     }
     free(A0); free(A1); free(R0); free(R1);

@@ -71,7 +71,7 @@ def _configure(lib):
     lib.sixvertex_scan_flat.restype = None
     lib.sixvertex_scan_flat.argtypes = [_D, _D, _LL, _D]
     lib.sixvertex_scan_split_flat.restype = None
-    lib.sixvertex_scan_split_flat.argtypes = [_D, _D, _LL, _D, _I]
+    lib.sixvertex_scan_split_flat.argtypes = [_D, _D, _LL, _D, _I, _I]
     lib.sixvertex_simd_level.restype = _I
     lib.sixvertex_simd_level.argtypes = []
     lib.sixvertex_fill_schedule.restype = None
@@ -242,11 +242,16 @@ def scan_flat(H, pu, n, rf):
     _need().sixvertex_scan_flat(_p(H), _p(pu), n, _p(rf))
 
 
-def scan_split_flat(H, pu, n, rf, level=None):
-    """One sweep of a flat H through the split layout, for tests."""
+def scan_split_flat(H, pu, n, rf, level=None, classwise=False):
+    """One sweep of a flat H through the split layout, for tests.
+
+    classwise picks the four-passes-per-sweep traversal instead of the
+    windowed one the driver uses; they must agree exactly.
+    """
     if level is None:
         level = simd_level()
-    _need().sixvertex_scan_split_flat(_p(H), _p(pu), n, _p(rf), int(level))
+    _need().sixvertex_scan_split_flat(_p(H), _p(pu), n, _p(rf), int(level),
+                                      1 if classwise else 0)
 
 
 def fill_split(n, state, inc):

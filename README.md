@@ -481,6 +481,10 @@ Three optimisations, all found by profiling rather than guesswork:
         in the sixteen-entry table, which is scalar.
       - Once the two chains agree they stay equal, so the **second chain is
         dropped** for the rest of the run.
+      - All four colour classes are done inside a **four-row window** rather
+        than four passes over the grid, with the odd rows trailing the even
+        ones by exactly one row -- which reproduces the class order exactly.
+        Worth 1.08x at `n=64` rising to 1.15x at `n=192`.
 
       - Each sweep's **PCG64 seed is derived in C too**, reimplementing
         numpy's `SeedSequence` mixing. Through numpy that cost 7.15 us per
@@ -507,10 +511,10 @@ End to end through `cftp_sample` at `Delta = -1`, reproducible with
 
 | `n` | sweeps | numpy | numba | C | vectorised | vs C | vs numpy |
 |---|---|---|---|---|---|---|---|
-| 16 | 256 | 0.24 s | 0.01 s | 0.01 s | 0.00 s | 4.8x | -- |
-| 32 | 1024 | 1.03 s | 0.06 s | 0.08 s | 0.01 s | 5.9x | -- |
-| 64 | 16384 | 10.69 s | 1.42 s | 2.00 s | 0.20 s | 9.8x | 53x |
-| 128 | 65536 | 80.02 s | 21.91 s | 29.47 s | 2.19 s | 13.4x | 37x |
+| 16 | 256 | 0.25 s | 0.01 s | 0.01 s | 0.00 s | 5.3x | -- |
+| 32 | 1024 | 1.09 s | 0.06 s | 0.08 s | 0.01 s | 5.6x | -- |
+| 64 | 16384 | 10.58 s | 1.44 s | 2.01 s | 0.19 s | 10.6x | 56x |
+| 128 | 65536 | 80.45 s | 21.76 s | 29.33 s | 1.95 s | 15.0x | 41x |
 
 These are end-to-end, not per-sweep, and that distinction has earned its
 place twice. A micro-benchmark that reuses one random field drives `H` to a
