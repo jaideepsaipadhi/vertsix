@@ -6,6 +6,8 @@ from itertools import product
 
 import numpy as np
 
+from . import faces
+
 # Exact sequential sampler for the six-vertex model with DWBC.
 #
 # WHY THIS EXISTS
@@ -68,27 +70,18 @@ MAX_EXACT_N = 14
 
 
 def _face_weight(tl, tr, bl, br, w):
-    top = tr - tl
-    bottom = br - bl
-    left = bl - tl
-    right = br - tr
-    t = top == 1
-    b = bottom == 1
-    l = left == 1
-    r = right == 1
-    if not l and not t and not b and not r:
-        return w["a1"]
-    if l and t and b and r:
-        return w["a2"]
-    if l and t and not b and not r:
-        return w["c1"]
-    if not l and not t and b and r:
-        return w["c2"]
-    if not l and t and b and not r:
-        return w["b2"]          # vertical through
-    if l and not t and not b and r:
-        return w["b1"]          # horizontal through
-    return 0.0
+    """Weight of one face from its corner heights; non-faces weigh 0.
+
+    Was an if/elif chain spelling out all six patterns, which made it one of
+    the five independent Python statements of the labelling. It now indexes
+    faces.NAME_BY_INDEX, so the convention is stated once.
+
+    This sits in the innermost loop of the exact DP, so it is a tuple index
+    and a dict lookup rather than anything cleverer -- measured no slower
+    than the six-branch chain it replaced.
+    """
+    name = faces.NAME_BY_INDEX[faces.index_of(tl, tr, bl, br)]
+    return 0.0 if name is None else w[name]
 
 
 def _rows_for_level(n, i):

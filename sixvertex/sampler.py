@@ -10,6 +10,8 @@ except ImportError:
 
 import numpy as np
 
+from . import faces
+
 
 class SixVertexSampler:
     def __init__(self, n: int, c_up: float = 1.0, c_down: float = 1.0,
@@ -97,30 +99,25 @@ class SixVertexSampler:
             self._step_numpy(sweeps)
 
     def _classify_face_np(self, tl, tr, bl, br):
-        top = tr - tl
-        bottom = br - bl
-        left = bl - tl
-        right = br - tr
-        t = (top == 1)
-        b = (bottom == 1)
-        l = (left == 1)
-        r = (right == 1)
-        w = np.ones_like(top, dtype=np.float64)
-        w = np.where((~l) & (~t) & (~b) & (~r), self.a1, w)
-        w = np.where(l & t & b & r, self.a2, w)
-        w = np.where(l & t & (~b) & (~r), self.c1, w)
-        w = np.where((~l) & (~t) & b & r, self.c2, w)
-        # b1 is the HORIZONTAL through-vertex, (l,t,b,r) = (1,0,0,1), and b2
-        # the vertical one, (0,1,1,0), per Gorin-Kenyon arXiv:2408.14446
-        # Thm 2.11. These two lines were the wrong way round: this file is the
-        # SIXTH copy of the labelling and the b1/b2 correction missed it, as it
-        # missed static/sixvertex.js. The measure is unaffected -- under DWBC
-        # every configuration has #b1 = #b2, so exchanging the two labels
-        # multiplies every weight by (b1/b2)^0 = 1 -- and this class exposes no
-        # per-type labels, only weights, so nothing observable changed. It is
-        # corrected so there is one convention in the tree rather than two.
-        w = np.where(l & (~t) & (~b) & r, self.b1, w)
-        w = np.where((~l) & t & b & (~r), self.b2, w)
+        """Face weights for arrays of corner heights.
+
+        The six where-clauses used to be written out here, which made this
+        one of five independent Python statements of the labelling -- and
+        this was the copy that had b1 and b2 exchanged, undetectably, since
+        under DWBC #b1 = #b2 and the swap multiplies every weight by
+        (b1/b2)^0 = 1. The clauses are generated from faces.FACE now, so the
+        convention is stated once and this file cannot disagree with it.
+
+        Still six np.where passes over a default of 1.0, in FACE's order, so
+        the arithmetic and its cost are unchanged.
+        """
+        t = (tr - tl) == 1
+        b = (br - bl) == 1
+        l = (bl - tl) == 1
+        r = (br - tr) == 1
+        w = np.ones_like(tr - tl, dtype=np.float64)
+        for name, mask in faces.masks_in_order(l, t, b, r):
+            w = np.where(mask, getattr(self, name), w)
         return w
 
     def _step_numpy(self, sweeps):
@@ -163,34 +160,29 @@ class SixVertexSampler:
         self.H = H
 
     def _classify_face_torch(self, tl, tr, bl, br):
+        """Torch twin of _classify_face_np, generated from the same FACE.
+
+        Pin float64 rather than inheriting the height tensor's dtype.
+        `torch.ones_like(top)` took its dtype from the heights (float32),
+        which broke two things the numpy path gets right:
+          * the divide-by-zero guard downstream is 1e-300, not representable
+            in float32 -- it underflows to 0.0, so clamp(before, min=1e-300)
+            returns 0 and the division yields inf;
+          * heights are conceptually integers, and if the height dtype were
+            ever changed to an integer type the weights would be silently
+            truncated (a1=1.5 -> 1) while the numpy path stayed correct.
+        """
         import torch
-        top = tr - tl
-        bottom = br - bl
-        left = bl - tl
-        right = br - tr
-        t = (top == 1)
-        b = (bottom == 1)
-        l = (left == 1)
-        r = (right == 1)
-        # Pin float64 rather than inheriting the height tensor's dtype.
-        #
-        # `torch.ones_like(top)` took its dtype from the heights (float32),
-        # which broke two things the numpy path gets right:
-        #   * the divide-by-zero guard below is 1e-300, which is not
-        #     representable in float32 -- it underflows to 0.0, so
-        #     clamp(before, min=1e-300) returns 0 and the division yields inf;
-        #   * heights are conceptually integers, and if the height dtype were
-        #     ever changed to an integer type the weights would be silently
-        #     truncated (a1=1.5 -> 1) while the numpy path stayed correct.
-        # The numpy path already forces float64; match it.
-        w = torch.ones_like(top, dtype=torch.float64)
-        w = torch.where((~l) & (~t) & (~b) & (~r), torch.tensor(self.a1, device=w.device, dtype=w.dtype), w)
-        w = torch.where(l & t & b & r, torch.tensor(self.a2, device=w.device, dtype=w.dtype), w)
-        w = torch.where(l & t & (~b) & (~r), torch.tensor(self.c1, device=w.device, dtype=w.dtype), w)
-        w = torch.where((~l) & (~t) & b & r, torch.tensor(self.c2, device=w.device, dtype=w.dtype), w)
-        # b1 horizontal, b2 vertical -- see _classify_face_np
-        w = torch.where(l & (~t) & (~b) & r, torch.tensor(self.b1, device=w.device, dtype=w.dtype), w)
-        w = torch.where((~l) & t & b & (~r), torch.tensor(self.b2, device=w.device, dtype=w.dtype), w)
+
+        t = (tr - tl) == 1
+        b = (br - bl) == 1
+        l = (bl - tl) == 1
+        r = (br - tr) == 1
+        w = torch.ones_like(tr - tl, dtype=torch.float64)
+        for name, mask in faces.masks_in_order(l, t, b, r):
+            value = torch.tensor(getattr(self, name),
+                                 device=w.device, dtype=w.dtype)
+            w = torch.where(mask, value, w)
         return w
 
     def _step_torch(self, sweeps):

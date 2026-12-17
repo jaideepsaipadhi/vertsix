@@ -550,17 +550,50 @@ def test_torch_path_pins_float64():
 
     torch is not in requirements.txt, so this branch is not exercised at
     runtime here; the check is static so the fix cannot silently regress.
+
+    The check is STRUCTURAL rather than a string match. It used to assert the
+    literal "torch.ones_like(top, dtype=torch.float64)" appeared in the file,
+    and that broke the moment the classifiers were rewritten to derive their
+    where-chains from faces.FACE: the local `top` became `tr - tl`, the
+    substring vanished, and the test failed while the float64 pinning it
+    exists to protect was untouched. Anchoring to a variable name is not
+    anchoring -- the same lesson the cFraction rename taught. The AST walk
+    below asks the actual question: does each classifier build its weight
+    tensor with an explicit float64 dtype?
     """
+    import ast
     import os
+
     here = os.path.dirname(__file__)
-    src = open(os.path.join(here, "..", "sixvertex", "sampler.py")).read()
+    path = os.path.join(here, "..", "sixvertex", "sampler.py")
+    tree = ast.parse(open(path).read())
 
-    assert "torch.ones_like(top, dtype=torch.float64)" in src, (
-        "torch weight tensor no longer pins float64")
-
-    # and the numpy path it mirrors must stay float64 too
-    assert "np.ones_like(top, dtype=np.float64)" in src, (
-        "numpy weight tensor no longer pins float64")
+    wanted = {
+        "_classify_face_torch": ("torch", "float64"),
+        "_classify_face_np": ("np", "float64"),
+    }
+    seen = {}
+    for node in ast.walk(tree):
+        if not (isinstance(node, ast.FunctionDef) and node.name in wanted):
+            continue
+        module, dtype = wanted[node.name]
+        for call in ast.walk(node):
+            if not (isinstance(call, ast.Call)
+                    and isinstance(call.func, ast.Attribute)
+                    and call.func.attr == "ones_like"):
+                continue
+            kw = {k.arg: k.value for k in call.keywords}
+            assert "dtype" in kw, (
+                f"{node.name} calls ones_like with no dtype, so the weight "
+                f"tensor inherits the heights' dtype -- float32, where the "
+                f"1e-300 guard underflows to zero")
+            rendered = ast.unparse(kw["dtype"])
+            assert rendered == f"{module}.{dtype}", (
+                f"{node.name} builds its weight tensor as {rendered}, "
+                f"not {module}.{dtype}")
+            seen[node.name] = rendered
+    assert set(seen) == set(wanted), (
+        f"expected to find ones_like in {sorted(wanted)}, found {sorted(seen)}")
 
     # the guard value must be representable in whatever dtype is used
     import numpy as _np
@@ -4775,26 +4808,52 @@ def test_delta_is_bounded_by_one_half_inside_the_monotone_region():
     assert "CFTP_SLOW_N" in code
 
 
-def test_all_five_vertex_label_tables_agree():
+def test_every_vertex_label_table_agrees_with_the_single_source():
     """Every encoding of (l,t,b,r) -> label in the tree must give one answer.
 
-    The labelling is written out five times: domains.FACE, exact._face_weight,
-    cftp_exact._weight_table, classifyBits in draw.js, and classifyFace in
-    static/sixvertex.js. The b1/b2 correction against Gorin-Kenyon reached the
-    first four and missed the fifth, so the in-browser chain weighted the
-    vertical through-vertex as b1 while the legend printed beside it said b2.
-    A sixth, unused copy sat at the top of cftp_exact.py disagreeing with that
-    module's own table.
+    The labelling was once written out five times in Python and twice in
+    JavaScript, and the project's worst bug was that it came out right in
+    five of those and wrong in a sixth: static/sixvertex.js weighted the
+    vertical through-vertex as b1 while the legend beside it said b2.
 
-    No distributional test can catch this: under DWBC every configuration has
+    No distributional test can catch that. Under DWBC every configuration has
     #b1 = #b2 (and #c1 - #c2 = n), so exchanging b1 and b2 multiplies every
-    weight by (b1/b2)^0 = 1 and leaves the measure exactly invariant. That is
-    precisely why it has to be pinned by cross-checking the tables against
-    each other rather than by sampling.
+    weight by (b1/b2)^0 = 1 and leaves the measure exactly invariant. Only
+    cross-checking the tables against each other finds it.
+
+    The Python copies are now DERIVED from sixvertex/faces.py rather than
+    restated -- domains.FACE re-exports it, cftp_exact._weight_table and
+    exact._face_weight index it, and both of sampler's where-chains are
+    generated from it -- so there is one thing left to be wrong. This test
+    keeps both halves: that nothing in Python states the labelling a second
+    time, and that the derived forms and the two JavaScript copies all still
+    agree. The JS cannot import a Python dict, so for those two "verified"
+    is the best available and this is what verifies them.
     """
-    import json, pathlib, shutil, subprocess
+    import ast, json, pathlib, shutil, subprocess
     from sixvertex.domains import FACE
     from sixvertex.cftp_exact import _weight_table
+
+    # --- the labelling is stated once -------------------------------------
+    # A literal statement of it looks like 4-bit tuples: (1, 0, 0, 1) and so
+    # on. Weight NAMES appear in several modules as dict keys and in error
+    # messages, so they do not mark a table; the bit patterns do.
+    root_pkg = pathlib.Path(__file__).resolve().parent.parent / "sixvertex"
+    statements = {}
+    for path in sorted(root_pkg.glob("*.py")):
+        tree = ast.parse(path.read_text())
+        n_bits = sum(
+            1 for node in ast.walk(tree)
+            if isinstance(node, ast.Tuple) and len(node.elts) == 4
+            and all(isinstance(e, ast.Constant) and e.value in (0, 1)
+                    for e in node.elts))
+        if n_bits:
+            statements[path.name] = n_bits
+    assert statements == {"faces.py": 6}, (
+        f"the (l,t,b,r) labelling should be written out once, in faces.py, "
+        f"and is written out in {statements}; a second statement of it is "
+        f"what let b1 and b2 sit swapped in one copy while the rest were "
+        f"right")
 
     root = pathlib.Path(__file__).resolve().parent.parent
     bits = [(0, 0, 0, 0), (1, 1, 1, 1), (1, 1, 0, 0),

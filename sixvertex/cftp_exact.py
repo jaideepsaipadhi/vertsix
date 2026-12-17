@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import numpy as np
 
+from . import faces
+
 # Optional C accelerator. Imported defensively: it compiles on first use, and
 # nothing it can fail at -- missing compiler, read-only cache, unknown
 # platform -- may stop this module importing. _csweep is None only if the
@@ -79,15 +81,13 @@ def _weight_table(w):
     Profiling showed the where-chain was ~79% of sweep time: it is invoked 32
     times per sweep, and each call walked the whole n^2 array six times
     regardless of which few entries mattered.
+
+    The labelling itself lives in sixvertex/faces.py. This used to spell out
+    all six rows here, which made it one of five independent Python
+    statements of the same convention -- the arrangement that let b1 and b2
+    sit swapped in one of them while the others were right.
     """
-    tbl = np.zeros(16, dtype=np.float64)
-    tbl[0 * 8 + 0 * 4 + 0 * 2 + 0] = w["a1"]   # (l,t,b,r) = 0,0,0,0
-    tbl[1 * 8 + 1 * 4 + 1 * 2 + 1] = w["a2"]   # 1,1,1,1
-    tbl[1 * 8 + 1 * 4 + 0 * 2 + 0] = w["c1"]   # 1,1,0,0
-    tbl[0 * 8 + 0 * 4 + 1 * 2 + 1] = w["c2"]   # 0,0,1,1
-    tbl[0 * 8 + 1 * 4 + 1 * 2 + 0] = w["b2"]   # 0,1,1,0 vertical through
-    tbl[1 * 8 + 0 * 4 + 0 * 2 + 1] = w["b1"]   # 1,0,0,1 horizontal through
-    return tbl
+    return np.array(faces.weight_list(w), dtype=np.float64)
 
 
 def _face_weights(tl, tr, bl, br, tbl):
