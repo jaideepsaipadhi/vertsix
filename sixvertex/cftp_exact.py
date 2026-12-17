@@ -379,10 +379,10 @@ def cftp_sample(n, weights, master_seed=None, initial_T=None, max_T=1 << 20,
         # experiments/bench_sweep.py, which reproduces the table:
         #
         #     n   sweeps    numpy    numba        C   _sweep2   vs C
-        #    16      256    0.24s    0.01s    0.01s     0.00s    5.7x
-        #    32     1024    1.02s    0.06s    0.08s     0.01s    8.0x
-        #    64    10240    6.55s    0.89s    1.24s     0.08s   14.9x
-        #   128    40960   50.54s   13.21s   18.31s     0.70s   26.3x
+        #    16      256    0.24s    0.01s    0.01s     0.00s    5.1x
+        #    32     1024    1.08s    0.06s    0.08s     0.01s    9.2x
+        #    64    10240    6.80s    0.90s    1.25s     0.06s   19.7x
+        #   128    40960   50.86s   14.23s   18.38s     0.62s   29.6x
         #
         # These are deliberately NOT per-sweep kernel numbers. Micro-benchmarks
         # of this loop have been wrong twice, in opposite directions and for
@@ -394,8 +394,9 @@ def cftp_sample(n, weights, master_seed=None, initial_T=None, max_T=1 << 20,
         #
         # The top tier runs the whole k-loop in C: the per-site face
         # arithmetic collapses to a sixteen-entry table, the grid is stored
-        # split by column parity so the update vectorises eight sites at a
-        # time under AVX-512, the random field is generated eight at a time
+        # split by column parity with the heights as 32-bit integers, so the
+        # update vectorises sixteen sites at a time under AVX-512, the random
+        # field is generated sixteen at a time
         # too, each sweep's PCG64 seed is derived in C rather than through
         # numpy, the two chains run on separate threads, and the second chain
         # is dropped once they have met. See _sweep2.c, which documents what

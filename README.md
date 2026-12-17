@@ -511,10 +511,10 @@ End to end through `cftp_sample` at `Delta = -1`, reproducible with
 
 | `n` | sweeps | numpy | numba | C | vectorised | vs C | vs numpy |
 |---|---|---|---|---|---|---|---|
-| 16 | 256 | 0.24 s | 0.01 s | 0.01 s | 0.00 s | 5.7x | -- |
-| 32 | 1024 | 1.02 s | 0.06 s | 0.08 s | 0.01 s | 8.0x | -- |
-| 64 | 10240 | 6.55 s | 0.89 s | 1.24 s | 0.08 s | 14.9x | 82x |
-| 128 | 40960 | 50.54 s | 13.21 s | 18.31 s | 0.70 s | 26.3x | 72x |
+| 16 | 256 | 0.24 s | 0.01 s | 0.01 s | 0.00 s | 5.1x | -- |
+| 32 | 1024 | 1.08 s | 0.06 s | 0.08 s | 0.01 s | 9.2x | -- |
+| 64 | 10240 | 6.80 s | 0.90 s | 1.25 s | 0.06 s | 19.7x | 113x |
+| 128 | 40960 | 50.86 s | 14.23 s | 18.38 s | 0.62 s | 29.6x | 82x |
 
 These are end-to-end, not per-sweep, and that distinction has earned its
 place twice. A micro-benchmark that reuses one random field drives `H` to a

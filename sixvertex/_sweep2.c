@@ -42,7 +42,13 @@
  * flat that is stride-2 access throughout, which does not vectorise.
  *
  * Storing the even and odd columns as separate arrays -- A0[i][u] = H[i][2u],
- * A1[i][u] = H[i][2u+1] -- makes every access unit stride. A class whose
+ * A1[i][u] = H[i][2u+1] -- makes every access unit stride. The heights live
+ * there as 32-bit integers rather than doubles, which is exact: a scan only
+ * ever compares heights for equality and order and adds or subtracts one from
+ * a small integer. Halving their width halves the bytes a scan loads and lets
+ * the widest kernel do sixteen sites at a time instead of eight, worth 1.19x
+ * on the driver. The random field stays double, because the one comparison
+ * that does involve it -- rf < p_up -- must be the reference\'s comparison. A class whose
  * columns are even has its centres contiguous in A0, its W and E neighbours at
  * A1[i][u-1] and A1[i][u], and its diagonals at the same two offsets in rows
  * i-1 and i+1; a class whose columns are odd is the mirror image, reading
@@ -366,18 +372,30 @@ void sixvertex_scan_flat(double *H, const double *pu, i64 n, const double *rf) {
  * widest kernel here (eight doubles), not the narrowest. */
 i64 sixvertex_row_stride(i64 n) { return (n / 2) + 16; }
 
-void sixvertex_split(const double *H, i64 n, double *A0, double *A1) {
+void sixvertex_split(const double *H, i64 n, int32_t *A0, int32_t *A1) {
     const i64 size = n + 1, Wp = sixvertex_row_stride(n);
     for (i64 i = 0; i < size; ++i)
         for (i64 j = 0; j < size; ++j)
-            ((j & 1) ? A1 : A0)[i * Wp + (j >> 1)] = H[i * size + j];
+            ((j & 1) ? A1 : A0)[i * Wp + (j >> 1)] =
+                (int32_t)H[i * size + j];
 }
 
-void sixvertex_merge(double *H, i64 n, const double *A0, const double *A1) {
+/* The same rearrangement for a double array. Only the random field needs it,
+ * and only in sixvertex_scan_split_flat, which takes a flat field so that
+ * tests can hand it exactly what the numpy reference consumed. */
+static void split_doubles(const double *F, i64 n, double *R0, double *R1) {
     const i64 size = n + 1, Wp = sixvertex_row_stride(n);
     for (i64 i = 0; i < size; ++i)
         for (i64 j = 0; j < size; ++j)
-            H[i * size + j] = ((j & 1) ? A1 : A0)[i * Wp + (j >> 1)];
+            ((j & 1) ? R1 : R0)[i * Wp + (j >> 1)] = F[i * size + j];
+}
+
+void sixvertex_merge(double *H, i64 n, const int32_t *A0, const int32_t *A1) {
+    const i64 size = n + 1, Wp = sixvertex_row_stride(n);
+    for (i64 i = 0; i < size; ++i)
+        for (i64 j = 0; j < size; ++j)
+            H[i * size + j] =
+                (double)((j & 1) ? A1 : A0)[i * Wp + (j >> 1)];
 }
 
 /* Generate part of the sweep's random field straight into the split layout, so
@@ -602,71 +620,79 @@ static void fill_split_range(double *R0, double *R1, i64 n, u128 s0, u128 inc,
  * whose columns are even (W and E at u-1 and u of `oth`) and 1 for a class
  * whose columns are odd (at u and u+1). `rfc` is the random field in the
  * centres' parity. */
-static inline void split_row_scalar(double *ctr, const double *oth,
+static inline void split_row_scalar(int32_t *ctr, const int32_t *oth,
                                     const double *pu, const double *rfc,
                                     i64 Wp, i64 i, i64 u0, i64 u1, int off) {
-    double *C = ctr + i * Wp;
-    const double *CN = ctr + (i - 1) * Wp, *CS = ctr + (i + 1) * Wp;
-    const double *ON = oth + (i - 1) * Wp, *OC = oth + i * Wp,
-                 *OS = oth + (i + 1) * Wp;
+    int32_t *C = ctr + i * Wp;
+    const int32_t *CN = ctr + (i - 1) * Wp, *CS = ctr + (i + 1) * Wp;
+    const int32_t *ON = oth + (i - 1) * Wp, *OC = oth + i * Wp,
+                  *OS = oth + (i + 1) * Wp;
     const double *R = rfc + i * Wp;
     for (i64 u = u0; u <= u1; ++u) {
         const i64 a = u - 1 + off, b = u + off;
-        const double N = CN[u], S = CS[u], W = OC[a], E = OC[b];
+        const int32_t N = CN[u], S = CS[u], W = OC[a], E = OC[b];
         if (!(N == S && S == E && E == W)) continue;
-        const double v = N;
+        const int32_t v = N;
         const int m = (((int)(ON[a] > v)) << 3) | (((int)(ON[b] > v)) << 2)
                     | (((int)(OS[a] > v)) << 1) |  ((int)(OS[b] > v));
-        C[u] = (R[u] < pu[m]) ? v + 1.0 : v - 1.0;
+        C[u] = (R[u] < pu[m]) ? v + 1 : v - 1;
     }
 }
 
 #ifdef __AVX2__
-/* The same row, four sites per instruction. Exact: the only operations are
- * equality and ordering comparisons on heights and v +- 1 on small integers,
- * none of which round. */
-static inline void split_row_avx(double *ctr, const double *oth,
+/* Four sites at a time. The heights are 32-bit, so they ride in a 128-bit
+ * register while the random field and p_up stay 64-bit in a 256-bit one; the
+ * two mask worlds are bridged through movemask and a sixteen-entry table of
+ * lane masks, which is cheaper than shuffling 64-bit lanes down to 32. */
+static const int32_t LANE_MASK4[16][4] = {
+    {0,0,0,0},{-1,0,0,0},{0,-1,0,0},{-1,-1,0,0},
+    {0,0,-1,0},{-1,0,-1,0},{0,-1,-1,0},{-1,-1,-1,0},
+    {0,0,0,-1},{-1,0,0,-1},{0,-1,0,-1},{-1,-1,0,-1},
+    {0,0,-1,-1},{-1,0,-1,-1},{0,-1,-1,-1},{-1,-1,-1,-1}};
+
+static inline void split_row_avx(int32_t *ctr, const int32_t *oth,
                                  const double *pu, const double *rfc,
                                  i64 Wp, i64 i, i64 u0, i64 u1, int off) {
-    double *C = ctr + i * Wp;
-    const double *CN = ctr + (i - 1) * Wp, *CS = ctr + (i + 1) * Wp;
-    const double *ON = oth + (i - 1) * Wp, *OC = oth + i * Wp,
-                 *OS = oth + (i + 1) * Wp;
+    int32_t *C = ctr + i * Wp;
+    const int32_t *CN = ctr + (i - 1) * Wp, *CS = ctr + (i + 1) * Wp;
+    const int32_t *ON = oth + (i - 1) * Wp, *OC = oth + i * Wp,
+                  *OS = oth + (i + 1) * Wp;
     const double *R = rfc + i * Wp;
-    const __m256i k8 = _mm256_set1_epi64x(8), k4 = _mm256_set1_epi64x(4),
-                  k2 = _mm256_set1_epi64x(2), k1 = _mm256_set1_epi64x(1);
-    const __m256d one = _mm256_set1_pd(1.0);
+    const __m128i one = _mm_set1_epi32(1);
     i64 u = u0;
     for (; u + 3 <= u1; u += 4) {
         const i64 a = u - 1 + off, b = u + off;
-        const __m256d N = _mm256_loadu_pd(CN + u), S = _mm256_loadu_pd(CS + u);
-        const __m256d W = _mm256_loadu_pd(OC + a), E = _mm256_loadu_pd(OC + b);
-        const __m256d f = _mm256_and_pd(
-            _mm256_and_pd(_mm256_cmp_pd(N, S, _CMP_EQ_OQ),
-                          _mm256_cmp_pd(S, E, _CMP_EQ_OQ)),
-            _mm256_cmp_pd(E, W, _CMP_EQ_OQ));
-        if (_mm256_testz_pd(f, f)) continue;    /* no flippable lane */
+        const __m128i N = _mm_loadu_si128((const __m128i *)(CN + u));
+        const __m128i S = _mm_loadu_si128((const __m128i *)(CS + u));
+        const __m128i W = _mm_loadu_si128((const __m128i *)(OC + a));
+        const __m128i E = _mm_loadu_si128((const __m128i *)(OC + b));
+        const __m128i f = _mm_and_si128(
+            _mm_and_si128(_mm_cmpeq_epi32(N, S), _mm_cmpeq_epi32(S, E)),
+            _mm_cmpeq_epi32(E, W));
+        const int fm = _mm_movemask_ps(_mm_castsi128_ps(f));
+        if (!fm) continue;                       /* no flippable lane */
 
-        const __m256d v = N;
-        const __m256i mv = _mm256_or_si256(
-            _mm256_or_si256(
-                _mm256_and_si256(_mm256_castpd_si256(
-                    _mm256_cmp_pd(_mm256_loadu_pd(ON + a), v, _CMP_GT_OQ)), k8),
-                _mm256_and_si256(_mm256_castpd_si256(
-                    _mm256_cmp_pd(_mm256_loadu_pd(ON + b), v, _CMP_GT_OQ)), k4)),
-            _mm256_or_si256(
-                _mm256_and_si256(_mm256_castpd_si256(
-                    _mm256_cmp_pd(_mm256_loadu_pd(OS + a), v, _CMP_GT_OQ)), k2),
-                _mm256_and_si256(_mm256_castpd_si256(
-                    _mm256_cmp_pd(_mm256_loadu_pd(OS + b), v, _CMP_GT_OQ)), k1)));
+        const __m128i v = N;
+        __m128i idx = _mm_and_si128(_mm_cmpgt_epi32(
+                          _mm_loadu_si128((const __m128i *)(ON + a)), v),
+                          _mm_set1_epi32(8));
+        idx = _mm_or_si128(idx, _mm_and_si128(_mm_cmpgt_epi32(
+                  _mm_loadu_si128((const __m128i *)(ON + b)), v),
+                  _mm_set1_epi32(4)));
+        idx = _mm_or_si128(idx, _mm_and_si128(_mm_cmpgt_epi32(
+                  _mm_loadu_si128((const __m128i *)(OS + a)), v),
+                  _mm_set1_epi32(2)));
+        idx = _mm_or_si128(idx, _mm_and_si128(_mm_cmpgt_epi32(
+                  _mm_loadu_si128((const __m128i *)(OS + b)), v), one));
 
-        const __m256d puv = _mm256_i64gather_pd(pu, mv, 8);
+        const __m256d puv = _mm256_i32gather_pd(pu, idx, 8);
         const __m256d lt = _mm256_cmp_pd(_mm256_loadu_pd(R + u), puv,
                                          _CMP_LT_OQ);
-        const __m256d sel = _mm256_blendv_pd(_mm256_sub_pd(v, one),
-                                             _mm256_add_pd(v, one), lt);
-        /* Masked, so sites that are not flippable are not even written. */
-        _mm256_maskstore_pd(C + u, _mm256_castpd_si256(f), sel);
+        const __m128i ltm = _mm_loadu_si128(
+            (const __m128i *)LANE_MASK4[_mm256_movemask_pd(lt)]);
+        const __m128i sel = _mm_blendv_epi8(_mm_sub_epi32(v, one),
+                                            _mm_add_epi32(v, one), ltm);
+        _mm_maskstore_epi32((int *)(C + u), f, sel);
     }
     if (u <= u1)
         split_row_scalar(ctr, oth, pu, rfc, Wp, i, u, u1, off);
@@ -674,67 +700,77 @@ static inline void split_row_avx(double *ctr, const double *oth,
 #endif
 
 #ifdef __AVX512F__
-/* Eight sites per instruction.
+/* Sixteen sites at a time.
  *
- * The sixteen-entry p_up table is the reason this width is worth having.
- * Under AVX2 it needs a gather, which is the slowest step in that kernel;
- * permutex2var_pd selects from the concatenation of two eight-double vectors
- * by the low four bits of each index, which IS a sixteen-entry lookup for all
- * eight lanes in one instruction. The four-bit pattern itself is built with
- * four masked adds instead of four and-with-constant plus three ors.
+ * Storing the heights as 32-bit integers rather than doubles is what makes
+ * this width reachable: the comparisons a scan performs are equality and
+ * ordering on heights and v +- 1 on small integers, so nothing is lost, and
+ * sixteen of them fit where eight doubles did. The random field and p_up stay
+ * double, so their half of the work is done in two eight-lane halves and the
+ * two masks are glued back into one sixteen-bit mask.
  *
- * Exact for the same reason as the AVX2 kernel: no operation here rounds.
- * Measured 16.5 -> 11.4 us per chain at n = 128. The gain is 1.45x rather
- * than the 2x the width suggests, because with eight lanes a group is less
- * often entirely non-flippable, so the early-out fires less.
+ * Measured against the eight-wide double kernel, same state, fresh field each
+ * sweep: 5.08 -> 2.69 us at n = 64, 11.80 -> 7.31 at n = 128, 20.06 -> 12.04
+ * at n = 192, with zero cells differing after thousands of sweeps.
  */
-static inline void split_row_avx512(double *ctr, const double *oth,
+static inline void split_row_avx512(int32_t *ctr, const int32_t *oth,
                                     const double *pu, const double *rfc,
                                     i64 Wp, i64 i, i64 u0, i64 u1, int off) {
-    double *C = ctr + i * Wp;
-    const double *CN = ctr + (i - 1) * Wp, *CS = ctr + (i + 1) * Wp;
-    const double *ON = oth + (i - 1) * Wp, *OC = oth + i * Wp,
-                 *OS = oth + (i + 1) * Wp;
+    int32_t *C = ctr + i * Wp;
+    const int32_t *CN = ctr + (i - 1) * Wp, *CS = ctr + (i + 1) * Wp;
+    const int32_t *ON = oth + (i - 1) * Wp, *OC = oth + i * Wp,
+                  *OS = oth + (i + 1) * Wp;
     const double *R = rfc + i * Wp;
     const __m512d PL = _mm512_loadu_pd(pu), PH = _mm512_loadu_pd(pu + 8);
-    const __m512d one = _mm512_set1_pd(1.0);
-    const __m512i k8 = _mm512_set1_epi64(8), k4 = _mm512_set1_epi64(4),
-                  k2 = _mm512_set1_epi64(2), k1 = _mm512_set1_epi64(1);
+    const __m512i one = _mm512_set1_epi32(1);
     i64 u = u0;
-    for (; u + 7 <= u1; u += 8) {
+    for (; u + 15 <= u1; u += 16) {
         const i64 a = u - 1 + off, b = u + off;
-        const __m512d N = _mm512_loadu_pd(CN + u), S = _mm512_loadu_pd(CS + u);
-        const __m512d W = _mm512_loadu_pd(OC + a), E = _mm512_loadu_pd(OC + b);
-        const __mmask8 f = _mm512_cmp_pd_mask(N, S, _CMP_EQ_OQ)
-                         & _mm512_cmp_pd_mask(S, E, _CMP_EQ_OQ)
-                         & _mm512_cmp_pd_mask(E, W, _CMP_EQ_OQ);
-        if (!f) continue;                       /* no flippable lane */
+        const __m512i N = _mm512_loadu_si512(CN + u);
+        const __m512i S = _mm512_loadu_si512(CS + u);
+        const __m512i W = _mm512_loadu_si512(OC + a);
+        const __m512i E = _mm512_loadu_si512(OC + b);
+        const __mmask16 f = _mm512_cmpeq_epi32_mask(N, S)
+                          & _mm512_cmpeq_epi32_mask(S, E)
+                          & _mm512_cmpeq_epi32_mask(E, W);
+        if (!f) continue;                        /* no flippable lane */
 
-        const __m512d v = N;
+        const __m512i v = N;
         __m512i idx = _mm512_setzero_si512();
-        idx = _mm512_mask_add_epi64(idx, _mm512_cmp_pd_mask(
-                  _mm512_loadu_pd(ON + a), v, _CMP_GT_OQ), idx, k8);
-        idx = _mm512_mask_add_epi64(idx, _mm512_cmp_pd_mask(
-                  _mm512_loadu_pd(ON + b), v, _CMP_GT_OQ), idx, k4);
-        idx = _mm512_mask_add_epi64(idx, _mm512_cmp_pd_mask(
-                  _mm512_loadu_pd(OS + a), v, _CMP_GT_OQ), idx, k2);
-        idx = _mm512_mask_add_epi64(idx, _mm512_cmp_pd_mask(
-                  _mm512_loadu_pd(OS + b), v, _CMP_GT_OQ), idx, k1);
+        idx = _mm512_mask_add_epi32(idx, _mm512_cmpgt_epi32_mask(
+                  _mm512_loadu_si512(ON + a), v), idx, _mm512_set1_epi32(8));
+        idx = _mm512_mask_add_epi32(idx, _mm512_cmpgt_epi32_mask(
+                  _mm512_loadu_si512(ON + b), v), idx, _mm512_set1_epi32(4));
+        idx = _mm512_mask_add_epi32(idx, _mm512_cmpgt_epi32_mask(
+                  _mm512_loadu_si512(OS + a), v), idx, _mm512_set1_epi32(2));
+        idx = _mm512_mask_add_epi32(idx, _mm512_cmpgt_epi32_mask(
+                  _mm512_loadu_si512(OS + b), v), idx, one);
 
-        const __m512d puv = _mm512_permutex2var_pd(PL, idx, PH);
-        const __mmask8 lt = _mm512_cmp_pd_mask(_mm512_loadu_pd(R + u), puv,
-                                               _CMP_LT_OQ);
-        const __m512d sel = _mm512_mask_blend_pd(lt, _mm512_sub_pd(v, one),
-                                                 _mm512_add_pd(v, one));
+        /* p_up for sixteen lanes: two sixteen-entry lookups, each one
+         * permutex2var over the concatenation of the table's halves. */
+        const __m512i i_lo =
+            _mm512_cvtepi32_epi64(_mm512_extracti64x4_epi64(idx, 0));
+        const __m512i i_hi =
+            _mm512_cvtepi32_epi64(_mm512_extracti64x4_epi64(idx, 1));
+        const __mmask8 lt_lo = _mm512_cmp_pd_mask(
+            _mm512_loadu_pd(R + u), _mm512_permutex2var_pd(PL, i_lo, PH),
+            _CMP_LT_OQ);
+        const __mmask8 lt_hi = _mm512_cmp_pd_mask(
+            _mm512_loadu_pd(R + u + 8), _mm512_permutex2var_pd(PL, i_hi, PH),
+            _CMP_LT_OQ);
+        const __mmask16 lt = (__mmask16)lt_lo | ((__mmask16)lt_hi << 8);
+
+        __m512i sel = _mm512_sub_epi32(v, one);
+        sel = _mm512_mask_add_epi32(sel, lt, v, one);
         /* Masked, so sites that are not flippable are not even written. */
-        _mm512_mask_storeu_pd(C + u, f, sel);
+        _mm512_mask_storeu_epi32(C + u, f, sel);
     }
     if (u <= u1)
         split_row_scalar(ctr, oth, pu, rfc, Wp, i, u, u1, off);
 }
 #endif
 
-typedef void (*split_row_fn)(double *, const double *, const double *,
+typedef void (*split_row_fn)(int32_t *, const int32_t *, const double *,
                              const double *, i64, i64, i64, i64, int);
 
 static inline split_row_fn pick_row(int level) {
@@ -753,7 +789,7 @@ static inline split_row_fn pick_row(int level) {
  * class, in the order 0, 1, 2, 3: (i even, j even), (i even, j odd),
  * (i odd, j even), (i odd, j odd). Kept as the in-file reference that the
  * windowed traversal below is checked against. */
-static void scan_split_classwise(double *A0, double *A1, const double *pu,
+static void scan_split_classwise(int32_t *A0, int32_t *A1, const double *pu,
                                  const double *R0, const double *R1, i64 n,
                                  int level) {
     const i64 Wp = sixvertex_row_stride(n);
@@ -807,7 +843,7 @@ static void scan_split_classwise(double *A0, double *A1, const double *pu,
  * cache. The first measurement was a single timing per configuration while
  * the state drifted; these are interleaved and repeated.
  */
-static void scan_split_wave(double *A0, double *A1, const double *pu,
+static void scan_split_wave(int32_t *A0, int32_t *A1, const double *pu,
                             const double *R0, const double *R1, i64 n,
                             int level) {
     const i64 Wp = sixvertex_row_stride(n);
@@ -829,7 +865,7 @@ static void scan_split_wave(double *A0, double *A1, const double *pu,
     }
 }
 
-static inline void scan_split(double *A0, double *A1, const double *pu,
+static inline void scan_split(int32_t *A0, int32_t *A1, const double *pu,
                               const double *R0, const double *R1, i64 n,
                               int level) {
     scan_split_wave(A0, A1, pu, R0, R1, n, level);
@@ -839,12 +875,13 @@ static inline void scan_split(double *A0, double *A1, const double *pu,
 void sixvertex_scan_split_flat(double *H, const double *pu, i64 n,
                                const double *rf, int level, int classwise) {
     const i64 size = n + 1, Wp = sixvertex_row_stride(n);
-    const size_t pb = (size_t)size * Wp * sizeof(double);
-    double *A0 = calloc(1, pb), *A1 = calloc(1, pb);
-    double *R0 = calloc(1, pb), *R1 = calloc(1, pb);
+    const size_t hb = (size_t)size * Wp * sizeof(int32_t);
+    const size_t rb = (size_t)size * Wp * sizeof(double);
+    int32_t *A0 = calloc(1, hb), *A1 = calloc(1, hb);
+    double *R0 = calloc(1, rb), *R1 = calloc(1, rb);
     if (A0 && A1 && R0 && R1) {
         sixvertex_split(H, n, A0, A1);
-        sixvertex_split(rf, n, R0, R1);
+        split_doubles(rf, n, R0, R1);
         if (classwise) scan_split_classwise(A0, A1, pu, R0, R1, n, level);
         else           scan_split_wave(A0, A1, pu, R0, R1, n, level);
         sixvertex_merge(H, n, A0, A1);
@@ -852,9 +889,9 @@ void sixvertex_scan_split_flat(double *H, const double *pu, i64 n,
     free(A0); free(A1); free(R0); free(R1);
 }
 
-/* Widest vector kernel compiled in: 2 = AVX-512 (eight doubles), 1 = AVX2
- * (four), 0 = scalar. Lower levels only cost speed; all are bit-identical,
- * and a test pins them against each other. */
+/* Widest vector kernel compiled in: 2 = AVX-512 (sixteen sites at a time),
+ * 1 = AVX2 (four), 0 = scalar. Lower levels only cost speed; all are
+ * bit-identical, and a test pins them against each other. */
 int sixvertex_simd_level(void) {
 #ifdef __AVX512F__
     return 2;
@@ -878,8 +915,9 @@ i64 sixvertex_run(double *Hlo, double *Hhi, const double *pu, i64 n, i64 T,
                   const uint64_t *seeds, i64 check_every, int nthreads,
                   int level) {
     const i64 size = n + 1, Wp = sixvertex_row_stride(n);
-    const size_t pb = (size_t)size * Wp * sizeof(double);
-    const size_t hb = (size_t)size * size * sizeof(double);
+    const size_t pb = (size_t)size * Wp * sizeof(int32_t);   /* a height plane */
+    const size_t rb = (size_t)size * Wp * sizeof(double);    /* a field plane  */
+    const size_t hb = (size_t)size * size * sizeof(double);  /* flat H         */
     int coalesced = 0;
     i64 detected = -1;
     if (check_every < 1) check_every = 1;
@@ -887,9 +925,9 @@ i64 sixvertex_run(double *Hlo, double *Hhi, const double *pu, i64 n, i64 T,
 
     /* calloc, not malloc: the padding columns are compared by the coalescence
      * memcmp and are never written, so they must start equal. */
-    double *A0 = calloc(1, pb), *A1 = calloc(1, pb);
-    double *B0 = calloc(1, pb), *B1 = calloc(1, pb);
-    double *R0 = calloc(1, pb), *R1 = calloc(1, pb);
+    int32_t *A0 = calloc(1, pb), *A1 = calloc(1, pb);
+    int32_t *B0 = calloc(1, pb), *B1 = calloc(1, pb);
+    double  *R0 = calloc(1, rb), *R1 = calloc(1, rb);
     if (!A0 || !A1 || !B0 || !B1 || !R0 || !R1) {
         free(A0); free(A1); free(B0); free(B1); free(R0); free(R1);
         return -2;
