@@ -560,23 +560,34 @@ Getting any gain from threading took four wrong turns, all recorded in
    coalesced. So it was measured by doing what `cftp_sample` does: try 8, 16,
    32, ... and record the first `T` that works, over five seeds a point.
 
-   | `T*/n^2`, median of 5 seeds | n=64 | n=96 | n=128 |
-   |---|---|---|---|
-   | Δ = 0 | 1.00 | 1.78 | 1.00 |
-   | Δ = −1 | 1.00 | 1.78 | 2.00 |
-   | Δ = −2 | 1.00 | 1.78 | 2.00 |
-   | Δ = −3 | 2.00 | 3.56 | **8.00** |
+   | `T*/n^2`, median of 5 seeds | n=32 | n=48 | n=64 | n=96 | n=128 | n=160 |
+   |---|---|---|---|---|---|---|
+   | Δ = 0 | | | 1.00 | 1.78 | 1.00 | |
+   | Δ = −1 | | | 1.00 | 1.78 | 2.00 | |
+   | Δ = −2 | | | 1.00 | 1.78 | 2.00 | |
+   | Δ = −2.5 | 2.00 | 1.78 | 2.00 | 1.78 | 2.00 | 2.56 |
+   | Δ = −3 | 2.00 | 1.78 | 2.00 | 3.56 | **8.00** | **10.24** |
+   | Δ = −4 | 2.00 | 3.56 | **16.00** | **28.44** | | |
 
    For `Δ >= -2` every one of sixty runs had `T* <= 2n^2`, with no trend in
    `n`, so the window is `2.5n^2` -- a 25% margin, and deliberately *not*
    rounded up to a power of two, since the doubling sequence does not need
-   powers of two and the rounding alone wastes up to 2x. At `Δ = -3` the ratio
-   quadruples from n=64 to n=128 and the five seeds at n=96 spanned a factor
-   of four, which three sizes cannot be fitted against, so that branch is left
-   exactly as it was.
+   powers of two and the rounding alone wastes up to 2x.
 
    Measured end to end: **1.42x to 1.60x fewer sweeps** for `Δ >= -2`,
-   unchanged at `Δ = -3`, identical samples throughout.
+   unchanged below it, identical samples throughout.
+
+   **Below `Δ = -2` the window is known to be wrong and is left alone.** The
+   ratio is flat at about 2 up to a size that shrinks as Δ falls, then climbs;
+   `2.5n^2` undershoots from n=128 at `Δ = -3` and from n=64 at `Δ = -4`, and
+   the doubling then costs about 1.75x the sweeps a correct guess would
+   (458752 against 262144 at `Δ = -3`, n=160). Six sizes at three values of Δ
+   are not enough to place that crossover, and against the seed-to-seed spread
+   -- a factor of four at `Δ = -3`, n=96 -- the current window is already the
+   best fixed choice, or within noise of it, at most measured points. Fixing
+   it properly means characterising the crossover, which is research rather
+   than a change to one function. Δ is not the whole story either: these were
+   all measured at `a1=a2=b1=b2=1`, where Δ fixes `c`.
 
    This affects efficiency only -- coalescence certifies the sample, so any
    window is exact, and a sample is independent of `T` once the chains have

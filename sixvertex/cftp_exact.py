@@ -306,10 +306,14 @@ def _estimate_T(n, weights=None):
             Delta = -3.0                    2.00    3.56    8.00
 
     Two things follow. For Delta >= -2, every one of the sixty runs had
-    T* <= 2 n^2, with no trend in n. For Delta = -3 the growth is steep and
-    scattered -- the ratio quadruples from n=64 to n=128, and the five seeds at
-    n=96 ranged over 16384 to 65536 -- which three sizes cannot be fitted
-    against, so that branch is deliberately left as it was.
+    T* <= 2 n^2, with no trend in n. Below that the ratio climbs with n, and
+    the deeper into the antiferroelectric phase the sooner it starts
+    (medians again, five seeds):
+
+        T*/n^2                  n=32   n=48   n=64   n=96  n=128  n=160
+            Delta = -2.5        2.00   1.78   2.00   1.78   2.00   2.56
+            Delta = -3.0        2.00   1.78   2.00   3.56   8.00  10.24
+            Delta = -4.0        2.00   3.56  16.00  28.44     --     --
 
     Hence the split below. For Delta >= -2 the guess is 2.5 n^2, a 25% margin
     over the largest T* observed, and NOT rounded up to a power of two: the
@@ -317,11 +321,34 @@ def _estimate_T(n, weights=None):
     a factor of two on its own. At n=128 that is 40960 against the previous
     65536. An unlucky seed costs one extra doubling, which is the trade this
     makes knowingly.
+
+    WHAT IS KNOWN TO BE WRONG BELOW Delta = -2, and why it is still here. The
+    old comment claimed a factor of 2.5 "sits inside that range at every size
+    tested"; the table above shows it does not. At Delta = -3 the guess
+    undershoots from n=128 on, and the doubling then costs about 1.75x the
+    sweeps a correct guess would -- 458752 against 262144 at n=160. At
+    Delta = -4 it undershoots by n=64.
+
+    It is left alone because the measurements do not support a replacement.
+    The ratio is flat at about 2 up to some size that shrinks as Delta falls,
+    then climbs, and six sizes at three values of Delta are not enough to place
+    that crossover. Nor is a single window worth much against the spread: the
+    five seeds at Delta=-3, n=96 ranged over a factor of four, and working out
+    the expected cost of every fixed window at each measured point, the current
+    one is already the best or within noise of it at n=48, 96 and 160, and
+    loses only 1.10x at n=128 and 2x at n=64. Tuning it properly means
+    characterising the crossover, which is a piece of research and not a
+    change to this function.
+
+    Delta is also not the whole story: these were all measured at a1=a2=b1=b2=1,
+    where Delta fixes c, and nothing here establishes that the anisotropic
+    weights at the same Delta behave the same way. That is a second reason the
+    tuned branch is kept to the regime where the ratio is flat.
     """
     # Only used where it demonstrably helps. Below n=64 a run is a fraction of
     # a second anyway, and a fixed factor overshoots badly at small n: at n=24
     # a start of 2048 did 2048 sweeps where doubling from 8 coalesced at 512
-    # and did 1016.
+    # and did 1016. The table above starts at n=32 for the same reason.
     if n < 64:
         return 8
 
