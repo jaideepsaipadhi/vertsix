@@ -958,25 +958,36 @@ i64 sixvertex_run(double *Hlo, double *Hhi, const double *pu, i64 n, i64 T,
 
                 const int two = coalesced ? 0 : 1;
 
-                #pragma omp for schedule(static)          /* class 0 */
+                /* Two passes over the rows, not four. Classes 0 and 1
+                 * share the even rows and 2 and 3 share the odd ones, and
+                 * each pair can be done together: class 1 at row i reads only
+                 * class 0 sites of THAT row, and class 3 only class 2 sites
+                 * of its own row, so no barrier is needed between a pair --
+                 * only between the pairs, where class 2 needs every even row
+                 * finished. That halves the barriers and loads each row once
+                 * for two classes instead of twice: 24.4 -> 22.8 us at
+                 * n = 128 and 45.2 -> 41.8 at n = 192, on two threads.
+                 *
+                 * Checked against the four-pass form, which is the obvious
+                 * transcription of the class order, over seven sizes and
+                 * three thread counts. */
+                #pragma omp for schedule(static)
                 for (i64 i = 2; i <= n - 1; i += 2) {
-                    row(A0, A1, pu, R0, Wp, i, eu0, eu1, 0);
-                    if (two) row(B0, B1, pu, R0, Wp, i, eu0, eu1, 0);
+                    row(A0, A1, pu, R0, Wp, i, eu0, eu1, 0);   /* class 0 */
+                    row(A1, A0, pu, R1, Wp, i, ou0, ou1, 1);   /* class 1 */
+                    if (two) {
+                        row(B0, B1, pu, R0, Wp, i, eu0, eu1, 0);
+                        row(B1, B0, pu, R1, Wp, i, ou0, ou1, 1);
+                    }
                 }
-                #pragma omp for schedule(static)          /* class 1 */
-                for (i64 i = 2; i <= n - 1; i += 2) {
-                    row(A1, A0, pu, R1, Wp, i, ou0, ou1, 1);
-                    if (two) row(B1, B0, pu, R1, Wp, i, ou0, ou1, 1);
-                }
-                #pragma omp for schedule(static)          /* class 2 */
+                #pragma omp for schedule(static)
                 for (i64 i = 1; i <= n - 1; i += 2) {
-                    row(A0, A1, pu, R0, Wp, i, eu0, eu1, 0);
-                    if (two) row(B0, B1, pu, R0, Wp, i, eu0, eu1, 0);
-                }
-                #pragma omp for schedule(static)          /* class 3 */
-                for (i64 i = 1; i <= n - 1; i += 2) {
-                    row(A1, A0, pu, R1, Wp, i, ou0, ou1, 1);
-                    if (two) row(B1, B0, pu, R1, Wp, i, ou0, ou1, 1);
+                    row(A0, A1, pu, R0, Wp, i, eu0, eu1, 0);   /* class 2 */
+                    row(A1, A0, pu, R1, Wp, i, ou0, ou1, 1);   /* class 3 */
+                    if (two) {
+                        row(B0, B1, pu, R0, Wp, i, eu0, eu1, 0);
+                        row(B1, B0, pu, R1, Wp, i, ou0, ou1, 1);
+                    }
                 }
 
                 /* omp master, NOT omp single: a barrier inside a conditional

@@ -511,10 +511,10 @@ End to end through `cftp_sample` at `Delta = -1`, reproducible with
 
 | `n` | sweeps | numpy | numba | C | vectorised | vs C | vs numpy |
 |---|---|---|---|---|---|---|---|
-| 16 | 256 | 0.24 s | 0.01 s | 0.01 s | 0.00 s | 4.5x | -- |
-| 32 | 1024 | 1.02 s | 0.06 s | 0.08 s | 0.01 s | 6.4x | -- |
-| 64 | 16384 | 11.07 s | 1.44 s | 2.01 s | 0.12 s | 16.5x | 92x |
-| 128 | 65536 | 83.45 s | 21.86 s | 29.79 s | 1.40 s | 21.3x | 60x |
+| 16 | 256 | 0.25 s | 0.01 s | 0.01 s | 0.00 s | 4.7x | -- |
+| 32 | 1024 | 1.03 s | 0.06 s | 0.08 s | 0.01 s | 6.9x | -- |
+| 64 | 16384 | 10.81 s | 1.42 s | 2.00 s | 0.11 s | 17.5x | 98x |
+| 128 | 65536 | 79.59 s | 21.34 s | 29.23 s | 1.23 s | 23.7x | 65x |
 
 These are end-to-end, not per-sweep, and that distinction has earned its
 place twice. A micro-benchmark that reuses one random field drives `H` to a
@@ -524,8 +524,10 @@ change look worthwhile that measured as nothing once fixed -- a lagged
 wavefront over the colour classes "gained" 1.5x and actually gained 0.98x.
 `_sweep2.c` records what was tried and rejected alongside what works.
 
-**Threading is on by default**, with two threads: 40.3 -> 24.3 us per sweep at
-`n=128`, 76.3 -> 45.0 at `n=192`. Serial and threaded take *different*
+**Threading is on by default**, with two threads: 39.8 -> 22.8 us per sweep at
+`n=128`, 76.8 -> 41.8 at `n=192`. The threaded path also fuses the four colour
+classes into two passes over the rows -- classes 0 and 1 share the even rows,
+2 and 3 the odd ones, and neither pair needs a barrier between its members. Serial and threaded take *different*
 traversals in C -- windowed when serial, row-split class-by-class when
 threaded, because the window cannot be divided across threads -- so a test
 pins the two against each other rather than assuming they agree.
