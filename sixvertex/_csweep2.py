@@ -1,0 +1,223 @@
+"""Vectorised C accelerator: the whole CFTP inner loop, not one sweep.
+
+_csweep.py replaced the numpy sweep with a C transcription of it, called once
+per chain per sweep. This tier goes further in three ways, all of them
+described and measured in _sweep2.c:
+
+  * the per-site face arithmetic collapses to a sixteen-entry table, because a
+    flippable site's neighbourhood is four sign bits;
+  * the grid is stored split by column parity, which makes every neighbour
+    access unit stride and lets four sites be updated per instruction;
+  * the k-loop itself moves into C, so a sweep costs no Python at all.
+
+Measured end to end through cftp_sample at Delta = -3, against the _csweep
+tier, with the sample verified identical each time:
+
+       n          T     _csweep    this tier   speedup
+      64      16384       1.83 s       0.45 s      4.0x
+      96      32768       6.41 s       1.42 s      4.5x
+     128     131072      44.47 s       8.98 s      5.0x
+
+The remaining cost is split roughly half and half between the sweep and
+seeding. Building the schedule of PCG64 states is pure numpy -- about 5.7 us
+of the 7.9 us per sweep is SeedSequence itself -- and is the price of keeping
+numpy's exact random stream, which is what makes every recorded seed still
+reproduce its sample.
+
+WHAT THIS MODULE NEEDS FROM ITS CALLER, and why the API is shaped this way.
+The driver runs a whole attempt in one call, so it needs the seeded PCG64
+state for every sweep of that attempt up front. schedule() builds it. The
+states are derived exactly as _rand_field does -- SeedSequence([seed, k]) then
+PCG64 -- so this tier consumes the same values at the same positions as the
+numpy reference, and tests pin that bit for bit rather than statistically.
+
+Threading is available but OFF by default. The two chains of a sweep are
+independent and run on separate threads, but with the scan down to about 13 us
+per chain at n = 128 the OpenMP barriers cost more than the split saves:
+measured median 53.8 us per sweep on one thread against 56.7 us on two, on a
+two-core machine, repeated five times. On a machine with cores to spare it is
+worth passing nthreads=2; here it is not, so the default does not.
+"""
+from __future__ import annotations
+
+import ctypes
+import pathlib
+
+import numpy as np
+
+from . import _cbuild
+
+_HERE = pathlib.Path(__file__).resolve().parent
+_SOURCE = _HERE / "_sweep2.c"
+
+_D = ctypes.POINTER(ctypes.c_double)
+_U = ctypes.POINTER(ctypes.c_uint64)
+_LL = ctypes.c_longlong
+_I = ctypes.c_int
+
+# OpenMP is optional: without it the pragmas compile away and the driver is
+# serial, which is the default behaviour anyway.
+_FLAG_SETS = [
+    _cbuild.REQUIRED_FLAGS + _cbuild.TUNING_FLAGS + ["-fopenmp"],
+    _cbuild.REQUIRED_FLAGS + _cbuild.TUNING_FLAGS,
+    _cbuild.REQUIRED_FLAGS,
+]
+
+_lib = None
+_status = "not attempted"
+
+
+def _configure(lib):
+    lib.sixvertex_build_pu.restype = None
+    lib.sixvertex_build_pu.argtypes = [_D, _D]
+    lib.sixvertex_run.restype = _LL
+    lib.sixvertex_run.argtypes = [_D, _D, _D, _LL, _LL, _U, _LL, _I, _I]
+    lib.sixvertex_scan_flat.restype = None
+    lib.sixvertex_scan_flat.argtypes = [_D, _D, _LL, _D]
+    lib.sixvertex_scan_split_flat.restype = None
+    lib.sixvertex_scan_split_flat.argtypes = [_D, _D, _LL, _D, _I]
+    lib.sixvertex_fill_split.restype = None
+    lib.sixvertex_fill_split.argtypes = [
+        _D, _D, _LL, ctypes.c_uint64, ctypes.c_uint64,
+        ctypes.c_uint64, ctypes.c_uint64]
+    lib.sixvertex_row_stride.restype = _LL
+    lib.sixvertex_row_stride.argtypes = [_LL]
+    lib.sixvertex_has_avx2.restype = _I
+    lib.sixvertex_has_avx2.argtypes = []
+
+
+def available() -> bool:
+    global _lib, _status
+    if _lib is None and _status == "not attempted":
+        try:
+            _lib, _status = _cbuild.build_and_load(
+                _SOURCE, "sixvertex_sweep2", _FLAG_SETS, _configure)
+        except Exception as exc:        # never break import or sampling
+            _lib, _status = None, f"{type(exc).__name__}: {exc}"
+        if _lib is None and _status == "not attempted":
+            _status = "unavailable"
+    return _lib is not None
+
+
+def status() -> str:
+    available()
+    return _status
+
+
+def has_avx2() -> bool:
+    """Whether the cached object was compiled with AVX2 available.
+
+    False only costs speed: the scalar path over the same split layout is
+    bit-identical, and a test pins the two against each other.
+    """
+    return bool(available() and _lib.sixvertex_has_avx2())
+
+
+def _p(a):
+    return a.ctypes.data_as(_D)
+
+
+def _need():
+    """Build-and-load on first use, or raise saying why it could not.
+
+    Every entry point goes through this. Without it a caller that has not
+    happened to call available() first meets `'NoneType' object has no
+    attribute ...`, which says nothing about the actual problem -- the same
+    trap the single-sweep loader fell into.
+    """
+    if not available():
+        raise RuntimeError(f"C accelerator unavailable: {status()}")
+    return _lib
+
+
+def row_stride(n: int) -> int:
+    return int(_need().sixvertex_row_stride(n))
+
+
+def weight_pu(tbl) -> np.ndarray:
+    """The sixteen p_up values for a face-weight table.
+
+    Computed in C, by the same calls in the same order that the reference
+    performs at a site, so the stored doubles are bit-for-bit what it would
+    have produced.
+    """
+    pu = np.zeros(16, dtype=np.float64)
+    _need().sixvertex_build_pu(_p(np.ascontiguousarray(tbl, dtype=np.float64)),
+                            _p(pu))
+    return pu
+
+
+_M64 = (1 << 64) - 1
+
+
+def schedule(master_seed: int, T: int, k_stop: int = 1) -> np.ndarray:
+    """Seeded PCG64 state and increment for sweeps k = T, T-1, ..., k_stop.
+
+    Four uint64 per sweep: state high, state low, increment high, increment
+    low, in the order the driver consumes them. Derived exactly as
+    _rand_field does, which is what keeps this tier on numpy's own stream.
+
+    k_stop exists for the doubling schedule. A run at 2T consumes k = 2T down
+    to 1, whose tail k = T..1 is exactly the previous attempt's schedule --
+    that reuse is what CFTP requires of the randomness in the first place --
+    so a retry only has to build the new head and put it in front.
+
+    Built into a Python list and converted once; assigning into a numpy array
+    per iteration costs more than the seeding does.
+    """
+    out = []
+    PCG64 = np.random.PCG64
+    SeedSequence = np.random.SeedSequence
+    ms = int(master_seed)
+    for k in range(T, k_stop - 1, -1):
+        st = PCG64(SeedSequence([ms, k])).state["state"]
+        s, inc = st["state"], st["inc"]
+        out.append(s >> 64)
+        out.append(s & _M64)
+        out.append(inc >> 64)
+        out.append(inc & _M64)
+    return np.array(out, dtype=np.uint64)
+
+
+def run(Hlo, Hhi, pu, n, sched, check_every=64, nthreads=1, use_avx=True):
+    """Advance a coupled pair through a whole attempt, in place.
+
+    Hlo and Hhi are flat, contiguous, float64, length (n+1)^2. Returns the
+    sweep count at which coalescence was first detected, or -1 if it was not.
+    Raises MemoryError if the driver could not allocate its buffers.
+
+    nthreads above 2 is clamped: a sweep has exactly two chains to run, so a
+    third thread can only wait at barriers.
+    """
+    T = sched.size // 4
+    det = _need().sixvertex_run(
+        _p(Hlo), _p(Hhi), _p(pu), n, T,
+        sched.ctypes.data_as(_U), check_every, int(nthreads),
+        1 if use_avx else 0)
+    if det == -2:
+        raise MemoryError("sixvertex_run could not allocate its buffers")
+    return int(det)
+
+
+def scan_flat(H, pu, n, rf):
+    """One sweep of a flat H by the flat, class-by-class reference path."""
+    _need().sixvertex_scan_flat(_p(H), _p(pu), n, _p(rf))
+
+
+def scan_split_flat(H, pu, n, rf, use_avx=True):
+    """One sweep of a flat H through the split layout, for tests."""
+    _need().sixvertex_scan_split_flat(_p(H), _p(pu), n, _p(rf),
+                                   1 if use_avx else 0)
+
+
+def fill_split(n, state, inc):
+    """The sweep's random field in the split layout, as (R0, R1)."""
+    lib = _need()
+    size = n + 1
+    Wp = row_stride(n)
+    R0 = np.zeros(size * Wp, dtype=np.float64)
+    R1 = np.zeros(size * Wp, dtype=np.float64)
+    lib.sixvertex_fill_split(_p(R0), _p(R1), n,
+                              state >> 64, state & _M64,
+                              inc >> 64, inc & _M64)
+    return R0, R1

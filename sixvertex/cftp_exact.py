@@ -29,6 +29,11 @@ try:
 except Exception:  # pragma: no cover - import must never be fatal
     _csweep = None
 
+try:
+    from . import _csweep2
+except Exception:            # pragma: no cover
+    _csweep2 = None
+
 # The (l,t,b,r) -> label map lives in domains.FACE, which is the single
 # source for it; _weight_table below is the only encoding of it in this
 # module. An unused copy used to sit here, and after the b1/b2 correction it
@@ -250,6 +255,13 @@ if _HAS_NUMBA:
         return Hf
 
 
+# How often the C driver compares the two chains to see whether they have met.
+# Once they agree they stay equal, so the second chain can be dropped for the
+# rest of the run; the comparison is two memcmps, so doing it every sweep would
+# cost more than it saves, and doing it rarely wastes the saving.
+_COALESCENCE_CHECK_EVERY = 64
+
+
 def _rand_field(master_seed, k, shape):
     """Randomness for virtual time -k. Reused across doublings so that a
     longer run reproduces the tail of a shorter one, as CFTP requires."""
@@ -317,37 +329,69 @@ def cftp_sample(n, weights, master_seed=None, initial_T=None, max_T=1 << 20,
     if initial_T is None:
         initial_T = _estimate_T(n)
     T, attempts, violations = initial_T, 0, 0
+    sched = pu = None
+    T_prev = 0
     while T <= max_T:
         attempts += 1
         Hlo = np.ascontiguousarray(extremal_height(n, "lo"))
         Hhi = np.ascontiguousarray(extremal_height(n, "hi"))
 
-        # Three tiers, fastest first. All three are bit-for-bit identical to
-        # the numpy reference -- they consume the same random values at the
-        # same positions -- so the choice is purely about speed.
+        # Four tiers, fastest first. All four are bit-for-bit identical to the
+        # numpy reference -- they consume the same random values at the same
+        # positions -- so the choice is purely about speed, and every recorded
+        # seed reproduces its sample whichever tier runs.
         #
         # END-TO-END through this function at Delta=-1, from
         # experiments/bench_sweep.py, which reproduces the table:
         #
-        #        n   sweeps     numpy     numba        C    C vs numpy
-        #       16      256     0.24s     0.01s    0.01s        21x
-        #       32     1024     1.05s     0.06s    0.08s        12x
-        #       64    16384    10.71s     1.42s    2.00s         5x
-        #      128    65536    82.70s        --   29.90s         2.8x
+        #     n   sweeps    numpy    numba        C   _sweep2   vs C
+        #    16      256    0.27s    0.01s    0.01s     0.00s    3.3x
+        #    32     1024    1.04s    0.06s    0.08s     0.02s    4.8x
+        #    64    16384   10.46s    1.41s    2.00s     0.32s    6.3x
         #
-        # These are deliberately NOT the per-sweep kernel numbers, which are
-        # roughly twice as flattering (49x at n=16, 12x at n=64): that loop is
-        # cache-hot and reuses a handful of random fields, where the real one
-        # allocates a fresh (n+1)^2 field per iteration and drives two chains
-        # that are far apart. The speedup shrinks with n because the kernel
-        # stops being the whole story -- at n=128 generating the random field
-        # is already 30% of each iteration, so the sweep backend can no longer
-        # be worth more than about 3x there.
+        # These are deliberately NOT per-sweep kernel numbers. Micro-benchmarks
+        # of this loop have been wrong twice, in opposite directions and for
+        # the same underlying reason -- a loop that reuses one random field
+        # drives H to a near-fixed point where almost nothing flips, and a
+        # measurement taken from the frozen start sees a 1% active fraction
+        # instead of the 14-40% a real run has. Both made a change look good
+        # that was worth nothing. The table above is what a caller experiences.
         #
-        # numba stays preferred because it is still 1.2-2x ahead of C. But it
-        # is an optional heavy dependency and in practice usually absent --
-        # it was absent in the environment the C path was written in -- so
-        # the middle tier is what most installs actually get.
+        # The top tier runs the whole k-loop in C: the per-site face
+        # arithmetic collapses to a sixteen-entry table, the grid is stored
+        # split by column parity so the update vectorises four sites at a
+        # time, and the second chain is dropped once the two have met. See
+        # _sweep2.c, which documents what was tried and rejected as well.
+        #
+        # numba stays ahead of the single-sweep C tier, so it is preferred
+        # over that one; but it is an optional heavy dependency and in
+        # practice usually absent, and _sweep2 beats it too.
+        # Fastest tier first: it runs the entire k-loop in C, so it replaces
+        # the loop below rather than the body of it. check_monotone needs a
+        # comparison after every single sweep, which the driver does not
+        # expose, so that option falls back to the per-sweep tiers.
+        if (_csweep2 is not None and _csweep2.available()
+                and not check_monotone):
+            if sched is None:
+                sched = _csweep2.schedule(master_seed, T)
+            else:
+                # Retry at 2T: the tail k = T..1 is the previous schedule.
+                sched = np.concatenate(
+                    [_csweep2.schedule(master_seed, T, T_prev + 1), sched])
+            T_prev = T
+            if pu is None:
+                pu = _csweep2.weight_pu(tbl)
+            _csweep2.run(Hlo.ravel(), Hhi.ravel(), pu, n, sched,
+                         check_every=_COALESCENCE_CHECK_EVERY)
+            if progress_cb is not None:
+                progress_cb(T, attempts, bool(np.array_equal(Hlo, Hhi)))
+            if np.array_equal(Hlo, Hhi):
+                return Hlo.astype(np.int16), {
+                    "sweeps": T, "attempts": attempts,
+                    "master_seed": int(master_seed), "method": "cftp"}
+            T *= 2
+            continue
+
         idx_tuple = tuple(colour_idx) if _HAS_NUMBA else None
         sweep_lo = sweep_hi = None
         if not _HAS_NUMBA and _csweep is not None and _csweep.available():

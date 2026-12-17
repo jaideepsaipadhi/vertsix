@@ -1,0 +1,577 @@
+/* Vectorised two-core CFTP inner loop.
+ *
+ * Same contract as _sweep.c: BIT-FOR-BIT identity with _sweep() in
+ * cftp_exact.py. Everything in that file's header about multiplication order,
+ * the fmax(tot, 1e-300) corner and -ffp-contract=off applies here unchanged and
+ * for the same reasons -- the face arithmetic in sixvertex_build_pu is copied
+ * from it character for character.
+ *
+ * MEASURED BASELINE, which every claim below is relative to: n = 128, one
+ * chain, Delta = -3, in the steady state reached after ~2000 sweeps (NOT from
+ * the frozen start, where only 1% of sites are active instead of 33% and every
+ * measurement is a fiction). The shipped tier cost 30 us to fill the random
+ * field and 138 us per chain to sweep, so a coupled iteration cost
+ * 30 + 2*138 = 306 us.
+ *
+ * ------------------------------------------------------------------
+ * 1. SIXTEEN NEIGHBOURHOODS
+ *
+ * The update only ever touches a flippable site: one whose four von Neumann
+ * neighbours N, S, E, W are all equal, to v say. Each diagonal neighbour is
+ * adjacent to two of those four -- NW touches N and W -- and adjacent heights
+ * differ by exactly one, so every diagonal is forced to v + 1 or v - 1. The 3x3
+ * neighbourhood of a flippable site is therefore described completely by four
+ * sign bits plus v.
+ *
+ * And v drops out: face_index reads only DIFFERENCES of neighbourhood values,
+ * so translating the patch by v leaves all eight face indices alone, and
+ * because heights are small integers held exactly in doubles that is true of
+ * the floating-point values and not merely of the mathematics. So p_up is a
+ * function of the four sign bits alone and takes at most SIXTEEN values, which
+ * sixvertex_build_pu computes once per weight table from the canonical patch at
+ * v = 0, by the same calls in the same order a site visit would perform.
+ *
+ * Per site this replaces eight table lookups, eight multiplications and the
+ * thirty-two comparisons-with-branch inside eight face_index calls by four
+ * comparisons and one load.
+ *
+ * 2. SPLITTING THE GRID BY COLUMN PARITY                 (the enabling step)
+ *
+ * The colour classes are (i % 2) * 2 + (j % 2), so a class walks every other
+ * column and every neighbour it reads is at an odd offset from it. Laid out
+ * flat that is stride-2 access throughout, which does not vectorise.
+ *
+ * Storing the even and odd columns as separate arrays -- A0[i][u] = H[i][2u],
+ * A1[i][u] = H[i][2u+1] -- makes every access unit stride. A class whose
+ * columns are even has its centres contiguous in A0, its W and E neighbours at
+ * A1[i][u-1] and A1[i][u], and its diagonals at the same two offsets in rows
+ * i-1 and i+1; a class whose columns are odd is the mirror image, reading
+ * offsets u and u+1 of A0. Two patterns, both contiguous, which is what lets
+ * the kernel below process four sites per instruction.
+ *
+ * The layout costs one split on entry and one merge on exit, each O(n^2) once
+ * per attempt rather than per sweep, and nothing else. By itself it changes
+ * nothing -- measured 29.5 us against the flat scan's 27.8 us at n = 64, i.e.
+ * noise, confirming the scan was never memory-bound.
+ *
+ * 3. FOUR SITES AT A TIME                            (138 us -> 16 us)
+ *
+ * With the layout above the whole update vectorises: load the four von Neumann
+ * neighbours, AND three equality compares into a flippability mask, skip the
+ * group entirely if no lane survives, build the four-bit pattern per lane from
+ * four more compares, gather p_up for the four patterns at once, compare
+ * against the random field, blend v+1 against v-1, and store under the
+ * flippability mask so untouched sites are not even written.
+ *
+ * This is exact by construction and not merely close. The only arithmetic the
+ * scan performs is equality and ordering comparisons on heights, and v +- 1 on
+ * small integers held exactly in doubles. There is no rounding anywhere in it
+ * -- all the rounding lives in sixvertex_build_pu, which is scalar and runs
+ * once per weight table. So widening the scan cannot perturb a result, and a
+ * test pins the vector path, the scalar split path and the flat class-by-class
+ * path against each other over a full run.
+ *
+ * Measured per chain: 88.2 -> 15.9 us at n = 128, 29.5 -> 4.8 us at n = 64.
+ *
+ * 4. THE LOOP, AND TWO CORES                              (30 us -> ~15 us)
+ *
+ * The shipped tier returned to Python once per sweep to build a SeedSequence, a
+ * Generator and an (n+1)^2 array, then made two ctypes calls. Here Python
+ * precomputes the seeded PCG64 state for every sweep of the attempt in one pass
+ * and hands over the whole schedule, so the k-loop runs entirely in C and
+ * allocates nothing per sweep.
+ *
+ * Within a sweep the lo and hi chains are independent -- they share the random
+ * field and touch disjoint memory -- so they run on separate threads. The fill
+ * is sequential in itself, an LCG being what it is, but the stream can be
+ * entered anywhere, so each thread jumps to the start of its own half.
+ *
+ * With the scan down to 16 us the fill is now the larger term, and it is near
+ * its floor: 1.8 ns per double is about five cycles, which is what one 128-bit
+ * multiply-add costs. Beating it would mean leaving numpy's stream, which would
+ * invalidate every recorded seed, so it is left alone.
+ *
+ * 5. STOPPING THE SECOND CHAIN EARLY
+ *
+ * CFTP runs from -T to 0 with T at least the coalescence time, so the chains
+ * typically meet before 0 and the remaining sweeps advance two identical
+ * copies. Once they agree they stay equal -- same randomness, same
+ * deterministic update -- so the second chain is dropped and copied back at the
+ * end. Equality is checked every check_every sweeps, by memcmp, which is safe
+ * in the strict direction: identical bits imply equal values (no NaN arises),
+ * while a hypothetical -0.0 against 0.0 would merely fail to notice a
+ * coalescence and cost speed, never claim a false one. The padding columns of
+ * the parity arrays are zeroed once and never written -- the masked store stays
+ * inside [u0, u1] -- so they compare equal and do not disturb this. Python
+ * still decides the attempt with its own np.array_equal.
+ *
+ * ------------------------------------------------------------------
+ * TWO THINGS THIS FILE DELIBERATELY DOES NOT DO, both of them measured.
+ *
+ * A PERSISTENT ACTIVE SET. Keeping the flippable sites in incrementally
+ * repaired per-class lists, so inactive sites are never visited, measured 5x
+ * SLOWER. It was aimed at the wrong number: the active fraction in the steady
+ * state is 14-40%, not the 2% a frozen-start probe suggests, so skipping
+ * inactive sites was never worth more than a few percent -- and the scattered
+ * visit order it produces forces a jump into the PCG stream per site, about 128
+ * squarings of a 128-bit integer each.
+ *
+ * A BRANCHLESS SCALAR SCAN. Computing both outcomes and selecting, to kill the
+ * flippability branch, measured 1.4-1.75x slower (0.70x at n = 64, 0.57x at
+ * n = 192): the branch predicts well and the unconditional diagonal loads and
+ * stores cost more than it does. The vector path gets the same effect honestly,
+ * by testing four lanes at once and storing under a mask.
+ *
+ * A LAGGED WAVEFRONT over the four classes, to work them inside a four-row
+ * window instead of four passes over the grid, was also tried and removed: 0.98
+ * to 1.01x, i.e. nothing. The apparent 1.5x it first showed came from a
+ * micro-benchmark that reused ONE random field for 400 sweeps, which drives H
+ * to a near-fixed point where almost nothing flips. Every number in this header
+ * comes from a harness that draws a fresh field each sweep.
+ */
+
+#include <math.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+#ifdef _OPENMP
+#include <omp.h>
+#endif
+
+#ifdef __AVX2__
+#include <immintrin.h>
+#endif
+
+typedef long long i64;
+typedef unsigned __int128 u128;
+
+/* ---------------------------------------------------------------- PCG64 */
+
+static const u128 PCG_MULT =
+    (((u128)0x2360ed051fc65da4ULL) << 64) | 0x4385df649fccf645ULL;
+
+static inline uint64_t pcg_out(u128 s) {
+    uint64_t hi = (uint64_t)(s >> 64), lo = (uint64_t)s;
+    uint64_t x = hi ^ lo;
+    unsigned rot = (unsigned)(hi >> 58);
+    return (x >> rot) | (x << ((-rot) & 63));
+}
+
+/* Advance the LCG by `delta` steps, in O(log delta). */
+static u128 pcg_advance(u128 state, u128 inc, u128 delta) {
+    u128 cur_mult = PCG_MULT, cur_plus = inc;
+    u128 acc_mult = 1, acc_plus = 0;
+    while (delta > 0) {
+        if (delta & 1) {
+            acc_mult *= cur_mult;
+            acc_plus = acc_plus * cur_mult + cur_plus;
+        }
+        cur_plus = (cur_mult + 1) * cur_plus;
+        cur_mult *= cur_mult;
+        delta >>= 1;
+    }
+    return acc_mult * state + acc_plus;
+}
+
+/* ------------------------------------------------------- face weights */
+
+static inline int face_index(double tl, double tr, double bl, double br) {
+    int i = 0;
+    if (bl - tl == 1.0) i += 8;
+    if (tr - tl == 1.0) i += 4;
+    if (br - bl == 1.0) i += 2;
+    if (br - tr == 1.0) i += 1;
+    return i;
+}
+
+static inline double four_faces(const double *tbl, double cen,
+                                double NW, double N, double NE,
+                                double W,            double E,
+                                double SW, double S, double SE) {
+    double acc = 1.0;
+    acc *= tbl[face_index(NW,  N,   W,   cen)];
+    acc *= tbl[face_index(N,   NE,  cen, E  )];
+    acc *= tbl[face_index(W,   cen, SW,  S  )];
+    acc *= tbl[face_index(cen, E,   S,   SE )];
+    return acc;
+}
+
+/* p_up for each of the sixteen diagonal sign patterns: bit 3 is NW, bit 2 NE,
+ * bit 1 SW, bit 0 SE, a set bit meaning v + 1. The ONLY rounding in this
+ * file. */
+void sixvertex_build_pu(const double *tbl, double *pu_out) {
+    for (int m = 0; m < 16; ++m) {
+        const double NW = (m & 8) ? 1.0 : -1.0;
+        const double NE = (m & 4) ? 1.0 : -1.0;
+        const double SW = (m & 2) ? 1.0 : -1.0;
+        const double SE = (m & 1) ? 1.0 : -1.0;
+        const double N = 0.0, S = 0.0, E = 0.0, W = 0.0;
+
+        const double wu = four_faces(tbl,  1.0, NW, N, NE, W, E, SW, S, SE);
+        const double wd = four_faces(tbl, -1.0, NW, N, NE, W, E, SW, S, SE);
+
+        const double tot = wu + wd;
+        pu_out[m] = (tot > 0.0) ? (wu / fmax(tot, 1e-300)) : 0.5;
+    }
+}
+
+/* ------------------------------------------------ flat reference scan */
+
+/* The flat, stride-2, class-by-class sweep: a direct transcription of
+ * _sweep(), kept so tests can pin the fast paths against something that
+ * obviously matches the reference. Not used by the driver. */
+static inline void flat_row(double *H, const double *pu, i64 n,
+                            const double *rf, i64 i, i64 j0) {
+    const i64 size = n + 1, base = i * size;
+    const double *row = H + base, *rowN = row - size, *rowS = row + size;
+    for (i64 j = j0; j <= n - 1; j += 2) {
+        const double N = rowN[j], S = rowS[j];
+        const double W = row[j - 1], E = row[j + 1];
+        /* Flippability. This looks like a pure optimisation and is not; see
+         * the long note in _sweep.c. At b1 = b2 = 0 the valid branch of a
+         * non-flippable site also scores 0, tot falls to 0, and the 0.5
+         * tie-break would overwrite the site at random -- 145 corrupted sites
+         * in one sweep at n = 16, at weights this sampler accepts. It is also
+         * what licenses the sixteen-entry table: away from a flippable site
+         * the diagonals are not confined to v +- 1. */
+        if (!(N == S && S == E && E == W)) continue;
+        const double v = N;
+        const int m = (((int)(rowN[j - 1] > v)) << 3)
+                    | (((int)(rowN[j + 1] > v)) << 2)
+                    | (((int)(rowS[j - 1] > v)) << 1)
+                    |  ((int)(rowS[j + 1] > v));
+        H[base + j] = (rf[base + j] < pu[m]) ? v + 1.0 : v - 1.0;
+    }
+}
+
+void sixvertex_scan_flat(double *H, const double *pu, i64 n, const double *rf) {
+    for (int c = 0; c < 4; ++c) {
+        const i64 i0 = (c & 2) ? 1 : 2;
+        const i64 j0 = (c & 1) ? 1 : 2;
+        for (i64 i = i0; i <= n - 1; i += 2)
+            flat_row(H, pu, n, rf, i, j0);
+    }
+}
+
+/* ------------------------------------------------- parity-split layout */
+
+/* Row stride of each parity array: half the columns, plus slack so that a
+ * four-wide load starting at the last site cannot run off the end. */
+i64 sixvertex_row_stride(i64 n) { return (n / 2) + 8; }
+
+void sixvertex_split(const double *H, i64 n, double *A0, double *A1) {
+    const i64 size = n + 1, Wp = sixvertex_row_stride(n);
+    for (i64 i = 0; i < size; ++i)
+        for (i64 j = 0; j < size; ++j)
+            ((j & 1) ? A1 : A0)[i * Wp + (j >> 1)] = H[i * size + j];
+}
+
+void sixvertex_merge(double *H, i64 n, const double *A0, const double *A1) {
+    const i64 size = n + 1, Wp = sixvertex_row_stride(n);
+    for (i64 i = 0; i < size; ++i)
+        for (i64 j = 0; j < size; ++j)
+            H[i * size + j] = ((j & 1) ? A1 : A0)[i * Wp + (j >> 1)];
+}
+
+/* Generate part of the sweep's random field straight into the split layout, so
+ * the scan never pays for a rearrangement. Values are produced in flat index
+ * order -- the order numpy produces them -- and land in two sequential streams.
+ *
+ * FOUR INTERLEAVED SUB-STREAMS. Stepping an LCG is one 128-bit multiply-add
+ * whose input is its own previous output, so a plain loop runs at the LATENCY
+ * of that multiply, not its throughput: measured 6 cycles per double, where the
+ * multiply itself is about 5. Four cursors four apart, each advancing by M^4,
+ * are mutually independent and let the multiplier pipeline.
+ *
+ * This is the same stream, not four streams: cursor r emits exactly the
+ * indices congruent to r, and M^4 with its matching increment is the exact
+ * four-step composition of the recurrence, so every value is numpy's value for
+ * its own index. The tail falls back to single stepping.
+ *
+ * STATIC OUTPUT ADDRESSING. Interleaving the cursors alone bought nothing
+ * (34.4 -> 36.5 us), which says the fill was never limited by the multiply.
+ * The cost was on the other side: choosing R0 or R1 per value and testing for
+ * the end of a row made two unpredictable branches per double. Taking four
+ * consecutive indices at a time fixes their destinations at compile time --
+ * they are always R0[u], R1[u], R0[u+1], R1[u+1] of the current row -- so the
+ * inner loop has no branch at all, and the row boundary is handled once per
+ * row instead of once per value. The cursor convention makes that possible
+ * without a jump: `cur` is always the state whose output is the next index, so
+ * the per-row tail just single-steps it.
+ */
+static void fill_split_range(double *R0, double *R1, i64 n, u128 s0, u128 inc,
+                             i64 p_from, i64 p_to) {
+    const i64 size = n + 1, Wp = sixvertex_row_stride(n);
+    const double SCALE = 1.0 / 9007199254740992.0;
+
+    /* Four-step composition: s -> M^4 s + (M^3 + M^2 + M + 1) inc. */
+    const u128 M1 = PCG_MULT, M2 = M1 * M1, M4 = M2 * M2;
+    const u128 C2 = (M1 + 1) * inc, C4 = (M2 + 1) * C2;
+
+    /* `cur` is the state whose output is the value at index p. */
+    u128 cur = ((p_from > 0) ? pcg_advance(s0, inc, (u128)p_from) : s0) * M1
+               + inc;
+
+    i64 i = p_from / size, j = p_from - i * size, p = p_from;
+
+    while (p < p_to) {
+        double *r0 = R0 + i * Wp, *r1 = R1 + i * Wp;
+        /* Last index of this row that we are asked for, exclusive. */
+        i64 end = size;
+        if (p + (end - j) > p_to) end = j + (p_to - p);
+
+        if ((j & 1) == 0 && j + 3 < end) {
+            u128 t0 = cur,          t1 = t0 * M1 + inc;
+            u128 t2 = t1 * M1 + inc, t3 = t2 * M1 + inc;
+            for (; j + 3 < end; j += 4, p += 4) {
+                const uint64_t o0 = pcg_out(t0), o1 = pcg_out(t1),
+                               o2 = pcg_out(t2), o3 = pcg_out(t3);
+                t0 = t0 * M4 + C4;  t1 = t1 * M4 + C4;
+                t2 = t2 * M4 + C4;  t3 = t3 * M4 + C4;
+                const i64 u = j >> 1;
+                r0[u]     = (o0 >> 11) * SCALE;   /* j     , even */
+                r1[u]     = (o1 >> 11) * SCALE;   /* j + 1 , odd  */
+                r0[u + 1] = (o2 >> 11) * SCALE;   /* j + 2 , even */
+                r1[u + 1] = (o3 >> 11) * SCALE;   /* j + 3 , odd  */
+            }
+            cur = t0;
+        }
+        for (; j < end; ++j, ++p) {              /* row tail / odd start */
+            ((j & 1) ? r1 : r0)[j >> 1] = (pcg_out(cur) >> 11) * SCALE;
+            cur = cur * M1 + inc;
+        }
+        if (j == size) { j = 0; ++i; }
+    }
+}
+
+/* --------------------------------------------------------- the kernels */
+
+/* One row of one class.
+ *
+ * `ctr` holds the centres' parity, `oth` the other; `off` is 0 for a class
+ * whose columns are even (W and E at u-1 and u of `oth`) and 1 for a class
+ * whose columns are odd (at u and u+1). `rfc` is the random field in the
+ * centres' parity. */
+static inline void split_row_scalar(double *ctr, const double *oth,
+                                    const double *pu, const double *rfc,
+                                    i64 Wp, i64 i, i64 u0, i64 u1, int off) {
+    double *C = ctr + i * Wp;
+    const double *CN = ctr + (i - 1) * Wp, *CS = ctr + (i + 1) * Wp;
+    const double *ON = oth + (i - 1) * Wp, *OC = oth + i * Wp,
+                 *OS = oth + (i + 1) * Wp;
+    const double *R = rfc + i * Wp;
+    for (i64 u = u0; u <= u1; ++u) {
+        const i64 a = u - 1 + off, b = u + off;
+        const double N = CN[u], S = CS[u], W = OC[a], E = OC[b];
+        if (!(N == S && S == E && E == W)) continue;
+        const double v = N;
+        const int m = (((int)(ON[a] > v)) << 3) | (((int)(ON[b] > v)) << 2)
+                    | (((int)(OS[a] > v)) << 1) |  ((int)(OS[b] > v));
+        C[u] = (R[u] < pu[m]) ? v + 1.0 : v - 1.0;
+    }
+}
+
+#ifdef __AVX2__
+/* The same row, four sites per instruction. Exact: the only operations are
+ * equality and ordering comparisons on heights and v +- 1 on small integers,
+ * none of which round. */
+static inline void split_row_avx(double *ctr, const double *oth,
+                                 const double *pu, const double *rfc,
+                                 i64 Wp, i64 i, i64 u0, i64 u1, int off) {
+    double *C = ctr + i * Wp;
+    const double *CN = ctr + (i - 1) * Wp, *CS = ctr + (i + 1) * Wp;
+    const double *ON = oth + (i - 1) * Wp, *OC = oth + i * Wp,
+                 *OS = oth + (i + 1) * Wp;
+    const double *R = rfc + i * Wp;
+    const __m256i k8 = _mm256_set1_epi64x(8), k4 = _mm256_set1_epi64x(4),
+                  k2 = _mm256_set1_epi64x(2), k1 = _mm256_set1_epi64x(1);
+    const __m256d one = _mm256_set1_pd(1.0);
+    i64 u = u0;
+    for (; u + 3 <= u1; u += 4) {
+        const i64 a = u - 1 + off, b = u + off;
+        const __m256d N = _mm256_loadu_pd(CN + u), S = _mm256_loadu_pd(CS + u);
+        const __m256d W = _mm256_loadu_pd(OC + a), E = _mm256_loadu_pd(OC + b);
+        const __m256d f = _mm256_and_pd(
+            _mm256_and_pd(_mm256_cmp_pd(N, S, _CMP_EQ_OQ),
+                          _mm256_cmp_pd(S, E, _CMP_EQ_OQ)),
+            _mm256_cmp_pd(E, W, _CMP_EQ_OQ));
+        if (_mm256_testz_pd(f, f)) continue;    /* no flippable lane */
+
+        const __m256d v = N;
+        const __m256i mv = _mm256_or_si256(
+            _mm256_or_si256(
+                _mm256_and_si256(_mm256_castpd_si256(
+                    _mm256_cmp_pd(_mm256_loadu_pd(ON + a), v, _CMP_GT_OQ)), k8),
+                _mm256_and_si256(_mm256_castpd_si256(
+                    _mm256_cmp_pd(_mm256_loadu_pd(ON + b), v, _CMP_GT_OQ)), k4)),
+            _mm256_or_si256(
+                _mm256_and_si256(_mm256_castpd_si256(
+                    _mm256_cmp_pd(_mm256_loadu_pd(OS + a), v, _CMP_GT_OQ)), k2),
+                _mm256_and_si256(_mm256_castpd_si256(
+                    _mm256_cmp_pd(_mm256_loadu_pd(OS + b), v, _CMP_GT_OQ)), k1)));
+
+        const __m256d puv = _mm256_i64gather_pd(pu, mv, 8);
+        const __m256d lt = _mm256_cmp_pd(_mm256_loadu_pd(R + u), puv,
+                                         _CMP_LT_OQ);
+        const __m256d sel = _mm256_blendv_pd(_mm256_sub_pd(v, one),
+                                             _mm256_add_pd(v, one), lt);
+        /* Masked, so sites that are not flippable are not even written. */
+        _mm256_maskstore_pd(C + u, _mm256_castpd_si256(f), sel);
+    }
+    if (u <= u1)
+        split_row_scalar(ctr, oth, pu, rfc, Wp, i, u, u1, off);
+}
+#endif
+
+/* One full sweep of one chain in the split layout. The class order 0, 1, 2, 3
+ * is preserved: (i even, j even), (i even, j odd), (i odd, j even),
+ * (i odd, j odd). */
+static void scan_split(double *A0, double *A1, const double *pu,
+                       const double *R0, const double *R1, i64 n,
+                       int use_avx) {
+    const i64 Wp = sixvertex_row_stride(n);
+    const i64 eu0 = 1, eu1 = (n - 1) / 2;   /* even columns: j = 2u   */
+    const i64 ou0 = 0, ou1 = (n - 2) / 2;   /* odd columns:  j = 2u+1 */
+    void (*row)(double *, const double *, const double *, const double *,
+                i64, i64, i64, i64, int) = split_row_scalar;
+#ifdef __AVX2__
+    if (use_avx) row = split_row_avx;
+#else
+    (void)use_avx;
+#endif
+    for (i64 i = 2; i <= n - 1; i += 2) row(A0, A1, pu, R0, Wp, i, eu0, eu1, 0);
+    for (i64 i = 2; i <= n - 1; i += 2) row(A1, A0, pu, R1, Wp, i, ou0, ou1, 1);
+    for (i64 i = 1; i <= n - 1; i += 2) row(A0, A1, pu, R0, Wp, i, eu0, eu1, 0);
+    for (i64 i = 1; i <= n - 1; i += 2) row(A1, A0, pu, R1, Wp, i, ou0, ou1, 1);
+}
+
+/* Exposed for tests: one sweep of a flat H through the split path. */
+void sixvertex_scan_split_flat(double *H, const double *pu, i64 n,
+                               const double *rf, int use_avx) {
+    const i64 size = n + 1, Wp = sixvertex_row_stride(n);
+    const size_t pb = (size_t)size * Wp * sizeof(double);
+    double *A0 = calloc(1, pb), *A1 = calloc(1, pb);
+    double *R0 = calloc(1, pb), *R1 = calloc(1, pb);
+    if (A0 && A1 && R0 && R1) {
+        sixvertex_split(H, n, A0, A1);
+        sixvertex_split(rf, n, R0, R1);
+        scan_split(A0, A1, pu, R0, R1, n, use_avx);
+        sixvertex_merge(H, n, A0, A1);
+    }
+    free(A0); free(A1); free(R0); free(R1);
+}
+
+int sixvertex_has_avx2(void) {
+#ifdef __AVX2__
+    return 1;
+#else
+    return 0;
+#endif
+}
+
+/* ----------------------------------------------------------- the driver */
+
+/* Run T sweeps of a coupled pair, newest virtual time first.
+ *
+ *   seeds   4 uint64 per sweep, in the order consumed: state high, state low,
+ *           increment high, increment low, as numpy seeded them.
+ *   returns the sweep count at which coalescence was first detected, -1 if it
+ *           was never detected, or -2 if a buffer could not be allocated.
+ */
+i64 sixvertex_run(double *Hlo, double *Hhi, const double *pu, i64 n, i64 T,
+                  const uint64_t *seeds, i64 check_every, int nthreads,
+                  int use_avx) {
+    const i64 size = n + 1, Wp = sixvertex_row_stride(n);
+    const size_t pb = (size_t)size * Wp * sizeof(double);
+    int coalesced = 0;
+    i64 detected = -1;
+    if (check_every < 1) check_every = 1;
+    /* There are exactly two chains, so a third thread has nothing to do but
+     * wait at barriers. Clamping is not a workaround for the deadlock above
+     * -- that is fixed at its cause -- it is just the truth about the work. */
+    if (nthreads < 1) nthreads = 1;
+    if (nthreads > 2) nthreads = 2;
+
+    /* calloc, not malloc: the padding columns are compared by the coalescence
+     * memcmp and are never written, so they must start equal. */
+    double *A0 = calloc(1, pb), *A1 = calloc(1, pb);
+    double *B0 = calloc(1, pb), *B1 = calloc(1, pb);
+    double *R0 = calloc(1, pb), *R1 = calloc(1, pb);
+    if (!A0 || !A1 || !B0 || !B1 || !R0 || !R1) {
+        free(A0); free(A1); free(B0); free(B1); free(R0); free(R1);
+        return -2;
+    }
+    sixvertex_split(Hlo, n, A0, A1);
+    sixvertex_split(Hhi, n, B0, B1);
+
+    #pragma omp parallel num_threads(nthreads)
+    {
+        for (i64 t = 0; t < T; ++t) {
+            const uint64_t *sd = seeds + 4 * t;
+            const u128 s0  = (((u128)sd[0]) << 64) | sd[1];
+            const u128 inc = (((u128)sd[2]) << 64) | sd[3];
+
+            /* Fill the shared field, each thread entering the stream at the
+             * start of its own band of rows. Implicit barrier at the end. */
+            #pragma omp for schedule(static)
+            for (int h = 0; h < 2; ++h)
+                fill_split_range(R0, R1, n, s0, inc,
+                                 (size * size) * h / 2,
+                                 (size * size) * (h + 1) / 2);
+
+            /* One chain per thread. `coalesced` is written under omp single
+             * and read after that construct's barrier, so every thread sees
+             * the same trip count and meets the same sequence of worksharing
+             * regions -- which OpenMP requires. */
+            const int nch = coalesced ? 1 : 2;
+            #pragma omp for schedule(static)
+            for (int ch = 0; ch < nch; ++ch) {
+                if (ch) scan_split(B0, B1, pu, R0, R1, n, use_avx);
+                else    scan_split(A0, A1, pu, R0, R1, n, use_avx);
+            }
+
+            /* omp master, NOT omp single. A single carries an implicit
+             * barrier, and a barrier inside a conditional is a deadlock
+             * waiting to happen: if one thread ever evaluates the guard
+             * differently from the others it skips the barrier while they
+             * wait on it forever. That was not hypothetical -- with three
+             * threads this hung, every time, and ran fine as soon as the
+             * check was disabled. master has no barrier, so the construct
+             * cannot deadlock however the guard is evaluated.
+             *
+             * It is still correctly ordered. The write happens after the
+             * scan's barrier, so A and B are quiescent; and it is read at
+             * `nch` only after the NEXT iteration's fill barrier, which
+             * flushes it. The other threads racing ahead into that fill touch
+             * only R0 and R1, which the comparison does not read. */
+            if ((t + 1) % check_every == 0) {
+                #pragma omp master
+                {
+                    if (!coalesced
+                            && memcmp(A0, B0, pb) == 0
+                            && memcmp(A1, B1, pb) == 0) {
+                        coalesced = 1;
+                        detected = t + 1;
+                    }
+                }
+            }
+        }
+    }
+
+    sixvertex_merge(Hlo, n, A0, A1);
+    if (coalesced) memcpy(Hhi, Hlo, (size_t)size * size * sizeof(double));
+    else           sixvertex_merge(Hhi, n, B0, B1);
+
+    free(A0); free(A1); free(B0); free(B1); free(R0); free(R1);
+    return detected;
+}
+
+/* Kept so that the single-threaded fill can be timed and tested on its own. */
+void sixvertex_fill_split(double *R0, double *R1, i64 n,
+                          uint64_t state_hi, uint64_t state_lo,
+                          uint64_t inc_hi, uint64_t inc_lo) {
+    const i64 cnt = (n + 1) * (n + 1);
+    fill_split_range(R0, R1, n, (((u128)state_hi) << 64) | state_lo,
+                     (((u128)inc_hi) << 64) | inc_lo, 0, cnt);
+}
