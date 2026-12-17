@@ -211,6 +211,114 @@ void sixvertex_build_pu(const double *tbl, double *pu_out) {
     }
 }
 
+
+/* ------------------------------------------------ numpy SeedSequence ----
+ *
+ * The driver needs the seeded PCG64 state for every sweep of an attempt, and
+ * the reference defines it as SeedSequence([master_seed, k]) then PCG64. Built
+ * in Python that cost 7.15 us per sweep -- 20% of a run at n = 128 -- almost
+ * all of it object overhead rather than arithmetic: profiling showed numpy's
+ * errstate context manager, an RLock and an abc isinstance check being created
+ * once per sweep. The mixing itself is a few dozen 32-bit operations.
+ *
+ * So it is done here. This is a reimplementation of numpy's algorithm, which
+ * numpy documents as stream-stable, and it is pinned to numpy's own output by
+ * a test over a spread of seeds and k -- including multi-word seeds and zero.
+ * If numpy ever did change it, that test fails loudly rather than this tier
+ * drifting quietly away from _rand_field.
+ */
+
+#define SS_XSHIFT 16
+static const uint32_t SS_INIT_A = 0x43b0d7e5u, SS_MULT_A = 0x931e8875u;
+static const uint32_t SS_INIT_B = 0x8b51f9ddu, SS_MULT_B = 0x58f38dedu;
+static const uint32_t SS_MIX_L  = 0xca01f9ddu, SS_MIX_R  = 0x4973f715u;
+
+static inline uint32_t ss_hashmix(uint32_t value, uint32_t *hc) {
+    value ^= *hc;
+    *hc *= SS_MULT_A;
+    value *= *hc;
+    value ^= value >> SS_XSHIFT;
+    return value;
+}
+
+static inline uint32_t ss_mix(uint32_t x, uint32_t y) {
+    uint32_t r = SS_MIX_L * x - SS_MIX_R * y;
+    r ^= r >> SS_XSHIFT;
+    return r;
+}
+
+/* The four-word pool, from the assembled entropy. */
+static void ss_mix_entropy(uint32_t *pool, const uint32_t *ent, int nent) {
+    uint32_t hc = SS_INIT_A;
+    for (int i = 0; i < 4; ++i)
+        pool[i] = ss_hashmix(i < nent ? ent[i] : 0u, &hc);
+    for (int src = 0; src < 4; ++src)
+        for (int dst = 0; dst < 4; ++dst)
+            if (src != dst)
+                pool[dst] = ss_mix(pool[dst], ss_hashmix(pool[src], &hc));
+    for (int src = 4; src < nent; ++src)
+        for (int dst = 0; dst < 4; ++dst)
+            pool[dst] = ss_mix(pool[dst], ss_hashmix(ent[src], &hc));
+}
+
+/* generate_state(4, uint64) == eight uint32 words, paired little-endian. */
+static void ss_state4(const uint32_t *pool, uint64_t *w4) {
+    uint32_t hc = SS_INIT_B, o[8];
+    for (int i = 0; i < 8; ++i) {
+        uint32_t v = pool[i & 3];
+        v ^= hc;
+        hc *= SS_MULT_B;
+        v *= hc;
+        v ^= v >> SS_XSHIFT;
+        o[i] = v;
+    }
+    for (int i = 0; i < 4; ++i)
+        w4[i] = (((uint64_t)o[2 * i + 1]) << 32) | o[2 * i];
+}
+
+/* pcg64_srandom_r: state starts at 0, is stepped, gets the seed added, and is
+ * stepped again; the increment is the sequence selector shifted up with its
+ * low bit set. */
+static void ss_pcg_seed(const uint64_t *w4, u128 *state, u128 *inc) {
+    const u128 seed = (((u128)w4[0]) << 64) | w4[1];
+    const u128 seq  = (((u128)w4[2]) << 64) | w4[3];
+    *inc = (seq << 1) | (u128)1;
+    *state = 0;
+    *state = *state * PCG_MULT + *inc;
+    *state += seed;
+    *state = *state * PCG_MULT + *inc;
+}
+
+/* Fill the driver's schedule for k = T, T-1, ..., 1.
+ *
+ * ms_words is the master seed already coerced to little-endian uint32 words
+ * the way numpy coerces an integer (at least one word, so zero contributes
+ * one). k's own words are appended here, which is what makes the entropy
+ * SeedSequence([master_seed, k]). out holds four uint64 per sweep: state
+ * high, state low, increment high, increment low. */
+void sixvertex_fill_schedule(const uint32_t *ms_words, int n_ms, i64 T,
+                             uint64_t *out) {
+    uint32_t ent[20];
+    if (n_ms > 16) n_ms = 16;            /* far beyond any real seed */
+    for (int i = 0; i < n_ms; ++i) ent[i] = ms_words[i];
+    for (i64 t = 0; t < T; ++t) {
+        const uint64_t k = (uint64_t)(T - t);
+        int n = n_ms;
+        ent[n++] = (uint32_t)k;                      /* k >= 1, so never 0 */
+        if (k >> 32) ent[n++] = (uint32_t)(k >> 32);
+        uint32_t pool[4];
+        uint64_t w4[4];
+        u128 st, inc;
+        ss_mix_entropy(pool, ent, n);
+        ss_state4(pool, w4);
+        ss_pcg_seed(w4, &st, &inc);
+        out[4 * t + 0] = (uint64_t)(st >> 64);
+        out[4 * t + 1] = (uint64_t)st;
+        out[4 * t + 2] = (uint64_t)(inc >> 64);
+        out[4 * t + 3] = (uint64_t)inc;
+    }
+}
+
 /* ------------------------------------------------ flat reference scan */
 
 /* The flat, stride-2, class-by-class sweep: a direct transcription of

@@ -74,6 +74,9 @@ def _configure(lib):
     lib.sixvertex_scan_split_flat.argtypes = [_D, _D, _LL, _D, _I]
     lib.sixvertex_simd_level.restype = _I
     lib.sixvertex_simd_level.argtypes = []
+    lib.sixvertex_fill_schedule.restype = None
+    lib.sixvertex_fill_schedule.argtypes = [
+        ctypes.POINTER(ctypes.c_uint32), _I, _LL, _U]
     lib.sixvertex_fill_split.restype = None
     lib.sixvertex_fill_split.argtypes = [
         _D, _D, _LL, ctypes.c_uint64, ctypes.c_uint64,
@@ -147,6 +150,24 @@ def weight_pu(tbl) -> np.ndarray:
 _M64 = (1 << 64) - 1
 
 
+def _seed_words(x: int) -> np.ndarray:
+    """A non-negative integer as little-endian uint32 words, numpy's way.
+
+    numpy's SeedSequence coerces each integer of its entropy list like this,
+    with zero contributing one word rather than none. Matching it is what
+    makes the C schedule the same entropy as SeedSequence([master_seed, k]).
+    """
+    if x < 0:
+        raise ValueError("expected non-negative integer")
+    words = []
+    if x == 0:
+        words.append(0)
+    while x > 0:
+        words.append(x & 0xFFFFFFFF)
+        x >>= 32
+    return np.array(words, dtype=np.uint32)
+
+
 def schedule(master_seed: int, T: int, k_stop: int = 1) -> np.ndarray:
     """Seeded PCG64 state and increment for sweeps k = T, T-1, ..., k_stop.
 
@@ -159,9 +180,27 @@ def schedule(master_seed: int, T: int, k_stop: int = 1) -> np.ndarray:
     that reuse is what CFTP requires of the randomness in the first place --
     so a retry only has to build the new head and put it in front.
 
-    Built into a Python list and converted once; assigning into a numpy array
-    per iteration costs more than the seeding does.
+    Computed in C when the accelerator is available. In Python this cost
+    7.15 us per sweep -- 20% of a run at n = 128 -- and profiling showed why:
+    almost none of it is the mixing, which is a few dozen 32-bit operations,
+    and almost all of it is numpy building a SeedSequence and a PCG64 object
+    per sweep, down to an RLock and an errstate context manager each time.
+
+    The Python path below remains as the fallback and as what the C version
+    is tested against.
     """
+    if available() and k_stop == 1:
+        out = np.empty(4 * T, dtype=np.uint64)
+        ms = _seed_words(int(master_seed))
+        _lib.sixvertex_fill_schedule(
+            ms.ctypes.data_as(ctypes.POINTER(ctypes.c_uint32)),
+            ms.size, T, out.ctypes.data_as(_U))
+        return out
+    return schedule_python(master_seed, T, k_stop)
+
+
+def schedule_python(master_seed: int, T: int, k_stop: int = 1) -> np.ndarray:
+    """The schedule as numpy itself computes it; the reference for the above."""
     out = []
     PCG64 = np.random.PCG64
     SeedSequence = np.random.SeedSequence

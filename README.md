@@ -482,9 +482,18 @@ Three optimisations, all found by profiling rather than guesswork:
       - Once the two chains agree they stay equal, so the **second chain is
         dropped** for the rest of the run.
 
-      The random field is still numpy's own PCG64 stream, generated in C by
-      re-deriving it from the state numpy seeded -- which is what keeps every
-      recorded seed valid.
+      - Each sweep's **PCG64 seed is derived in C too**, reimplementing
+        numpy's `SeedSequence` mixing. Through numpy that cost 7.15 us per
+        sweep -- 20% of a run at `n=128` -- and profiling showed almost none
+        of it was the arithmetic: numpy builds a `SeedSequence` and a
+        `PCG64` object per sweep, down to an `RLock` and an `errstate`
+        context manager each time. In C it is 0.03 us, a 269x difference.
+
+      Throughout, the randomness is still numpy's own PCG64 stream, which is
+      what keeps every recorded seed reproducing its sample. `SeedSequence`
+      is stream-stable by numpy's documentation, and a test pins the C
+      derivation against numpy's across a spread of seeds, so a change there
+      would fail loudly rather than drift.
    2. **numba**, if installed (`pip install vertsix[fast]`).
    3. **C** (`sixvertex/_sweep.c`), a direct transcription of one sweep,
       needing only a compiler. Compiled on first use into a hash-keyed cache
@@ -498,10 +507,10 @@ End to end through `cftp_sample` at `Delta = -1`, reproducible with
 
 | `n` | sweeps | numpy | numba | C | vectorised | vs C | vs numpy |
 |---|---|---|---|---|---|---|---|
-| 16 | 256 | 0.25 s | 0.01 s | 0.01 s | 0.00 s | 2.7x | -- |
-| 32 | 1024 | 1.07 s | 0.06 s | 0.08 s | 0.02 s | 4.0x | 54x |
-| 64 | 16384 | 10.96 s | 1.44 s | 2.01 s | 0.29 s | 6.9x | 38x |
-| 128 | 65536 | 77.74 s | 21.90 s | 29.72 s | 2.77 s | 10.7x | 28x |
+| 16 | 256 | 0.24 s | 0.01 s | 0.01 s | 0.00 s | 4.8x | -- |
+| 32 | 1024 | 1.03 s | 0.06 s | 0.08 s | 0.01 s | 5.9x | -- |
+| 64 | 16384 | 10.69 s | 1.42 s | 2.00 s | 0.20 s | 9.8x | 53x |
+| 128 | 65536 | 80.02 s | 21.91 s | 29.47 s | 2.19 s | 13.4x | 37x |
 
 These are end-to-end, not per-sweep, and that distinction has earned its
 place twice. A micro-benchmark that reuses one random field drives `H` to a

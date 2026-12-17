@@ -10245,3 +10245,53 @@ def test_the_thread_count_does_not_change_the_sample():
                 f"{int((base_lo != lo).sum())} sites")
             assert (base_hi.view(np.uint64) == hi.view(np.uint64)).all(), (
                 f"the hi chain depends on the thread count at n={n}")
+
+
+def test_the_c_seed_schedule_matches_numpys_seedsequence():
+    """The fast tier derives each sweep's PCG64 state in C, reimplementing
+    numpy's SeedSequence mixing, because doing it through numpy cost 7.15 us
+    per sweep -- 20% of a run at n=128 -- almost all of it object overhead
+    rather than arithmetic.
+
+    That makes this tier depend on an algorithm owned by another project.
+    numpy documents SeedSequence as stream-stable, so the dependency is
+    legitimate, but it is not something to take on trust: this pins the C
+    result against numpy's own across a spread of seeds. If numpy ever did
+    change the algorithm, this fails loudly instead of the tier drifting
+    quietly away from _rand_field and silently invalidating every recorded
+    seed.
+
+    Multi-word seeds and zero are included on purpose. numpy coerces each
+    integer of the entropy to little-endian uint32 words, with zero
+    contributing one word rather than none, so a seed above 2**32 lengthens
+    the entropy and shifts the whole mixing.
+    """
+    import pytest
+
+    from sixvertex import _csweep2
+    if not _csweep2.available():
+        pytest.skip(f"vectorised tier unavailable: {_csweep2.status()}")
+
+    seeds = [0, 1, 7, 42, 20261217, 2 ** 31 - 1, 2 ** 32, 2 ** 32 + 1,
+             2 ** 40 + 12345, 123456789012345678, 2 ** 64 + 5]
+    for ms in seeds:
+        got = _csweep2.schedule(ms, 37)
+        want = _csweep2.schedule_python(ms, 37)
+        assert np.array_equal(got, want), (
+            f"the C seed schedule disagrees with numpy's SeedSequence at "
+            f"master_seed={ms}: {int((got != want).sum())} of {got.size} "
+            f"words differ")
+
+    # And the Python fallback must itself be what _rand_field consumes, or
+    # the comparison above is between two wrong things.
+    ms, T = 20261217, 5
+    sched = _csweep2.schedule_python(ms, T)
+    M64 = (1 << 64) - 1
+    for t, k in enumerate(range(T, 0, -1)):
+        st = np.random.default_rng(
+            np.random.SeedSequence([ms, k])).bit_generator.state["state"]
+        assert tuple(int(x) for x in sched[4 * t:4 * t + 4]) == (
+            st["state"] >> 64, st["state"] & M64,
+            st["inc"] >> 64, st["inc"] & M64), (
+            f"the schedule's entry for k={k} is not the state _rand_field "
+            f"would have used")

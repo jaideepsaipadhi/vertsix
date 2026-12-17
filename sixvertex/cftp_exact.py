@@ -329,8 +329,7 @@ def cftp_sample(n, weights, master_seed=None, initial_T=None, max_T=1 << 20,
     if initial_T is None:
         initial_T = _estimate_T(n)
     T, attempts, violations = initial_T, 0, 0
-    sched = pu = None
-    T_prev = 0
+    pu = None
     while T <= max_T:
         attempts += 1
         Hlo = np.ascontiguousarray(extremal_height(n, "lo"))
@@ -345,10 +344,10 @@ def cftp_sample(n, weights, master_seed=None, initial_T=None, max_T=1 << 20,
         # experiments/bench_sweep.py, which reproduces the table:
         #
         #     n   sweeps    numpy    numba        C   _sweep2   vs C
-        #    16      256    0.25s    0.01s    0.01s     0.00s    2.7x
-        #    32     1024    1.07s    0.06s    0.08s     0.02s    4.0x
-        #    64    16384   10.96s    1.44s    2.01s     0.29s    6.9x
-        #   128    65536   77.74s   21.90s   29.72s     2.77s   10.7x
+        #    16      256    0.24s    0.01s    0.01s     0.00s    4.8x
+        #    32     1024    1.03s    0.06s    0.08s     0.01s    5.9x
+        #    64    16384   10.69s    1.42s    2.00s     0.20s    9.8x
+        #   128    65536   80.02s   21.91s   29.47s     2.19s   13.4x
         #
         # These are deliberately NOT per-sweep kernel numbers. Micro-benchmarks
         # of this loop have been wrong twice, in opposite directions and for
@@ -362,7 +361,8 @@ def cftp_sample(n, weights, master_seed=None, initial_T=None, max_T=1 << 20,
         # arithmetic collapses to a sixteen-entry table, the grid is stored
         # split by column parity so the update vectorises eight sites at a
         # time under AVX-512, the random field is generated eight at a time
-        # too, the two chains run on separate threads, and the second chain
+        # too, each sweep's PCG64 seed is derived in C rather than through
+        # numpy, the two chains run on separate threads, and the second chain
         # is dropped once they have met. See _sweep2.c, which documents what
         # was tried and rejected as well.
         #
@@ -375,13 +375,12 @@ def cftp_sample(n, weights, master_seed=None, initial_T=None, max_T=1 << 20,
         # expose, so that option falls back to the per-sweep tiers.
         if (_csweep2 is not None and _csweep2.available()
                 and not check_monotone):
-            if sched is None:
-                sched = _csweep2.schedule(master_seed, T)
-            else:
-                # Retry at 2T: the tail k = T..1 is the previous schedule.
-                sched = np.concatenate(
-                    [_csweep2.schedule(master_seed, T, T_prev + 1), sched])
-            T_prev = T
+            # Rebuilt whole on a retry rather than prepending the new head
+            # to the old tail. That reuse is what CFTP requires of the
+            # randomness, and the schedule does have the previous attempt's
+            # as its tail, but since this is computed in C it is 4 ms at
+            # T = 131072 and not worth the bookkeeping.
+            sched = _csweep2.schedule(master_seed, T)
             if pu is None:
                 pu = _csweep2.weight_pu(tbl)
             _csweep2.run(Hlo.ravel(), Hhi.ravel(), pu, n, sched,
