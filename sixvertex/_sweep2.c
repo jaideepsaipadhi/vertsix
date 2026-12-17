@@ -864,14 +864,11 @@ i64 sixvertex_run(double *Hlo, double *Hhi, const double *pu, i64 n, i64 T,
                   int level) {
     const i64 size = n + 1, Wp = sixvertex_row_stride(n);
     const size_t pb = (size_t)size * Wp * sizeof(double);
+    const size_t hb = (size_t)size * size * sizeof(double);
     int coalesced = 0;
     i64 detected = -1;
     if (check_every < 1) check_every = 1;
-    /* There are exactly two chains, so a third thread has nothing to do but
-     * wait at barriers. Clamping is not a workaround for the deadlock above
-     * -- that is fixed at its cause -- it is just the truth about the work. */
     if (nthreads < 1) nthreads = 1;
-    if (nthreads > 2) nthreads = 2;
 
     /* calloc, not malloc: the padding columns are compared by the coalescence
      * memcmp and are never written, so they must start equal. */
@@ -885,54 +882,117 @@ i64 sixvertex_run(double *Hlo, double *Hhi, const double *pu, i64 n, i64 T,
     sixvertex_split(Hlo, n, A0, A1);
     sixvertex_split(Hhi, n, B0, B1);
 
-    #pragma omp parallel num_threads(nthreads)
-    {
+    if (nthreads <= 1) {
+        /* Serial: the windowed traversal, which is worth 1.08-1.15x but
+         * cannot be split across threads (see below). */
         for (i64 t = 0; t < T; ++t) {
             const uint64_t *sd = seeds + 4 * t;
             const u128 s0  = (((u128)sd[0]) << 64) | sd[1];
             const u128 inc = (((u128)sd[2]) << 64) | sd[3];
-
-            /* Fill the shared field, each thread entering the stream at the
-             * start of its own band of rows. Implicit barrier at the end. */
-            #pragma omp for schedule(static)
-            for (int h = 0; h < 2; ++h)
-                fill_split_range(R0, R1, n, s0, inc,
-                                 (size * size) * h / 2,
-                                 (size * size) * (h + 1) / 2);
-
-            /* One chain per thread. `coalesced` is written under omp single
-             * and read after that construct's barrier, so every thread sees
-             * the same trip count and meets the same sequence of worksharing
-             * regions -- which OpenMP requires. */
-            const int nch = coalesced ? 1 : 2;
-            #pragma omp for schedule(static)
-            for (int ch = 0; ch < nch; ++ch) {
-                if (ch) scan_split(B0, B1, pu, R0, R1, n, level);
-                else    scan_split(A0, A1, pu, R0, R1, n, level);
+            fill_split_range(R0, R1, n, s0, inc, 0, size * size);
+            scan_split_wave(A0, A1, pu, R0, R1, n, level);
+            if (!coalesced) scan_split_wave(B0, B1, pu, R0, R1, n, level);
+            if (!coalesced && (t + 1) % check_every == 0
+                    && memcmp(A0, B0, pb) == 0 && memcmp(A1, B1, pb) == 0) {
+                coalesced = 1;
+                detected = t + 1;
             }
+        }
+    } else {
+        /* Threaded: split by ROWS, not by chain.
+         *
+         * The obvious split is one chain per thread, and that is what this
+         * did first. It scaled badly -- 1.18x at n = 128 -- for a reason the
+         * phase timings hid: each thread fills half of rf but then scans a
+         * whole chain, so it has to pull the other half, 150 KB per sweep,
+         * across cores. Measured, that is about 9 us, which is most of the
+         * shortfall. Each phase alone scaled 1.8x; together they scaled 1.3x.
+         *
+         * Splitting by rows removes it. Within one colour class there is no
+         * cross-row hazard at all: a class writes only rows of one parity and
+         * reads only rows of the other, so rows may be divided freely, and a
+         * barrier between classes keeps the class order. Each thread then
+         * fills the rf rows it alone reads back.
+         *
+         * That costs the windowed traversal, which needs the rows in order
+         * and would race at a band boundary, so this path is class by class.
+         * It loses 1.13x serially and wins much more in parallel:
+         *
+         *                        1 thread   2 threads
+         *      chain-split        41.1 us     39.4 us
+         *      row-split          44.1 us     25.8 us      (n = 128)
+         *      chain-split        77.4 us     66.4 us
+         *      row-split          83.9 us     44.7 us      (n = 192)
+         *
+         * so the driver uses the windowed traversal when serial and this
+         * when not. Unlike the chain split, this one has work for more than
+         * two threads, since it divides rows rather than chains.
+         */
+        const split_row_fn row = pick_row(level);
+        const i64 eu0 = 1, eu1 = (n - 1) / 2;
+        const i64 ou0 = 0, ou1 = (n - 2) / 2;
+        #pragma omp parallel num_threads(nthreads)
+        {
+            for (i64 t = 0; t < T; ++t) {
+                const uint64_t *sd = seeds + 4 * t;
+                const u128 s0  = (((u128)sd[0]) << 64) | sd[1];
+                const u128 inc = (((u128)sd[2]) << 64) | sd[3];
 
-            /* omp master, NOT omp single. A single carries an implicit
-             * barrier, and a barrier inside a conditional is a deadlock
-             * waiting to happen: if one thread ever evaluates the guard
-             * differently from the others it skips the barrier while they
-             * wait on it forever. That was not hypothetical -- with three
-             * threads this hung, every time, and ran fine as soon as the
-             * check was disabled. master has no barrier, so the construct
-             * cannot deadlock however the guard is evaluated.
-             *
-             * It is still correctly ordered. The write happens after the
-             * scan's barrier, so A and B are quiescent; and it is read at
-             * `nch` only after the NEXT iteration's fill barrier, which
-             * flushes it. The other threads racing ahead into that fill touch
-             * only R0 and R1, which the comparison does not read. */
-            if ((t + 1) % check_every == 0) {
-                #pragma omp master
-                {
-                    if (!coalesced
-                            && memcmp(A0, B0, pb) == 0
-                            && memcmp(A1, B1, pb) == 0) {
-                        coalesced = 1;
-                        detected = t + 1;
+                /* Row-aligned halves, matching the static row schedule
+                 * below so that a thread reads back the rf it wrote itself.
+                 *
+                 * The random field is identical whichever way the range is
+                 * split, so no correctness test can see this; it is a
+                 * locality property and is justified by measurement alone.
+                 * Handing each thread the half the OTHER one scans costs
+                 * 24.6 -> 28.1 us at n = 128 and 42.7 -> 56.5 at n = 192,
+                 * which is the cross-core transfer this split exists to
+                 * avoid. (A mutation that merely moves the split point by 64
+                 * elements out of 16641 shows nothing, correctly: both halves
+                 * are still essentially the right ones.) */
+                #pragma omp for schedule(static)
+                for (int h = 0; h < 2; ++h)
+                    fill_split_range(R0, R1, n, s0, inc,
+                                     (size * h / 2) * size,
+                                     (size * (h + 1) / 2) * size);
+
+                const int two = coalesced ? 0 : 1;
+
+                #pragma omp for schedule(static)          /* class 0 */
+                for (i64 i = 2; i <= n - 1; i += 2) {
+                    row(A0, A1, pu, R0, Wp, i, eu0, eu1, 0);
+                    if (two) row(B0, B1, pu, R0, Wp, i, eu0, eu1, 0);
+                }
+                #pragma omp for schedule(static)          /* class 1 */
+                for (i64 i = 2; i <= n - 1; i += 2) {
+                    row(A1, A0, pu, R1, Wp, i, ou0, ou1, 1);
+                    if (two) row(B1, B0, pu, R1, Wp, i, ou0, ou1, 1);
+                }
+                #pragma omp for schedule(static)          /* class 2 */
+                for (i64 i = 1; i <= n - 1; i += 2) {
+                    row(A0, A1, pu, R0, Wp, i, eu0, eu1, 0);
+                    if (two) row(B0, B1, pu, R0, Wp, i, eu0, eu1, 0);
+                }
+                #pragma omp for schedule(static)          /* class 3 */
+                for (i64 i = 1; i <= n - 1; i += 2) {
+                    row(A1, A0, pu, R1, Wp, i, ou0, ou1, 1);
+                    if (two) row(B1, B0, pu, R1, Wp, i, ou0, ou1, 1);
+                }
+
+                /* omp master, NOT omp single: a barrier inside a conditional
+                 * deadlocks if any thread evaluates the guard differently,
+                 * which this did, every time, with three threads. master has
+                 * no barrier. The write lands after class 3's barrier, so A
+                 * and B are quiescent, and is read at `two` only after the
+                 * next iteration's fill barrier. */
+                if (!coalesced && (t + 1) % check_every == 0) {
+                    #pragma omp master
+                    {
+                        if (!coalesced && memcmp(A0, B0, pb) == 0
+                                && memcmp(A1, B1, pb) == 0) {
+                            coalesced = 1;
+                            detected = t + 1;
+                        }
                     }
                 }
             }
@@ -940,7 +1000,7 @@ i64 sixvertex_run(double *Hlo, double *Hhi, const double *pu, i64 n, i64 T,
     }
 
     sixvertex_merge(Hlo, n, A0, A1);
-    if (coalesced) memcpy(Hhi, Hlo, (size_t)size * size * sizeof(double));
+    if (coalesced) memcpy(Hhi, Hlo, hb);
     else           sixvertex_merge(Hhi, n, B0, B1);
 
     free(A0); free(A1); free(B0); free(B1); free(R0); free(R1);
