@@ -37,7 +37,8 @@ classifiers = [
 dependencies = ["numpy>=1.24"]
 
 [project.optional-dependencies]
-fast = ["numba>=0.58"]   # compiled CFTP sweep, ~10-70x
+fast = ["numba>=0.58"]   # fastest sweep tier; the C tier in sixvertex/_sweep.c
+                         # needs only a compiler and is used when numba is absent
 torch = ["torch>=2.0"]
 web = ["flask>=2.3", "gunicorn>=21.2"]
 # scipy and pytest were missing here until they were censused against the

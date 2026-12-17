@@ -142,8 +142,11 @@ Controls:
 
 ```
 sixvertex/__init__.py      public API: sample(), delta(), MAX_EXACT_N
+sixvertex/faces.py         THE (l,t,b,r) -> weight labelling. Single source; the rest derive
 sixvertex/exact.py         sequential exact sampler (transfer matrix); ANY weights, n <= MAX_EXACT_N
 sixvertex/cftp_exact.py    CFTP on DWBC, general weights inside c1c2 >= a1a2, c1c2 >= b1b2
+sixvertex/_sweep.c         the sweep kernel in C; bit-identical to the numpy reference
+sixvertex/_csweep.py       builds _sweep.c on first use and binds it; numpy fallback
 sixvertex/domains.py       general Gorin-Kenyon domains: masks, boundary heights, CFTP
 sixvertex/stochastic.py    stochastic six-vertex model, exact in one sweep, Delta >= 1
 sixvertex/sampler.py       general-weight MCMC engine (torch + numpy fallback); the live view
@@ -154,7 +157,8 @@ server.py                  Flask app: /api/init, /api/step, /api/config,
 static/sixvertex.js        client-side live chain (independent of sampler.py)
 static/draw.js             rendering, views, exports, the equilibration badge
 static/index.html, style.css   browser UI
-experiments/               measurement campaigns and the brute-force oracles
+experiments/               measurement campaigns, the brute-force oracles,
+                           and bench_sweep.py (the speed table above)
 tests/test_sampler.py      the suite
 requirements.txt
 ```
@@ -450,21 +454,41 @@ Three optimisations, all found by profiling rather than guesswork:
    so three quarters of every array the classifier touched was discarded
    immediately. Per-sweep cost at `n=200` fell from 14.4 ms to 0.51 ms.
 
-3. **Compiled sweep** (numba; `pip install vertsix[fast]` for library use,
-   and in `requirements.txt` for the deployed app). The numpy sweep
-   still allocates a dozen temporaries per colour class; a compiled explicit
-   loop avoids them. Measured 76x at `n=40`, 30x at `n=80`, 16x at `n=128`,
-   with **bit-for-bit identical output** -- the same random values are
-   consumed at the same positions, so it is the same computation rather than
-   an approximation. Without numba everything falls back to numpy, which stays
-   the reference implementation.
+3. **Compiled sweep**, in three tiers. The numpy sweep still allocates a
+   dozen temporaries per colour class; a compiled explicit loop avoids them.
+   All three tiers produce **bit-for-bit identical output** -- the same
+   random values are consumed at the same positions, so they are the same
+   computation rather than an approximation, and the suite checks that at
+   both whole-sample and per-sweep level.
 
-End to end at `Delta = -3` (`a=b=1`, `c=sqrt(8)`), locally:
+   1. **numba**, if installed (`pip install vertsix[fast]`). Fastest, and
+      preferred when present.
+   2. **C** (`sixvertex/_sweep.c`), needing only a compiler. Compiled on
+      first use into a hash-keyed cache and loaded with ctypes -- no build
+      step, no wheels, nothing that can stop the package importing. This
+      tier exists because numba is an optional heavy dependency that in
+      practice is usually *absent*, so a plain `pip install vertsix` got the
+      numpy path and the compiled path's correctness contract went
+      unenforced along with it.
+   3. **numpy**, always available, and the reference the other two are
+      checked against.
 
-| `n` | sweeps | numpy | compiled |
-|---|---|---|---|
-| 40 | 2048 | 4.1 s | 0.25 s |
-| 80 | 16384 | 52 s | 5.9 s |
+End to end through `cftp_sample` at `Delta = -1`, reproducible with
+`python3 experiments/bench_sweep.py`:
+
+| `n` | sweeps | numpy | numba | C | C vs numpy |
+|---|---|---|---|---|---|
+| 16 | 256 | 0.24 s | 0.01 s | 0.01 s | 21x |
+| 32 | 1024 | 1.05 s | 0.06 s | 0.08 s | 12x |
+| 64 | 16384 | 10.71 s | 1.42 s | 2.00 s | 5x |
+| 128 | 65536 | 82.70 s | -- | 29.90 s | 2.8x |
+
+These are end-to-end, not per-sweep. The kernel micro-benchmark is about
+twice as flattering (49x at `n=16`) because it is cache-hot and reuses a few
+random fields where the real loop allocates a fresh one each iteration. The
+speedup also shrinks with `n` because the sweep stops being the whole story:
+by `n=128` generating the random field is already 30% of each iteration, so
+no sweep backend can be worth more than about 3x there.
 
 4. **Adaptive starting window.** The doubling schedule runs 8, 16, ... up to
    the coalescence time `T`, so total work is `2T - T_start` -- starting at 8
