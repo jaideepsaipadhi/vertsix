@@ -11541,6 +11541,58 @@ def test_the_monotone_region_is_exactly_where_the_coupling_is_monotone():
             f"justified by the measurement and the guard may be too strict")
 
 
+def test_brute_force_at_n4_exercises_every_live_weight_table_entry():
+    """What licenses the n=4 audit to speak for every n.
+
+    The sweep reads its probabilities from a 16-entry table indexed by the
+    four sign bits (l,t,b,r). Six of those indices are real faces -- a1 at 0,
+    c2 at 3, b2 at 6, b1 at 9, c1 at 12, a2 at 15 -- and the other ten weigh
+    zero. Checking the samplers against enumeration at n=4 therefore proves
+    the table right only for the entries n=4 actually reaches. An entry first
+    reachable at larger n would be unverified, and a wrong value there would
+    show up only in big samples, where no oracle exists.
+
+    Measured: all six live entries are reached at n=4 (n=2 misses c2, so the
+    size matters), and no non-face index is reached at any n, which is the
+    face-level statement that the samples are valid height functions.
+    """
+    from sixvertex import faces
+
+    name_by_index = faces.NAME_BY_INDEX
+    live = {k for k in range(16) if name_by_index[k] is not None}
+    assert live == {0, 3, 6, 9, 12, 15}, (
+        f"the set of real faces moved: {sorted(live)}")
+
+    def indices_used(H):
+        H = np.asarray(H, dtype=np.int64)
+        tl, tr, bl, br = H[:-1, :-1], H[:-1, 1:], H[1:, :-1], H[1:, 1:]
+        idx = ((((bl - tl) == 1).astype(np.int8) << 3)
+               | (((tr - tl) == 1).astype(np.int8) << 2)
+               | (((br - bl) == 1).astype(np.int8) << 1)
+               | (((br - tr) == 1).astype(np.int8)))
+        return set(np.unique(idx).tolist())
+
+    w = dict(a1=1., a2=1., b1=1., b2=1., c1=2., c2=2.)
+
+    at_four = set()
+    for seed in range(60):
+        at_four |= indices_used(exact_sample(4, **w, seed=seed)[0])
+    missing = {name_by_index[k] for k in live - at_four}
+    assert not missing, (
+        f"n=4 never reaches the {sorted(missing)} entries, so the "
+        f"brute-force comparison does not verify them")
+    assert not (at_four - live), (
+        f"n=4 produced non-face indices {sorted(at_four - live)}")
+
+    for n in (8, 24):
+        used = set()
+        for seed in range(4):
+            used |= indices_used(ce.cftp_sample(n, w, master_seed=seed)[0])
+        assert not (used - live), (
+            f"n={n} produced the non-face indices {sorted(used - live)}, so "
+            f"the sample is not a valid height function")
+
+
 def test_the_c_seed_schedule_matches_numpys_seedsequence():
     """The fast tier derives each sweep's PCG64 state in C, reimplementing
     numpy's SeedSequence mixing, because doing it through numpy cost 7.15 us
