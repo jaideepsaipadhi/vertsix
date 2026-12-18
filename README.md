@@ -530,6 +530,23 @@ candidates were ruled out: the box is idle, the clock is fixed at 2.30 GHz,
 its two CPUs are separate physical cores rather than hyperthreads, and 40
 repetitions show no warm-up ramp.
 
+**The cause is now known: cross-process variance on this host is 1.83x and
+bimodal.** The same measurement at `n=512`, run in eight separate processes,
+gave 403, 253, 221, 403, 399, 400, 399 and 395 us per sweep -- two modes, not
+a spread. Within one process the same measurement repeats to 1.03%. So a
+figure recorded in one process is a coin flip between the modes, which is
+exactly the shape of the discrepancy: the 0.06 s recorded for the vectorised
+column was a process that landed in the fast mode, and today's 0.09 s is one
+that did not. The other three columns run long enough to average over
+whatever varies.
+
+Two attempts to pin the fast mode both failed, and are recorded so nobody
+repeats them: aligning the driver's buffers to 2 MiB narrowed the spread from
+1.83x to 1.25x but settled on the *slower* mode (302-377 us), and adding
+`MADV_HUGEPAGE` made it almost perfectly consistent (362-375 us, 1.03x) and
+consistently slow. Huge pages are a pessimisation here. Both changes were
+reverted.
+
 Two further measurements make the old figure doubtful rather than merely
 unreproducible. First, the scan kernel itself is unchanged: a fixed number
 of sweeps through `_csweep2.run` on two threads takes 0.041 s at `n=128` and
