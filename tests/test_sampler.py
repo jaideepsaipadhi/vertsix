@@ -11872,18 +11872,24 @@ def test_every_shipped_sweep_kernel_is_present_and_agrees():
     message: the suite reports "all passed, none skipped" while an entire
     kernel goes unverified.
 
-    That is not hypothetical. numba is declared in requirements.txt, so it
-    ships with the deployed app, and it was absent from the environment this
-    audit ran in -- the numba kernel (a full independent reimplementation of
-    the per-site update, about forty lines of it) had never been executed
-    here, and nothing said so. It is the third instance of the same pattern,
-    after a free-fermion test that swallowed RuntimeError into a skip and an
-    Izergin-Korepin check that silently never ran because mpmath was missing.
+    The pattern is real -- a free-fermion test once swallowed RuntimeError
+    into a skip, and the Izergin-Korepin check silently never ran while
+    mpmath was missing -- so the requirement is asserted here rather than
+    inferred: everything whose absence hides a code path must import, and
+    both C tiers must have built. The agreement check below is only
+    meaningful because those assertions guarantee the list is complete.
 
-    So the requirement is asserted here rather than inferred: everything
-    requirements.txt names must import, and both C tiers must be available.
-    The agreement check then runs over every tier, which is only meaningful
-    because the assertions above guarantee the list is complete.
+    This test was written on the belief that the numba kernel had never run
+    in this environment. That belief was wrong and the note is kept as a
+    warning. It came from reading "lines 221-257 uncovered" in a coverage
+    report, which is what coverage ALWAYS reports for that kernel: it cannot
+    trace inside a JIT-compiled function, so a kernel that is executing
+    thousands of times still shows as entirely unexecuted. numba was in fact
+    installed throughout, which the suite had been saying all along -- the
+    compiled-sweep identity test in sixvertex.domains skips when numba is
+    absent, and every run reported zero skipped. Coverage is not evidence
+    about a JIT kernel in either direction; only differential testing is,
+    which is why the test below this one exists.
     """
     import importlib
 
