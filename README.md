@@ -506,15 +506,31 @@ Three optimisations, all found by profiling rather than guesswork:
    4. **numpy**, always available, and the reference the other three are
       checked against.
 
-End to end through `cftp_sample` at `Delta = -1`, reproducible with
-`python3 experiments/bench_sweep.py`:
+End to end through `cftp_sample` at `Delta = -1`, from
+`python3 experiments/bench_sweep.py`, on a two-core container with an
+Intel Xeon at 2.30 GHz with AVX-512:
 
 | `n` | sweeps | numpy | numba | C | vectorised | vs C | vs numpy |
 |---|---|---|---|---|---|---|---|
-| 16 | 256 | 0.24 s | 0.01 s | 0.01 s | 0.00 s | 5.1x | -- |
-| 32 | 1024 | 1.08 s | 0.06 s | 0.08 s | 0.01 s | 9.2x | -- |
-| 64 | 10240 | 6.80 s | 0.90 s | 1.25 s | 0.06 s | 19.7x | 113x |
-| 128 | 40960 | 50.86 s | 14.23 s | 18.38 s | 0.62 s | 29.6x | 82x |
+| 16 | 256 | 0.25 s | 0.01 s | 0.01 s | 0.00 s | 4.8x | -- |
+| 32 | 1024 | 1.08 s | 0.06 s | 0.08 s | 0.01 s | 7.1x | -- |
+| 64 | 10240 | 6.80 s | 0.86 s | 1.21 s | 0.09 s | 13.1x | 76x |
+| 128 | 40960 | 49.99 s | 13.09 s | 17.76 s | 0.79 s | 22.4x | 63x |
+
+An earlier run of the same script, on an earlier container, put the
+vectorised column at 0.06 s and 0.62 s, i.e. 19.7x and 29.6x over the C
+tier. That is not reproducible here, and the reason is not known: checking
+out the exact commit that produced it and re-running gives 0.095 s at
+`n=64`, the same as the current code, and its numpy, numba and C columns
+reproduce to within 2% (6.80 s against 6.80 s, 49.99 against 50.86). So the
+difference is not a change in this repository -- it was verified by
+bisection not to be -- but something about the machine that moves the
+vectorised tier by 1.4x while leaving the other three alone. The obvious
+candidates were ruled out: the box is idle, the clock is fixed at 2.30 GHz,
+and 40 repetitions show no warm-up ramp. The vectorised tier is the only
+column that uses both cores and the only one short enough for per-call
+effects to show, which is the direction to look if it matters later. The
+table above is what this hardware does today.
 
 These are end-to-end, not per-sweep, and that distinction has earned its
 place twice. A micro-benchmark that reuses one random field drives `H` to a
@@ -538,12 +554,11 @@ before being caught:
   alignment-fragile. With the cache cleared for both sides, or warmed for
   both, every one of those differences vanished. Build in a separate process,
   then measure.
-- **Absolute numbers on a shared two-core container drift about 2x over
-  hours.** The same unmodified code measured 0.060 s and 0.116 s at `n=64` in
-  one afternoon. Only paired measurements taken alternately, close together,
-  mean anything; the table above is internally consistent because each row was
-  taken in one run, but its absolute values are not reproducible on demand.
-  Trust the ratios.
+- **Absolute numbers do not carry between containers, and barely between
+  hours.** The same unmodified code measured 0.060 s and 0.095 s at `n=64` on
+  two different containers, and the gap survived every attempt to attribute it
+  to the code. Compare variants alternately, within minutes, on one machine;
+  never a number taken now against one written down earlier.
 
 **Threading is on by default**, with two threads: 39.8 -> 22.8 us per sweep at
 `n=128`, 76.8 -> 41.8 at `n=192`. The threaded path also fuses the four colour

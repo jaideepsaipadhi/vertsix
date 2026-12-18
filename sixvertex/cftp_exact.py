@@ -432,10 +432,17 @@ def cftp_sample(n, weights, master_seed=None, initial_T=None, max_T=1 << 20,
         # experiments/bench_sweep.py, which reproduces the table:
         #
         #     n   sweeps    numpy    numba        C   _sweep2   vs C
-        #    16      256    0.24s    0.01s    0.01s     0.00s    5.1x
-        #    32     1024    1.08s    0.06s    0.08s     0.01s    9.2x
-        #    64    10240    6.80s    0.90s    1.25s     0.06s   19.7x
-        #   128    40960   50.86s   14.23s   18.38s     0.62s   29.6x
+        #    16      256    0.25s    0.01s    0.01s     0.00s    4.8x
+        #    32     1024    1.08s    0.06s    0.08s     0.01s    7.1x
+        #    64    10240    6.80s    0.86s    1.21s     0.09s   13.1x
+        #   128    40960   49.99s   13.09s   17.76s     0.79s   22.4x
+        #
+        # The _sweep2 column was 0.06s and 0.62s on an earlier container, for
+        # 19.7x and 29.6x. Bisection says the code did not change: the commit
+        # that produced those measures 0.095s at n=64 today, like the current
+        # code, while its numpy, numba and C columns reproduce within 2%. See
+        # the README for what was ruled out. Ratios within one run are sound;
+        # absolute values do not carry between machines.
         #
         # These are deliberately NOT per-sweep kernel numbers. Micro-benchmarks
         # of this loop have been wrong twice, in opposite directions and for
