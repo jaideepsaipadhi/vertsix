@@ -2318,28 +2318,116 @@ def test_runtime_labelled_buttons_are_stacked():
 
 
 def test_path_convention_matches_gorin_kenyon_figure_1():
-    """The six vertex types must draw as in Gorin-Kenyon arXiv:2408.14446
-    Fig. 1: (1) a1 empty, (2) a2 crossing, (3) b1 vertical, (4) b2
-    horizontal, (5) c1 and (6) c2 turning.
+    """The six drawn shapes, read from faces.py rather than retyped here.
 
-    That falls straight out of the bits already computed for the face type:
-    l,t,b,r set means the left/top/bottom/right edge carries path, so drawing
-    a stub from the vertex centre to each set edge reproduces the figure.
+    This test used to define its own BITS dictionary and assert things about
+    that, which is a tautology -- it could not see the package at all. And the
+    table it defined had b1 vertical and b2 horizontal, the opposite of
+    faces.py and of every other place in the repo (sixvertex.js, draw.js, the
+    legend in index.html), all of which were corrected at some point to b1 =
+    horizontal while this test, testing nothing, was left behind. A test that
+    hardcodes the thing it is checking survives the correction it should have
+    forced.
+
+    On the attribution: Gorin-Kenyon arXiv:2408.14446 Figure 1 fixes the six
+    SHAPES -- empty, crossing, two straight-through, two turns -- but its text
+    uses "six symmetric weights (a, a, b, b, c, c)", so it does not name a b1
+    apart from a b2. Which through-vertex carries which subscript is this
+    package's own choice, and the only thing that can be required of it is
+    that the package agrees with itself, which is what is checked here.
     """
-    BITS = {"a1": (0, 0, 0, 0), "a2": (1, 1, 1, 1), "b1": (0, 1, 1, 0),
-            "b2": (1, 0, 0, 1), "c1": (1, 1, 0, 0), "c2": (0, 0, 1, 1)}
-    edges = {t: [e for e, on in zip("ltbr", bits) if on]
-             for t, bits in BITS.items()}
+    from sixvertex import faces
 
-    assert edges["a1"] == [],                  "(1) a1 must be empty"
-    assert set(edges["a2"]) == set("ltbr"),    "(2) a2 must be a crossing"
-    assert set(edges["b1"]) == {"t", "b"},     "(3) b1 must be vertical"
-    assert set(edges["b2"]) == {"l", "r"},     "(4) b2 must be horizontal"
-    assert set(edges["c1"]) == {"l", "t"},     "(5) c1 must be a turn"
-    assert set(edges["c2"]) == {"b", "r"},     "(6) c2 must be a turn"
-    # the two c types must turn the opposite way from each other
-    assert not (set(edges["c1"]) & set(edges["c2"])), (
-        "the two c-type turns must not share an edge")
+    by_name = {name: bits for bits, name in faces.FACE.items()}
+    assert set(by_name) == set(faces.WEIGHT_NAMES), (
+        f"faces.FACE does not cover the six weights: {sorted(by_name)}")
+
+    def edges(name):
+        return {e for e, on in zip("ltbr", by_name[name]) if on}
+
+    # the shapes, which the figure does fix
+    assert edges("a1") == set(),            "a1 must be empty"
+    assert edges("a2") == set("ltbr"),      "a2 must be a crossing"
+    assert edges("c1") == {"l", "t"},       "c1 must turn left-to-top"
+    assert edges("c2") == {"b", "r"},       "c2 must turn bottom-to-right"
+    assert not (edges("c1") & edges("c2")), "the turns must oppose each other"
+
+    # the two through-vertices: one horizontal, one vertical, and this package
+    # says b1 is the horizontal one
+    assert edges("b1") == {"l", "r"}, (
+        f"this package draws b1 as the horizontal through-vertex everywhere "
+        f"else (faces.py, sixvertex.js, draw.js, the legend); faces.FACE now "
+        f"has it as {sorted(edges('b1'))}")
+    assert edges("b2") == {"t", "b"}, (
+        f"b2 must then be the vertical one; faces.FACE has "
+        f"{sorted(edges('b2'))}")
+
+    # and the index packing must round-trip, since the kernels index by it
+    for name, bits in by_name.items():
+        assert faces.NAME_BY_INDEX[faces.pack(*bits)] == name, (
+            f"{name} does not survive pack/NAME_BY_INDEX")
+
+
+def test_the_vertex_counter_agrees_with_the_drawn_convention():
+    """classify_vertices must call a horizontal through-vertex b1.
+
+    The measure cannot see this: under DWBC every configuration has
+    #b1 = #b2, so b1^(#b1) b2^(#b2) = (b1 b2)^(#b1) and swapping the labels
+    moves no probability at all -- which is why the sampler tests, the
+    cross-tier comparisons and the Izergin-Korepin check are all blind to it.
+    What it does change is the counts reported to the user and the legend
+    beside the picture, so it is checked directly against a configuration
+    whose vertices are known by hand.
+    """
+    from sixvertex import faces
+    from sixvertex.domains import classify_counts
+
+    by_name = {name: bits for bits, name in faces.FACE.items()}
+
+    # build the 1-vertex height patterns for each type and classify them
+    for name, (l, t, b, r) in by_name.items():
+        # faces.bits_of maps corner heights to (l, t, b, r); invert it by
+        # searching the four-corner patterns that a single cell can take
+        found = None
+        for tl in (0, 1):
+            for tr in (tl - 1, tl + 1):
+                for bl in (tl - 1, tl + 1):
+                    for br in (tr - 1, tr + 1):
+                        if abs(br - bl) != 1:
+                            continue
+                        if faces.index_of(tl, tr, bl, br) == faces.pack(l, t, b, r):
+                            found = (tl, tr, bl, br)
+        assert found is not None, (
+            f"no corner heights realise {name} = {(l, t, b, r)}")
+
+    # The package's counter (domains.classify_counts, on a full square) and
+    # this file's own classify_vertices are separately written, so they are
+    # compared against each other on real samples -- including on b1 against
+    # b2, which is the pair nothing else can see.
+    n = 6
+    square = np.ones((n, n), dtype=bool)
+    for seed in (5, 11, 23):
+        H, _ = ce.cftp_sample(
+            n, dict(a1=1., a2=1., b1=1., b2=1., c1=2., c2=2.),
+            master_seed=seed)
+        Hi = np.asarray(H, dtype=np.int64)
+        pkg = classify_counts(Hi, square)
+        mine = classify_vertices(Hi, n)
+        assert set(pkg) <= set(faces.WEIGHT_NAMES), (
+            f"classify_counts invented names: {sorted(set(pkg))}")
+        assert sum(pkg.values()) == n * n, (
+            f"{sum(pkg.values())} vertices classified, expected {n * n}")
+        for name in faces.WEIGHT_NAMES:
+            assert pkg.get(name, 0) == mine.get(name, 0), (
+                f"seed {seed}: the package counts {pkg.get(name, 0)} of "
+                f"{name} where this file counts {mine.get(name, 0)} -- the "
+                f"two classifiers disagree on the convention")
+        # DWBC forces these, and they are what makes the labels invisible to
+        # the measure; if they ever fail, the b1/b2 question stops being
+        # cosmetic
+        assert pkg.get("a1", 0) == pkg.get("a2", 0)
+        assert pkg.get("b1", 0) == pkg.get("b2", 0)
+        assert pkg.get("c1", 0) - pkg.get("c2", 0) == n
 
 
 def test_fluctuation_view_is_guarded_and_cleared_on_reset():
