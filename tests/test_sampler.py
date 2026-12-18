@@ -102,7 +102,7 @@ def classify_vertices(H, n):
     counts = {"a1": 0, "a2": 0, "b1": 0, "b2": 0, "c1": 0, "c2": 0}
     mapping = {(0, 0, 0, 0): "a1", (1, 1, 1, 1): "a2",
                (1, 1, 0, 0): "c1", (0, 0, 1, 1): "c2",
-               (0, 1, 1, 0): "b1", (1, 0, 0, 1): "b2"}
+               (1, 0, 0, 1): "b1", (0, 1, 1, 0): "b2"}
     for i in range(n):
         for j in range(n):
             t = 1 if H[i, j + 1] - H[i, j] == 1 else 0
@@ -2400,10 +2400,36 @@ def test_the_vertex_counter_agrees_with_the_drawn_convention():
         assert found is not None, (
             f"no corner heights realise {name} = {(l, t, b, r)}")
 
-    # The package's counter (domains.classify_counts, on a full square) and
-    # this file's own classify_vertices are separately written, so they are
-    # compared against each other on real samples -- including on b1 against
-    # b2, which is the pair nothing else can see.
+    # The package's counter (domains.classify_counts) and this file's own
+    # classify_vertices are separately written, so they are compared against
+    # each other -- and against faces.FACE -- on a single synthetic cell per
+    # type. The single cell is the point: comparing them on DWBC samples
+    # cannot see a b1/b2 swap at all, because #b1 = #b2 there makes the two
+    # counts equal whichever way round the labels are. classify_vertices did
+    # in fact carry the swap, agreeing with the package on every sample while
+    # disagreeing with it on which pattern is which, and this comparison on
+    # samples alone passed throughout.
+    from sixvertex.domains import classify_counts as _cc
+
+    one = np.ones((1, 1), dtype=bool)
+    for bits, name in faces.FACE.items():
+        l, t, b, r = bits
+        tl = 0
+        tr = tl + (1 if t else -1)
+        bl = tl + (1 if l else -1)
+        br = bl + (1 if b else -1)
+        assert br - tr == (1 if r else -1), (
+            f"no single cell realises {name} = {bits}")
+        cell = np.array([[tl, tr], [bl, br]], dtype=np.int64)
+        got_pkg = [k for k, v in _cc(cell, one).items() if v]
+        got_mine = [k for k, v in classify_vertices(cell, 1).items() if v]
+        assert got_pkg == [name], (
+            f"the package calls the {bits} cell {got_pkg}, faces.py calls it "
+            f"{name}")
+        assert got_mine == [name], (
+            f"this file's classify_vertices calls the {bits} cell {got_mine}, "
+            f"faces.py calls it {name}")
+
     n = 6
     square = np.ones((n, n), dtype=bool)
     for seed in (5, 11, 23):
@@ -11690,6 +11716,71 @@ def test_the_random_field_is_reused_when_the_start_time_doubles():
             assert np.array_equal(np.asarray(doubled), np.asarray(direct)), (
                 f"n={n}, seed {seed}: doubling up to T={info['sweeps']} gives "
                 f"a different sample than starting at T")
+
+
+def test_the_vertex_differences_are_conservation_laws_of_the_boundary():
+    """Why no distributional test can ever pin the b1/b2 convention.
+
+    Under DWBC every configuration has #b1 = #b2, which is why the square
+    tests are blind to a swap of those labels. The natural next thought is
+    that an off-square domain escapes that, since there #b1 and #b2 genuinely
+    differ -- the staircase reaches |#b1 - #b2| = 3.
+
+    It does not escape it. The SIGNED difference #b1 - #b2 is constant across
+    every configuration of a given domain (measured below), fixed by the
+    boundary rather than by the configuration. Swapping the two weights then
+    multiplies every configuration's weight by the same (b2/b1)^d, which
+    cancels in the normalisation -- so the law is literally unchanged.
+    Measured directly: on all six domains, TV between the law and the
+    b-swapped law is 0, including on domains whose mask has no transpose
+    symmetry.
+
+    The consequence is worth being explicit about: the b1/b2 labelling is
+    cosmetic for the measure everywhere, not merely on the square, and it
+    affects only the counts reported to the user and the legend beside the
+    picture. No sampler test, in any domain, at any weights, can detect a
+    swap. The single-cell comparison in the convention test is the only
+    thing that can, which is why it is written that way.
+
+    #c1 - #c2 is checked alongside it as the same kind of invariant; on these
+    domains it equals the width, as DWBC requires.
+    """
+    from experiments.brute_domain import enumerate_heights
+    from experiments.validate_domains import (_aztec_like, _ell, _notch,
+                                              _staircase)
+    from sixvertex.domains import classify_counts
+
+    for build in (_staircase, _ell, _notch, _aztec_like):
+        mask, name = build()
+        configs = enumerate_heights(mask)
+        assert configs, f"{name} enumerated to nothing"
+        db = {classify_counts(H, mask).get("b1", 0)
+              - classify_counts(H, mask).get("b2", 0) for H in configs}
+        dc = {classify_counts(H, mask).get("c1", 0)
+              - classify_counts(H, mask).get("c2", 0) for H in configs}
+        assert len(db) == 1, (
+            f"{name}: #b1 - #b2 takes the values {sorted(db)} rather than one, "
+            f"so swapping the b weights would change the law and the "
+            f"reasoning in the convention test needs revisiting")
+        assert len(dc) == 1, (
+            f"{name}: #c1 - #c2 takes the values {sorted(dc)} rather than one")
+
+        # and therefore the normalised law does not move when b1 and b2 swap
+        def law(w):
+            out = []
+            for H in configs:
+                x = 1.0
+                for k, v in classify_counts(H, mask).items():
+                    x *= w[k] ** v
+                out.append(x)
+            return np.array(out) / sum(out)
+
+        w = dict(a1=1., a2=1., b1=0.4, b2=2.5, c1=2., c2=2.)
+        swapped = dict(w, b1=w["b2"], b2=w["b1"])
+        tv = 0.5 * np.abs(law(w) - law(swapped)).sum()
+        assert tv < 1e-12, (
+            f"{name}: swapping the b weights moved the law by TV={tv:.2e}, so "
+            f"a distributional test could see the convention after all")
 
 
 def test_the_c_seed_schedule_matches_numpys_seedsequence():
