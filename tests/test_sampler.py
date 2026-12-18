@@ -10866,6 +10866,65 @@ def test_the_free_fermion_identity_holds_past_brute_force():
                 f"a={mp.nstr(a, 8)}, b={mp.nstr(b, 8)}")
 
 
+def test_free_fermion_sample_defaults_and_refusals():
+    """The paths a casual caller takes, which coverage showed were untested.
+
+    free_fermion_sample(n) with no weights and no seed is the simplest way to
+    call it and was exercised by nothing: the default-weight dictionary and
+    the secrets-based seeding were both uncovered lines. Either being wrong --
+    a typo in the defaults, or a seed that does not survive the split into two
+    64-bit halves -- would break every default call while every test that
+    passes weights and a seed kept passing.
+
+    The refusals are checked here too, since a sampler that quietly accepts
+    off-locus weights would return the wrong distribution rather than an error.
+    """
+    import pytest
+
+    from sixvertex import _aztec
+
+    if not _aztec.available():                       # pragma: no cover
+        pytest.skip(f"the C shuffler is unavailable: {_aztec.status()}")
+
+    root2 = math.sqrt(2.0)
+
+    # the default weights must be the symmetric free-fermion point, and must
+    # agree with passing that point explicitly
+    explicit = dict(a1=1.0, a2=1.0, b1=1.0, b2=1.0, c1=root2, c2=root2)
+    a = sixvertex.free_fermion_sample(6, None, 2, master_seed=4242)
+    b = sixvertex.free_fermion_sample(6, explicit, 2, master_seed=4242)
+    assert np.array_equal(a, b), (
+        "the default weights are not the symmetric free-fermion point")
+
+    # default seeding: must work, give valid samples, and not repeat
+    first = sixvertex.free_fermion_sample(8)
+    second = sixvertex.free_fermion_sample(8)
+    for H in (first[0], second[0]):
+        assert H.shape == (9, 9)
+        assert (np.abs(np.diff(H, axis=0)) == 1).all()
+        assert (np.abs(np.diff(H, axis=1)) == 1).all()
+    assert not np.array_equal(first, second), (
+        "two default-seeded calls returned the same sample, so the seeding is "
+        "not random")
+
+    # refusals
+    for bad_n in (0, -3, 2.5, "4"):
+        with pytest.raises((ValueError, TypeError)):
+            sixvertex.free_fermion_sample(bad_n)
+    for bad_count in (0, -1, 1.5):
+        with pytest.raises((ValueError, TypeError)):
+            sixvertex.free_fermion_sample(4, None, bad_count)
+    off = dict(a1=1.0, a2=1.0, b1=1.0, b2=1.0, c1=1.0, c2=1.0)   # ice point
+    with pytest.raises(ValueError):
+        sixvertex.free_fermion_creation_probability(off)
+    with pytest.raises(ValueError):
+        sixvertex.free_fermion_sample(4, off)
+    assert not sixvertex.is_free_fermion({"a1": 1.0})            # missing keys
+    assert not sixvertex.is_free_fermion(
+        dict(a1=-1.0, a2=-1.0, b1=1.0, b2=1.0, c1=root2, c2=root2)), (
+        "negative weights must be refused, not multiplied into a positive A")
+
+
 def test_the_c_seed_schedule_matches_numpys_seedsequence():
     """The fast tier derives each sweep's PCG64 state in C, reimplementing
     numpy's SeedSequence mixing, because doing it through numpy cost 7.15 us

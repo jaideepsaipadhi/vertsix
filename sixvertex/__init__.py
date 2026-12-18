@@ -85,13 +85,18 @@ def is_free_fermion(weights, tol=1e-12):
     samples with a creation coin of ``B/C``.
     """
     try:
-        A = float(weights["a1"]) * float(weights["a2"])
-        B = float(weights["b1"]) * float(weights["b2"])
-        C = float(weights["c1"]) * float(weights["c2"])
+        w = [float(weights[k]) for k in ("a1", "a2", "b1", "b2", "c1", "c2")]
     except (KeyError, TypeError, ValueError):
         return False
-    if not (A > 0.0 and B > 0.0 and C > 0.0):
+    # Each weight individually, not just the products. Checking only A, B, C
+    # let a1 = a2 = -1 through, since (-1)*(-1) = 1: the products are positive
+    # and the locus condition holds, so the fast path would have sampled from
+    # weights the rest of the package refuses outright (_parse_request and
+    # ExactSampler both demand every weight be strictly positive, because the
+    # Boltzmann measure is undefined otherwise).
+    if not all(v > 0.0 for v in w):
         return False
+    A, B, C = w[0] * w[1], w[2] * w[3], w[4] * w[5]
     return abs(A + B - C) <= tol * max(A, B, C)
 
 
