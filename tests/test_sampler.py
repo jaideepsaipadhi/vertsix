@@ -12437,6 +12437,115 @@ def test_no_malformed_request_produces_a_500_and_the_cap_quoted_is_real():
         srv._jobs.pop(accepted.get_json()["job_id"], None)
 
 
+def test_stuck_jobs_cannot_disable_exact_sampling_server_wide():
+    """The watchdog, which is load-bearing for availability and was untested.
+
+    Exact sampling is capped at three concurrent jobs, because each builds
+    transfer-matrix tables in its own thread and a few dozen would exhaust a
+    small instance. A job whose worker dies without writing a terminal status
+    stays "running" forever and holds a slot permanently, so three of them
+    disable exact sampling for everyone until a restart -- not untidy, fatal.
+    _cleanup_old_jobs has a watchdog for exactly that, documented as verified
+    by hand against three six-hour-old entries, but nothing in the suite
+    exercised it.
+
+    Four things are pinned, in the order they matter:
+
+    the cap bites on live jobs -- three fresh "running" entries give 429, two
+    give 200, so the protection is real and not off by one;
+
+    stale ones do not block -- three "running" entries older than the
+    two-hour threshold do NOT produce a 429, because /api/exact/start runs
+    the cleanup first and the slots are already free by the time the cap is
+    counted. That is the user-visible property: a dead worker costs the next
+    request nothing;
+
+    the watchdog explains itself -- the reaped jobs end as "error" saying the
+    worker is presumed dead, rather than disappearing, so a page still
+    polling one gets an answer instead of a 404;
+
+    and the TTL sweep is relative to completion -- a job finished longer ago
+    than the TTL is deleted, one finished just now is kept, so a result stays
+    retrievable for the full TTL after it becomes available.
+    """
+    import time
+
+    import server as srv
+
+    app = srv.app.test_client()
+    body = {"n": 8, "a1": 1, "a2": 1, "b1": 1, "b2": 1,
+            "c_up": 2.0, "c_down": 2.0}
+
+    def seed_running(count, age):
+        now = time.time()
+        with srv._jobs_lock:
+            srv._jobs.clear()
+            for k in range(count):
+                srv._jobs[f"seeded{k}"] = {
+                    "status": "running", "created_at": now - age,
+                    "last_T": None, "attempts": 0}
+
+    def clear():
+        with srv._jobs_lock:
+            srv._jobs.clear()
+
+    try:
+        # 1. the cap bites on live jobs, and is not off by one
+        seed_running(srv._MAX_CONCURRENT_JOBS, age=0)
+        refused = app.post("/api/exact/start", json=body)
+        assert refused.status_code == 429, (
+            f"{srv._MAX_CONCURRENT_JOBS} running jobs should be refused, got "
+            f"{refused.status_code}")
+
+        seed_running(srv._MAX_CONCURRENT_JOBS - 1, age=0)
+        allowed = app.post("/api/exact/start", json=body)
+        assert allowed.status_code == 200, (
+            f"one slot short of the cap should be accepted, got "
+            f"{allowed.status_code}: {allowed.get_json()}")
+
+        # 2. stale running jobs do not block the next request
+        seed_running(srv._MAX_CONCURRENT_JOBS,
+                     age=srv._JOB_MAX_RUNTIME_SECONDS + 60)
+        accepted = app.post("/api/exact/start", json=body)
+        assert accepted.status_code == 200, (
+            f"stuck jobs older than the watchdog threshold still produced "
+            f"{accepted.status_code}; three of them would disable exact "
+            f"sampling server-wide")
+
+        # 3. the watchdog reports rather than deletes
+        seed_running(srv._MAX_CONCURRENT_JOBS,
+                     age=srv._JOB_MAX_RUNTIME_SECONDS + 60)
+        srv._cleanup_old_jobs()
+        with srv._jobs_lock:
+            statuses = {k: v["status"] for k, v in srv._jobs.items()}
+            messages = [v.get("error", "") for v in srv._jobs.values()]
+        assert statuses and set(statuses.values()) == {"error"}, (
+            f"the watchdog left {statuses}")
+        assert all("presumed dead" in m for m in messages), (
+            f"the reaped jobs do not explain themselves: {messages}")
+
+        # 4. the TTL sweep is measured from completion
+        now = time.time()
+        with srv._jobs_lock:
+            srv._jobs.clear()
+            srv._jobs["finished_long_ago"] = {
+                "status": "done", "created_at": now - 99999,
+                "finished_at": now - srv._JOB_TTL_SECONDS - 60,
+                "last_T": 1, "attempts": 1}
+            srv._jobs["finished_just_now"] = {
+                "status": "done", "created_at": now - 99999,
+                "finished_at": now, "last_T": 1, "attempts": 1}
+        srv._cleanup_old_jobs()
+        with srv._jobs_lock:
+            left = sorted(srv._jobs)
+        assert left == ["finished_just_now"], (
+            f"the TTL sweep kept {left}; it must drop what finished before "
+            f"the TTL and keep what finished recently, counting from when "
+            f"each finished rather than when it started")
+    finally:
+        clear()
+
+
 def test_the_c_seed_schedule_matches_numpys_seedsequence():
     """The fast tier derives each sweep's PCG64 state in C, reimplementing
     numpy's SeedSequence mixing, because doing it through numpy cost 7.15 us
