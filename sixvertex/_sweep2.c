@@ -155,10 +155,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifndef _OPENMP
-#include <unistd.h>     /* sysconf, for the core count when OpenMP is absent */
-#endif
-
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -943,24 +939,6 @@ i64 sixvertex_run(double *Hlo, double *Hhi, const double *pu, i64 n, i64 T,
     i64 detected = -1;
     if (check_every < 1) check_every = 1;
     if (nthreads < 1) nthreads = 1;
-
-    /* Clamp to the cores actually available. The threaded path splits ROWS
-     * across threads in two passes, so it does divide past two ways -- but
-     * each pass ends at a barrier, and with more threads than cores every
-     * pass waits for a descheduled one. On a two-core machine at n = 256,
-     * 512 sweeps measured 26.9 ms on two threads, 62.1 ms on three and
-     * 89.2 ms on eight: a 3.3x cliff for asking for threads that do not
-     * exist. The result is identical either way, so this costs nothing and
-     * lets a caller pass a generous nthreads without being punished for it. */
-    {
-        int cores =
-#ifdef _OPENMP
-            omp_get_num_procs();
-#else
-            (int)sysconf(_SC_NPROCESSORS_ONLN);
-#endif
-        if (cores >= 1 && nthreads > cores) nthreads = cores;
-    }
 
     /* calloc, not malloc: the padding columns are compared by the coalescence
      * memcmp and are never written, so they must start equal. */

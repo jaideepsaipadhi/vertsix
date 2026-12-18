@@ -44,6 +44,7 @@ generous nthreads harmless rather than a 3.3x penalty.
 from __future__ import annotations
 
 import ctypes
+import os
 import pathlib
 
 import numpy as np
@@ -222,6 +223,19 @@ def schedule_python(master_seed: int, T: int, k_stop: int = 1) -> np.ndarray:
     return np.array(out, dtype=np.uint64)
 
 
+def _core_count():
+    """Cores this process may actually run on, 1 if that cannot be determined.
+
+    sched_getaffinity is preferred over cpu_count because a container pinned
+    to a subset of a larger machine reports the whole machine through
+    cpu_count, which is exactly the case where oversubscription hurts.
+    """
+    try:
+        return max(1, len(os.sched_getaffinity(0)))
+    except AttributeError:
+        return max(1, os.cpu_count() or 1)
+
+
 def run(Hlo, Hhi, pu, n, sched, check_every=64, nthreads=2, level=None):
     """Advance a coupled pair through a whole attempt, in place.
 
@@ -233,11 +247,24 @@ def run(Hlo, Hhi, pu, n, sched, check_every=64, nthreads=2, level=None):
     threaded path splits rows, not chains, so it does divide more than two
     ways; what it cannot survive is oversubscription, because each of its two
     passes ends at a barrier. The sample does not depend on the thread count.
+
+    The clamp lives here and not in C on purpose. Putting ANY statement at the
+    top of sixvertex_run -- even `int cores = 2;` followed by a comparison the
+    compiler folds away to nothing -- cost 1.36x at n = 64, over three
+    alternating rounds against the untouched file: 0.080, 0.079, 0.080 s
+    against 0.109, 0.109, 0.102 s, with the thread count identical.
+    The hot loops of the serial traversal sit in that function and are tight
+    enough that their code alignment dominates; the fast layout is luck, and
+    perturbing the function loses it. Forcing -falign-loops=32 does not rescue
+    it either -- that made the fast version slower rather than the perturbed
+    one faster. So _sweep2.c is left byte-for-byte as it measured,
+    and the clamp is done where it is free.
     """
     lib = _need()
     T = sched.size // 4
     if level is None:
         level = simd_level()
+    nthreads = max(1, min(int(nthreads), _core_count()))
     det = lib.sixvertex_run(
         _p(Hlo), _p(Hhi), _p(pu), n, T,
         sched.ctypes.data_as(_U), check_every, int(nthreads), int(level))

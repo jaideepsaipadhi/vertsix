@@ -532,13 +532,23 @@ traversals in C -- windowed when serial, row-split class-by-class when
 threaded, because the window cannot be divided across threads -- so a test
 pins the two against each other rather than assuming they agree.
 
-A thread count above the machine's core count is clamped down to it. The row
-split does divide more than two ways, but each of its two passes ends at a
-barrier, so an oversubscribed run spends every pass waiting for a descheduled
-thread: on two cores at `n=256`, 512 sweeps took 26.9 ms on two threads and
-89.2 ms on eight before the clamp, and 27.8 ms after it. The sample is
-bit-identical at any thread count, clamped or not, and a test checks that with
-64 threads on a two-core machine.
+A thread count above the machine's core count is clamped down to it, in
+`_csweep2.py` rather than in C. The row split does divide more than two ways,
+but each of its two passes ends at a barrier, so an oversubscribed run spends
+every pass waiting for a descheduled thread: on two cores at `n=256`, 512
+sweeps took 26.9 ms on two threads and 89.2 ms on eight before the clamp, and
+27.8 ms after it. The sample is bit-identical at any thread count, clamped or
+not, and a test checks that with 64 threads on a two-core machine.
+
+The clamp is in Python because `sixvertex_run` turned out to be
+alignment-fragile: adding `int cores = 2;` and a comparison the compiler folds
+away to nothing still cost **1.36x** at `n=64` (0.080 s against 0.109 s, three
+alternating rounds). The serial traversal's hot loops are inlined into that
+function and are tight enough for their code alignment to dominate; the layout
+that measures fast is luck, and perturbing the function loses it.
+`-falign-loops=32` does not rescue it -- it slows the fast version instead. So
+the C file is left exactly as measured and anything that need not be in it
+is not.
 
 Getting any gain from threading took four wrong turns, all recorded in
 `_sweep2.c`:
@@ -620,7 +630,8 @@ Getting any gain from threading took four wrong turns, all recorded in
 
 Through the server, `n=80` at `Delta=-3` completed in **6.0 s** with the
 compiled sweep alone (16384 sweeps), against 52 s on the numpy path; with the
-adaptive window it is **2.5 s** locally.
+adaptive window it was **2.5 s** locally. On the vectorised tier the same
+sample takes **0.17 s**.
 
 Coalescence time is itself random and the spread is large: `n=80` runs with
 identical settings have needed 8192, 16384 and 32768 sweeps. Two runs on the
