@@ -665,6 +665,54 @@ Getting any gain from threading took four wrong turns, all recorded in
    met. Verified directly: at `n=64` the windows 10240, 16384 and 1048576 all
    produce the identical configuration.
 
+### What is left, and what the literature says cannot be
+
+The per-sweep cost is finished: at `n=64`, 91.1 ms of a 91.6 ms sample is
+inside one `run` call, so there is nothing left outside the kernel to recover.
+That leaves the sweep count, and the two regimes are not in the same
+situation.
+
+In the **disordered phase** (`|Δ| < 1`), `T*` sits at about `2n²` and the
+remaining headroom is the 1.68x-to-1.39x gap in the table above, i.e. roughly
+1.2x, bounded by per-seed variance rather than by anything implementable.
+Worth noting that rapid mixing of Glauber dynamics here is *conjectured* for
+the whole disordered phase but proved only at the uniform point -- so `2n²`
+being enough is an empirical fact about this sampler, not a theorem.
+
+In the **antiferroelectric phase** (`Δ < -1`), the blow-up is not an
+implementation defect and will not yield to one. Slow mixing of local dynamics
+in the ordered phases is a theorem (Fahrbach-Randall, arXiv:1904.01495, which
+also extends the known slow region in the antiferroelectric phase for free
+boundary conditions), and Liu (arXiv:1809.02703) proves torpid mixing on `Z²`
+for Glauber dynamics *and for the directed-loop algorithm*. That second result
+matters most here: a loop or cluster update is the standard escape from a
+slowly mixing local chain, and in this model it is provably not one. Both
+results are for free or periodic boundaries rather than DWBC, so they do not
+literally cover this sampler, but together with `n_c ~ exp(π²/λ)` tracking the
+correlation length they say the obstruction is the phase transition itself.
+
+So for `Δ < -1` at large `n`, nothing that updates configurations locally --
+however well vectorised -- will do, and the two directions that remain both
+leave CFTP behind:
+
+- **Special loci where the model is exactly solvable without MCMC.** On the
+  free-fermion locus `a1a2 + b1b2 = c1c2` (`Δ = 0`) the DWBC model corresponds
+  to domino tilings of the Aztec diamond (Ferrari-Spohn,
+  arXiv:cond-mat/0605406), which have direct `O(n²)` samplers of
+  domino-shuffling type -- no chain, no coalescence wait. The correspondence
+  is not quite free: a `c1` vertex answers to two domino configurations, so it
+  carries weight 2 for the tilings to be counted once, which fixes the point
+  on the locus rather than letting any `Δ = 0` weights through. It is a
+  measure-zero slice, but it is the slice people most often want pictures of,
+  and it is the one slice where this sampler's cost is avoidable entirely.
+- **Integrability for the general case.** The DWBC partition function is the
+  Izergin-Korepin determinant, which is what makes this boundary condition
+  tractable analytically. A sequential exact sampler -- fix the configuration
+  row by row from exact conditionals, no Markov chain -- would need `Z` for
+  regions with partially fixed boundaries, which IK does not give. Whether
+  those are computable is the open question standing between this sampler and
+  the antiferroelectric regime at large `n`.
+
 Through the server, `n=80` at `Delta=-3` completed in **6.0 s** with the
 compiled sweep alone (16384 sweeps), against 52 s on the numpy path; with the
 adaptive window it was **2.5 s** locally. On the vectorised tier the same
