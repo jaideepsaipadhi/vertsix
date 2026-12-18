@@ -705,13 +705,45 @@ leave CFTP behind:
   on the locus rather than letting any `Δ = 0` weights through. It is a
   measure-zero slice, but it is the slice people most often want pictures of,
   and it is the one slice where this sampler's cost is avoidable entirely.
-- **Integrability for the general case.** The DWBC partition function is the
-  Izergin-Korepin determinant, which is what makes this boundary condition
-  tractable analytically. A sequential exact sampler -- fix the configuration
-  row by row from exact conditionals, no Markov chain -- would need `Z` for
-  regions with partially fixed boundaries, which IK does not give. Whether
-  those are computable is the open question standing between this sampler and
-  the antiferroelectric regime at large `n`.
+- **Integrability for the general case** -- which turns out to be blocked, and
+  blocked in the same place. The idea is a sequential exact sampler: fix the
+  configuration row by row from exact conditionals, no Markov chain and so no
+  mixing time to be torpid. Following it through says precisely what would be
+  needed, and the literature says none of it is available off the free-fermion
+  point.
+
+  After `k` rows are fixed, the rest is an `(n-k) × n` region whose top
+  boundary carries an arbitrary arrow pattern `S`, so the conditional weights
+  are `W(S)`, the partition function of that region. In algebraic Bethe ansatz
+  terms `W(S)` is a *component* of the off-shell vector `B(x_1)...B(x_k)|0>`;
+  DWBC is the one full contraction, and that is what Izergin-Korepin
+  evaluates. Sampling needs the components, not the contraction, and the two
+  are not the same problem.
+
+  The nearest thing available is the partial domain wall partition function
+  (Kostov; Foda-Wheeler, arXiv:1205.4400), an `n × n` or `N × N` determinant.
+  But partial DWBC fixes the left and right boundaries inward and *sums over*
+  the remaining boundary arrows, so the pDWPF is `Σ_S W(S)` -- the normaliser,
+  not the terms. Summing is the easy direction.
+
+  What a sequential sampler actually wants at each step is the top boundary
+  fixed on a prefix and summed over the rest, i.e. boundary multi-point
+  correlation functions at pDWBC. Only the one-point function is known
+  explicitly (Pronko et al., arXiv:2108.06190), <q>limiting ourselves by the
+  case of rational weights</q> -- and those rational weights have `Δ = 1` and
+  <q>belong to the ferroelectric regime on the phase diagram</q>. For the
+  trigonometric weights that `Δ < -1` requires, that paper records that
+  <q>even finding a closed expression for the partition function in the case
+  of pDWBC is still an open problem in general</q>, and that for general
+  symmetric weights <q>it seems no general determinant formula for the
+  partition function exists</q> beyond the free-fermion case.
+
+  So the integrable route reaches exactly as far as domino shuffling does and
+  stops at the same locus. Closing the gap would mean producing boundary
+  multi-point correlations at pDWBC with trigonometric weights, a step past an
+  open problem in integrability rather than an implementation. For `Δ < -1` at
+  large `n`, monotone CFTP as implemented here is the state of the art, and
+  its cost is a property of the model.
 
 Through the server, `n=80` at `Delta=-3` completed in **6.0 s** with the
 compiled sweep alone (16384 sweeps), against 52 s on the numpy path; with the
