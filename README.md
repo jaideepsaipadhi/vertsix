@@ -527,10 +527,22 @@ difference is not a change in this repository -- it was verified by
 bisection not to be -- but something about the machine that moves the
 vectorised tier by 1.4x while leaving the other three alone. The obvious
 candidates were ruled out: the box is idle, the clock is fixed at 2.30 GHz,
-and 40 repetitions show no warm-up ramp. The vectorised tier is the only
-column that uses both cores and the only one short enough for per-call
-effects to show, which is the direction to look if it matters later. The
-table above is what this hardware does today.
+its two CPUs are separate physical cores rather than hyperthreads, and 40
+repetitions show no warm-up ramp.
+
+Two further measurements make the old figure doubtful rather than merely
+unreproducible. First, the scan kernel itself is unchanged: a fixed number
+of sweeps through `_csweep2.run` on two threads takes 0.041 s at `n=128` and
+0.025 s at `n=256` here, against 0.042 s and 0.028 s on the old container.
+Second, 99% of the end-to-end time at `n=64` is inside one `run` call --
+91.1 ms of 91.6 ms, with 0.3 ms building the seed schedule and 0.3 ms of
+everything else -- so there is no per-call or Python-side overhead for the
+difference to hide in. An unchanged kernel and an unchanged sweep count
+cannot produce a 1.4x change in end-to-end time, which means the old 0.06 s
+is not consistent with the old container's own kernel timings either. It was
+most likely taken under conditions that were not recorded and cannot now be
+reconstructed. The table above is what this hardware does today, and it was
+taken with the build warmed in a separate process.
 
 These are end-to-end, not per-sweep, and that distinction has earned its
 place twice. A micro-benchmark that reuses one random field drives `H` to a
