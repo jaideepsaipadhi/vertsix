@@ -10812,6 +10812,60 @@ def test_batched_sampling_is_chunked_without_breaking_the_stream():
         f"the chunk size changed the sample: {scores}")
 
 
+def test_the_free_fermion_identity_holds_past_brute_force():
+    """Z = c^(n^2) on the free-fermion locus, checked by Izergin-Korepin.
+
+    The enumeration test pins this at n <= 5, which is as far as listing every
+    configuration goes. The IK determinant has no such limit, and on the
+    free-fermion line of the standard parametrisation -- eta = pi/4, weights
+    a = sin(eta - lam), b = sin(eta + lam), c = sin(2 eta) -- the identity says
+    something very sharp: c = 1 there, so Z must be exactly 1 for every n and
+    every lam. (a^2 + b^2 = 1 - cos(pi/2) cos(2 lam) = 1 = c^2, so the whole
+    line is free-fermion, asymmetric points included.)
+
+    This matters because the fast path reads its creation coin off the weights
+    as B/C, which is only the right coin if the free-fermion reduction holds
+    at the sizes people actually sample at, not merely at n <= 5.
+    """
+    import pytest
+
+    mp = pytest_importorskip_mpmath()
+    if mp is None:
+        pytest.skip(
+            "mpmath is not installed, so the Izergin-Korepin check cannot "
+            "run. It is declared under the 'dev' extra; install it rather "
+            "than letting this check pass silently.")
+    mp.mp.dps = 50
+
+    eta = mp.pi / 4
+    assert abs(mp.sin(2 * eta) - 1) < mp.mpf(10) ** -40, (
+        "c is not 1 on this line, so the check below is not what it claims")
+
+    def Z_IK(N, lam):
+        def phi(x):
+            return mp.sin(2 * eta) / (mp.sin(eta - x) * mp.sin(eta + x))
+        M = mp.matrix(N, N)
+        for i in range(N):
+            for j in range(N):
+                M[i, j] = mp.diff(phi, lam, i + j)
+        d = mp.mpf(1)
+        for k in range(N):
+            d *= mp.factorial(k)
+        return ((mp.sin(eta - lam) * mp.sin(eta + lam)) ** (N * N)
+                * mp.det(M) / d ** 2)
+
+    for lam in (mp.mpf(0), mp.mpf("0.2")):
+        a, b = mp.sin(eta - lam), mp.sin(eta + lam)
+        assert abs(a * a + b * b - 1) < mp.mpf(10) ** -40, (
+            f"lambda={float(lam)} is not on the free-fermion locus")
+        for N in (1, 2, 4, 7, 10):
+            z = Z_IK(N, lam)
+            assert abs(z - 1) < mp.mpf(10) ** -20, (
+                f"at lambda={float(lam)}, N={N} the free-fermion partition "
+                f"function is {mp.nstr(z, 15)}, not 1; "
+                f"a={mp.nstr(a, 8)}, b={mp.nstr(b, 8)}")
+
+
 def test_the_c_seed_schedule_matches_numpys_seedsequence():
     """The fast tier derives each sweep's PCG64 state in C, reimplementing
     numpy's SeedSequence mixing, because doing it through numpy cost 7.15 us
