@@ -72,3 +72,39 @@ def domino_height(dominoes, n):
                     f"height inconsistent on edge {v}->{w}: "
                     f"{h[w]} vs {h[v] + dh}")
     return h
+
+
+def six_vertex_height(dominoes, n):
+    """Push a tiling of AD(n) forward to a six-vertex DWBC height function.
+
+    The map is a 45-degree rotation at half scale:
+
+        H(i, j) = s * h(-n + i + j, i - j),  normalised so H(0, 0) = 0,
+
+    with s = +1/2 for odd n and -1/2 for even n. The sign flips with the
+    parity of n for the same reason the colouring does in the shuffling step:
+    AD(n) sits on cells of one colour or the other according to n.
+
+    Found by searching affine extractions against two oracles rather than read
+    off a figure. The six-vertex boundary is fixed -- H(0,j) = j, H(i,0) = i,
+    H(n,j) = n-j, H(i,n) = n-i -- so a candidate must reproduce it for every
+    tiling, which cuts the search to eight survivors, the dihedral symmetries
+    of one map. The survivor is then pinned by the fibre sizes: at n=3 the
+    images must number 7 with multiplicities [8,8,8,8,8,8,16], and they do.
+
+    The eight survivors are genuinely interchangeable, not an ambiguity to be
+    resolved: replacing i-j by j-i transposes the height function, and at
+    a1=a2, b1=b2, c1=c2 the measure is transposition-invariant, so that map is
+    an equally correct sampler. A mutation test that transposes the rotation
+    therefore survives on purpose; the tests pin the measure, which is what
+    matters, not one representative of the symmetry class.
+    """
+    h = domino_height(dominoes, n)
+    s = 0.5 if n % 2 else -0.5
+    H = np.array([[s * h[(-n + i + j, i - j)] for j in range(n + 1)]
+                  for i in range(n + 1)])
+    H = H - H[0, 0]
+    out = H.astype(np.int64)
+    if not np.array_equal(out, H):
+        raise ValueError("the pushed-forward height is not an integer array")
+    return out

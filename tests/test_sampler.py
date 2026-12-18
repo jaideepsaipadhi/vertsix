@@ -40,6 +40,7 @@ the whole method rests on -- each of those hid a real defect that the
 corresponding sweep found in seconds.
 """
 import math
+import pathlib
 import os
 import sys
 from itertools import product
@@ -10458,6 +10459,72 @@ def test_each_configuration_accounts_for_its_share_of_aztec_tilings():
         assert total == aztec, (
             f"at n={n} the configurations account for {total} tilings, "
             f"not the Aztec diamond's {aztec}")
+
+
+def test_uniform_aztec_tilings_push_forward_to_the_free_fermion_measure():
+    """The free-fermion fast path is exactly right, not approximately.
+
+    experiments/aztec_shuffle.py samples a uniform tiling of the Aztec diamond
+    and experiments/aztec_height.py pushes it forward to a six-vertex height
+    function. If that composition is a correct sampler at Delta = 0, then for
+    every configuration the number of tilings above it, divided by the total,
+    must equal its Boltzmann probability at a = b = 1, c = sqrt(2).
+
+    Checked by enumerating every tiling rather than by sampling, so this is an
+    identity and not a statistic: at n = 2 and 3 that is 8 and 64 tilings
+    mapping onto 2 and 7 configurations, and the fibre fractions agree with
+    the exact probabilities with no error at all.
+    """
+    import pytest
+
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]
+                           / "experiments"))
+    try:
+        from aztec_height import six_vertex_height
+        from aztec_shuffle import in_ad
+    except ImportError as exc:                       # pragma: no cover
+        pytest.skip(f"the Aztec experiment modules are unavailable: {exc}")
+
+    def all_tilings(n):
+        want = {(i, j) for i in range(-n, n) for j in range(-n, n)
+                if in_ad(i, j, n)}
+        out = []
+
+        def rec(free, acc):
+            if not free:
+                out.append(tuple(sorted(acc)))
+                return
+            i, j = min(free)
+            for o, other in (("H", (i + 1, j)), ("V", (i, j + 1))):
+                if other in free:
+                    rec(free - {(i, j), other}, acc + [(i, j, o)])
+
+        rec(frozenset(want), [])
+        return out
+
+    w = dict(a1=1., a2=1., b1=1., b2=1., c1=math.sqrt(2), c2=math.sqrt(2))
+    for n in (2, 3):
+        tilings = all_tilings(n)
+        assert len(tilings) == 2 ** (n * (n + 1) // 2), (
+            f"at n={n} the enumeration found {len(tilings)} tilings")
+        cfgs, probs, _ = exact_distribution(n, w)
+        index = {np.asarray(c, dtype=np.int64).tobytes(): k
+                 for k, c in enumerate(cfgs)}
+        fibre = np.zeros(len(cfgs), dtype=np.int64)
+        for t in tilings:
+            H = six_vertex_height(list(t), n)
+            k = index.get(H.tobytes())
+            assert k is not None, (
+                f"at n={n} a tiling pushed forward to something that is not a "
+                f"configuration:\n{H}")
+            fibre[k] += 1
+        assert (fibre > 0).all(), (
+            f"at n={n} only {int((fibre > 0).sum())} of {len(cfgs)} "
+            f"configurations are reachable")
+        err = float(np.max(np.abs(fibre / len(tilings) - probs)))
+        assert err < 1e-12, (
+            f"at n={n} the push-forward of the uniform measure is not the "
+            f"free-fermion measure; worst discrepancy {err:.2e}")
 
 
 def test_the_c_seed_schedule_matches_numpys_seedsequence():
