@@ -12546,6 +12546,163 @@ def test_stuck_jobs_cannot_disable_exact_sampling_server_wide():
         clear()
 
 
+def test_the_domain_endpoint_rejects_every_malformed_domain_spec():
+    """The other public input surface, validated the same way as the first.
+
+    /api/domain/start takes two cut lists and a 3x3 occupancy array on top of
+    the weights, so it has a whole validation chain the exact endpoint does
+    not: cuts parsed and required strictly increasing inside 0..n, I required
+    3x3, then domain_mask, then admits_configuration -- which matters because
+    about half the convex patterns carry no valid configuration at all, and
+    without that check the sampler would simply never coalesce and the user
+    would watch a progress bar forever -- and finally
+    check_monotone_precondition.
+
+    Every rejection must be a 400 carrying something the user can act on, and
+    a well-formed domain must be accepted.
+
+    The admits_configuration case needed hunting for. Removing that check
+    left every malformed case in the first draft of this test still returning
+    400, because domain_mask rejects them earlier -- so the check looked
+    redundant while actually being the only thing standing between the user
+    and a progress bar that never finishes. A search over all 512 occupancy
+    patterns and three cut choices found four masks that domain_mask accepts
+    and that carry no configuration; one is pinned below, by its own message,
+    so the check is tied to the behaviour only it provides.
+    """
+    import server as srv
+
+    app = srv.app.test_client()
+    full = [[1, 1, 1], [1, 1, 1], [1, 1, 1]]
+
+    def body(**kw):
+        out = {"n": 12, "x_cuts": [4, 8], "y_cuts": [4, 8], "I": full}
+        out.update(kw)
+        return out
+
+    accepted = [
+        ("full square", body()),
+        ("L-shape", body(I=[[1, 1, 0], [1, 1, 0], [1, 1, 1]])),
+        # three blocks meeting only at corners: a different topology from
+        # every domain in experiments/validate_domains.py, all of which are
+        # edge-connected. The endpoint accepts it, so it is reachable.
+        ("corner-connected", body(I=[[1, 0, 0], [0, 1, 0], [0, 0, 1]])),
+    ]
+    for name, spec in accepted:
+        response = app.post("/api/domain/start", json=spec)
+        assert response.status_code == 200, (
+            f"{name} should be accepted, got {response.status_code}: "
+            f"{response.get_json()}")
+        with srv._jobs_lock:
+            srv._jobs.pop(response.get_json()["job_id"], None)
+
+    rejected = [
+        ("x_cuts missing", {k: v for k, v in body().items() if k != "x_cuts"}),
+        ("x_cuts wrong length", body(x_cuts=[4])),
+        ("x_cuts not integers", body(x_cuts=["a", "b"])),
+        ("x_cuts not increasing", body(x_cuts=[8, 4])),
+        ("x_cuts out of range", body(x_cuts=[4, 99])),
+        ("x_cuts starting at 0", body(x_cuts=[0, 4])),
+        ("I wrong shape", body(I=[[1, 1], [1, 1]])),
+        ("I not a list", body(I="xxx")),
+        ("empty domain", body(I=[[0, 0, 0], [0, 0, 0], [0, 0, 0]])),
+        ("single block", body(I=[[1, 0, 0], [0, 0, 0], [0, 0, 0]])),
+        ("non-monotone weights", body(c_up=0.5, c_down=0.5)),
+    ]
+    for name, spec in rejected:
+        response = app.post("/api/domain/start", json=spec)
+        assert response.status_code == 400, (
+            f"{name}: got {response.status_code}, expected 400 "
+            f"({str(response.get_json())[:120]})")
+        assert str((response.get_json() or {}).get("error", "")), (
+            f"{name}: 400 with no explanation")
+
+    # Three checks were found to be redundant for producing a 400 -- later
+    # ones reject the same inputs -- so each is pinned by the message only it
+    # gives, which is the thing it actually buys the user.
+    for spec, fragment, what in (
+        # domain_mask also refuses this, with "X and Y must be strictly
+        # increasing", so the fragment has to be something only the server's
+        # own check says: the field the user actually sent, and the range.
+        (body(x_cuts=[8, 4]), "x_cuts", "cut ordering"),
+        (body(x_cuts=[8, 4]), "0..12", "the permitted cut range"),
+        (body(I=[[1, 1], [1, 1]]), "3x3", "the occupancy array's shape"),
+    ):
+        message = str((app.post("/api/domain/start", json=spec).get_json()
+                       or {}).get("error", ""))
+        assert fragment in message, (
+            f"the complaint about {what} does not say so: {message}")
+
+    # A domain that is well formed but carries no configuration: accepted by
+    # domain_mask, caught only by admits_configuration. Without that check the
+    # sampler never coalesces and the page waits forever, so the specific
+    # message is asserted rather than just the 400.
+    for n, cuts, I in ((6, [2, 4], [[0, 0, 1], [0, 0, 1], [1, 1, 0]]),
+                       (8, [2, 6], [[0, 0, 1], [1, 0, 0], [0, 1, 0]])):
+        response = app.post("/api/domain/start", json={
+            "n": n, "x_cuts": cuts, "y_cuts": cuts, "I": I})
+        assert response.status_code == 400, (
+            f"n={n}, I={I} carries no configuration and must be refused, got "
+            f"{response.status_code}")
+        message = str((response.get_json() or {}).get("error", ""))
+        assert "no valid configuration" in message, (
+            f"n={n}, I={I} was refused for the wrong reason, so "
+            f"admits_configuration is not what caught it: {message}")
+
+
+def test_a_corner_connected_domain_samples_the_right_law():
+    """A topology none of the existing domain tests covers.
+
+    Every domain in experiments/validate_domains.py is edge-connected. The
+    endpoint also accepts blocks that meet only at a corner, so that case is
+    reachable by any user and had no verification at all -- and it is the one
+    where a sweep plan built from face adjacency could plausibly go wrong,
+    since the corner vertex belongs to two blocks at once.
+
+    Three 2x2 blocks on the diagonal give eight configurations, two per block,
+    which is what independence predicts. Checked against the enumerated law
+    rather than merely for validity.
+    """
+    from experiments.brute_domain import enumerate_heights
+    from sixvertex.domains import (classify_counts, classify_invalid,
+                                   cftp_sample as domain_sample, domain_mask)
+
+    mask = domain_mask([0, 2, 4, 6], [0, 2, 4, 6],
+                       [[1, 0, 0], [0, 1, 0], [0, 0, 1]])
+    states = enumerate_heights(mask)
+    assert len(states) == 8, (
+        f"three independent 2x2 blocks should give 2^3 = 8 configurations, "
+        f"got {len(states)}")
+
+    w = dict(a1=1., a2=1., b1=1., b2=1., c1=2., c2=2.)
+    weights = []
+    for H in states:
+        x = 1.0
+        for k, v in classify_counts(H, mask).items():
+            x *= w[k] ** v
+        weights.append(x)
+    expected = np.array(weights) / sum(weights)
+
+    index = {H.tobytes(): i for i, H in enumerate(states)}
+    counts = np.zeros(len(states))
+    draws = 1500
+    for seed in range(draws):
+        H = np.asarray(domain_sample(mask, w, master_seed=seed + 1)[0],
+                       dtype=np.int64)
+        assert not classify_invalid(H, mask), (
+            f"seed {seed} produced an invalid state on a corner-connected "
+            f"domain")
+        key = index.get(H.tobytes())
+        assert key is not None, (
+            f"seed {seed} produced a state outside the enumeration")
+        counts[key] += 1
+
+    tv = 0.5 * np.abs(counts / draws - expected).sum()
+    assert tv < 0.08, (
+        f"corner-connected domain samples at TV={tv:.3f} from the enumerated "
+        f"law over {draws} draws")
+
+
 def test_the_c_seed_schedule_matches_numpys_seedsequence():
     """The fast tier derives each sweep's PCG64 state in C, reimplementing
     numpy's SeedSequence mixing, because doing it through numpy cost 7.15 us
