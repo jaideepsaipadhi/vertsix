@@ -10527,6 +10527,79 @@ def test_uniform_aztec_tilings_push_forward_to_the_free_fermion_measure():
             f"free-fermion measure; worst discrepancy {err:.2e}")
 
 
+def test_the_c_shuffler_matches_the_reference_and_samples_the_right_law():
+    """Two separate things, because one does not imply the other.
+
+    First, fed the same uniforms, aztec_shuffle.c reproduces the Python
+    reference's tiling exactly. That checks the logic -- the direction codes,
+    the bad-block rule, the sliding and the creation scan order.
+
+    Second, left to its own generator, it still samples the right law. That is
+    a different claim and the first test cannot see it, because the first test
+    supplies the uniforms itself. It matters: drawing one sample per seed with
+    seeds 1, 2, 3, ... gave a chi-squared p-value of 0.000 against the exact
+    law at both n = 3 and n = 4, since consecutive seeds leave the streams
+    related. PCG's own seeding ritual did not help. Drawing every sample from
+    one advancing stream did. A fast sampler of the wrong distribution is the
+    failure worth guarding against here.
+    """
+    import pytest
+
+    sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]
+                           / "experiments"))
+    try:
+        import aztec_c
+        from aztec_height import six_vertex_height
+        from aztec_shuffle import is_valid_tiling, random_tiling
+    except ImportError as exc:                       # pragma: no cover
+        pytest.skip(f"the Aztec experiment modules are unavailable: {exc}")
+    if not aztec_c.available():
+        pytest.skip(f"the C shuffler is unavailable: {aztec_c.status()}")
+
+    class _Served:
+        """Hands the Python reference the same uniforms the C is given."""
+
+        def __init__(self, values):
+            self.values, self.at = list(values), 0
+
+        def random(self, k=None):
+            if k is None:
+                out = self.values[self.at]
+                self.at += 1
+                return out
+            out = np.array(self.values[self.at:self.at + k])
+            self.at += k
+            return out
+
+    for n in (2, 3, 5, 8):
+        u = np.random.default_rng(400 + n).random(4 * n * n + 64)
+        want = sorted(random_tiling(n, _Served(u), 0, 0, 1))
+        got = sorted(aztec_c.tiling_from(n, u))
+        assert got == want, (
+            f"at n={n} the C shuffler and the Python reference disagree on "
+            f"the same uniforms: {len(set(got) ^ set(want))} dominoes differ")
+
+    n, N = 3, 20000
+    draws = aztec_c.tilings(n, N, seed=20261217)
+    assert all(is_valid_tiling(t, n) for t in draws[:50])
+    w = dict(a1=1., a2=1., b1=1., b2=1., c1=math.sqrt(2), c2=math.sqrt(2))
+    cfgs, probs, _ = exact_distribution(n, w)
+    index = {np.asarray(c, dtype=np.int64).tobytes(): k
+             for k, c in enumerate(cfgs)}
+    counts = np.zeros(len(cfgs))
+    for t in draws:
+        k = index.get(six_vertex_height(t, n).tobytes())
+        assert k is not None, "a C sample is not a configuration"
+        counts[k] += 1
+    expect = probs * N
+    chi2 = float(((counts - expect) ** 2 / expect).sum())
+    # 7 configurations, 6 degrees of freedom; the 0.1% point is about 22.5.
+    # The biased version scored 83 and 163 here, so this is not a tight gate.
+    assert chi2 < 22.5, (
+        f"the C shuffler's own stream does not sample the free-fermion law: "
+        f"chi-squared {chi2:.1f} on {len(cfgs) - 1} degrees of freedom")
+
+
 def test_the_c_seed_schedule_matches_numpys_seedsequence():
     """The fast tier derives each sweep's PCG64 state in C, reimplementing
     numpy's SeedSequence mixing, because doing it through numpy cost 7.15 us

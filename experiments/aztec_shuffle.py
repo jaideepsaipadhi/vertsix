@@ -83,13 +83,14 @@ def shuffle_step(dominoes, k, rng, parity_h, parity_v, koff=0):
     # lower-left cell of a block is always reached first, so one pass does it.
     # (Re-sorting the free set per hole instead made this step quadratic and
     # dominated the whole run: 1.62 s against 0.10 s for CFTP at n = 64.)
+    #
+    # One uniform per hole, drawn as it is met, so that aztec_shuffle.c -- which
+    # does the same -- can be checked against this bit for bit.
     out = list(moved)
     freeset = {(i, j)
                for i in range(-(k + 1), k + 1)
                for j in range(-(k + 1), k + 1)
                if in_ad(i, j, k + 1)} - occupied
-    coin = rng.random(len(freeset) // 4 + 1)
-    c_at = 0
     for i in range(-(k + 1), k + 1):
         for j in range(-(k + 1), k + 1):
             if (i, j) not in freeset:
@@ -98,13 +99,12 @@ def shuffle_step(dominoes, k, rng, parity_h, parity_v, koff=0):
             for c in block:
                 if c not in freeset:
                     raise ValueError(f"the hole at {(i, j)} is not a 2x2 block")
-            if coin[c_at] < 0.5:
+            if rng.random() < 0.5:
                 out.append((i, j, 'H'))
                 out.append((i, j + 1, 'H'))
             else:
                 out.append((i, j, 'V'))
                 out.append((i + 1, j, 'V'))
-            c_at += 1
             for c in block:
                 freeset.discard(c)
     return out
