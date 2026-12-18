@@ -11372,6 +11372,88 @@ def test_the_superseded_cftp_module_refuses_what_it_gets_wrong():
         assert np.asarray(H2).shape == (5, 5)
 
 
+def test_the_exact_endpoint_sends_the_height_in_the_right_orientation():
+    """What /api/exact sends must be the sample, not a flip or a transpose.
+
+    The suite had orientation tests for the stochastic arrows and none for the
+    DWBC height, which is what every exact figure is drawn from. The two
+    failures differ in how visible they are:
+
+    A row or column flip breaks the boundary. A valid DWBC height has
+    H(0,j) = j and H(n,j) = n-j, so flipping rows sends the first row to n-j
+    and the check below fails -- verified here by flipping and confirming the
+    boundary test rejects it.
+
+    A TRANSPOSE does not break the boundary, because the DWBC boundary is
+    symmetric under it, and it is invisible to the measure as well: transposing
+    exchanges b1 with b2 and fixes the other four types, and the DWBC measure
+    depends only on the product b1*b2. So a transposed figure would be wrong on
+    screen and provably undetectable by any distributional test. That one is
+    caught by comparing against the library call with the same seed, element by
+    element.
+
+    Run at an odd n too, where a middle-row off-by-one has somewhere to hide,
+    and at weights off the free-fermion locus so the CFTP path is the one
+    exercised rather than the Aztec fast path.
+    """
+    import base64
+    import time
+
+    import server as srv
+
+    app = srv.app.test_client()
+    for n, seed in ((16, 5), (33, 9)):
+        body = {"n": n, "a1": 1, "a2": 1, "b1": 1, "b2": 1,
+                "c_up": 2.0, "c_down": 2.0, "seed": seed}
+        started = app.post("/api/exact/start", json=body)
+        assert started.status_code == 200, started.get_json()
+        job = started.get_json()["job_id"]
+        try:
+            for _ in range(1200):
+                state = app.get(f"/api/exact/status/{job}").get_json()
+                if state.get("status") in ("done", "error", "failed"):
+                    break
+                time.sleep(0.05)
+            assert state.get("status") == "done", state
+            assert state["info"]["method"] == "cftp", (
+                f"these weights should take the CFTP path: {state['info']}")
+            frame = state["frame"]
+            sent = np.frombuffer(base64.b64decode(frame["height_b64"]),
+                                 dtype=np.int16).reshape(n + 1, n + 1)
+            sent = sent.astype(np.int64)
+        finally:
+            with srv._jobs_lock:
+                srv._jobs.pop(job, None)
+
+        idx = np.arange(n + 1)
+        assert (sent[0] == idx).all(), f"n={n}: row 0 is not j: {sent[0][:8]}"
+        assert (sent[n] == n - idx).all(), f"n={n}: row n is not n-j"
+        assert (sent[:, 0] == idx).all(), f"n={n}: column 0 is not i"
+        assert (sent[:, n] == n - idx).all(), f"n={n}: column n is not n-i"
+        assert (np.abs(np.diff(sent, axis=0)) == 1).all()
+        assert (np.abs(np.diff(sent, axis=1)) == 1).all()
+        assert sent.min() == frame["min"] and sent.max() == frame["max"], (
+            f"n={n}: the frame's min/max disagree with the array it carries")
+
+        # the boundary check must actually reject a flip
+        flipped = sent[::-1]
+        assert not (flipped[0] == idx).all(), (
+            f"n={n}: a row-flipped height would pass the boundary check, so "
+            f"the check above is not doing what it claims")
+
+        # and a transpose, which the boundary cannot see, is caught here
+        w = dict(a1=1., a2=1., b1=1., b2=1., c1=2., c2=2.)
+        direct, _ = ce.cftp_sample(n, w, master_seed=seed)
+        direct = np.asarray(direct, dtype=np.int64)
+        assert not np.array_equal(direct, direct.T), (
+            f"n={n}: this sample is its own transpose, so the next assertion "
+            f"proves nothing; pick another seed")
+        assert np.array_equal(sent, direct), (
+            f"n={n}: the endpoint does not send the library's sample"
+            + (" -- it sends the TRANSPOSE"
+               if np.array_equal(sent, direct.T) else ""))
+
+
 def test_the_c_seed_schedule_matches_numpys_seedsequence():
     """The fast tier derives each sweep's PCG64 state in C, reimplementing
     numpy's SeedSequence mixing, because doing it through numpy cost 7.15 us
