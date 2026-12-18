@@ -532,6 +532,14 @@ traversals in C -- windowed when serial, row-split class-by-class when
 threaded, because the window cannot be divided across threads -- so a test
 pins the two against each other rather than assuming they agree.
 
+A thread count above the machine's core count is clamped down to it. The row
+split does divide more than two ways, but each of its two passes ends at a
+barrier, so an oversubscribed run spends every pass waiting for a descheduled
+thread: on two cores at `n=256`, 512 sweeps took 26.9 ms on two threads and
+89.2 ms on eight before the clamp, and 27.8 ms after it. The sample is
+bit-identical at any thread count, clamped or not, and a test checks that with
+64 threads on a two-core machine.
+
 Getting any gain from threading took four wrong turns, all recorded in
 `_sweep2.c`:
 

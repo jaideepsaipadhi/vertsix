@@ -10287,9 +10287,10 @@ def test_the_thread_count_does_not_change_the_sample():
     touch disjoint memory and share only the random field, which is read-only
     by then, so the result must not depend on how many threads ran it.
 
-    Threading is off by default because it measured slower on two cores, but
-    the code path exists and callers with cores to spare may use it, so it is
-    verified rather than left to the comment that says it is safe.
+    Threading is on by default and worth 1.5-1.7x at n >= 128. A count far
+    above the machine's core count is included because sixvertex_run clamps
+    to the cores available -- asking for 64 threads on two cores must give the
+    same sample as asking for one, not a different one and not a hang.
     """
     import pytest
 
@@ -10303,7 +10304,7 @@ def test_the_thread_count_does_not_change_the_sample():
     for n in (8, 17, 32):
         sched = _csweep2.schedule(2024, 150)
         results = []
-        for nthreads in (1, 2, 3):
+        for nthreads in (1, 2, 3, 64):
             lo = np.ascontiguousarray(extremal_height(n, "lo")).ravel()
             hi = np.ascontiguousarray(extremal_height(n, "hi")).ravel()
             _csweep2.run(lo, hi, pu, n, sched, check_every=16,

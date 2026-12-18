@@ -27,12 +27,19 @@ states are derived exactly as _rand_field does -- SeedSequence([seed, k]) then
 PCG64 -- so this tier consumes the same values at the same positions as the
 numpy reference, and tests pin that bit for bit rather than statistically.
 
-Threading is available but OFF by default. The two chains of a sweep are
-independent and run on separate threads, but with the scan down to about 13 us
-per chain at n = 128 the OpenMP barriers cost more than the split saves:
-measured median 53.8 us per sweep on one thread against 56.7 us on two, on a
-two-core machine, repeated five times. On a machine with cores to spare it is
-worth passing nthreads=2; here it is not, so the default does not.
+Threading is ON by default (nthreads=2) and now earns its keep. It did not
+always: when the two chains of a sweep were simply put on separate threads it
+was worth nothing, because the scalar fill was latency-bound and the second
+thread had nothing to do. The driver since splits ROWS across threads in two
+passes, and the fill is vectorised, so on a two-core machine the measured
+end-to-end gain is 1.14x at n = 64, 1.52x at n = 128, 1.66x at n = 192 and
+1.73x at n = 256. The sample is bit-identical whatever the thread count, and
+tests pin that.
+
+Asking for more threads than the machine has cores is the one way to lose:
+each pass ends at a barrier, so every pass waits for a descheduled thread.
+sixvertex_run therefore clamps nthreads to the core count, which makes a
+generous nthreads harmless rather than a 3.3x penalty.
 """
 from __future__ import annotations
 
@@ -222,8 +229,10 @@ def run(Hlo, Hhi, pu, n, sched, check_every=64, nthreads=2, level=None):
     sweep count at which coalescence was first detected, or -1 if it was not.
     Raises MemoryError if the driver could not allocate its buffers.
 
-    nthreads above 2 is clamped: a sweep has exactly two chains to run, so a
-    third thread can only wait at barriers.
+    nthreads is clamped to the number of cores the machine actually has. The
+    threaded path splits rows, not chains, so it does divide more than two
+    ways; what it cannot survive is oversubscription, because each of its two
+    passes ends at a barrier. The sample does not depend on the thread count.
     """
     lib = _need()
     T = sched.size // 4
