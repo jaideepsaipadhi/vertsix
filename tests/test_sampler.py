@@ -11593,6 +11593,105 @@ def test_brute_force_at_n4_exercises_every_live_weight_table_entry():
             f"the sample is not a valid height function")
 
 
+def test_the_random_field_is_reused_when_the_start_time_doubles():
+    """The property that makes CFTP exact rather than approximate.
+
+    Coupling from the past runs the chains from time -T to 0 and, when they
+    have not met, restarts from -2T. The randomness used on [-T, 0] must be
+    the SAME on the retry. Redrawing it is the classic CFTP implementation
+    error: the algorithm then samples from the distribution of "the state at
+    time 0 given that the chains happened to meet", which is conditioned on
+    the coalescence event and is not the stationary measure. The bias is
+    small enough at the sizes where an oracle exists that a total-variation
+    test is a poor detector of it, so it is checked structurally instead.
+
+    Three statements, covering both code paths:
+
+    the Python path keys its field on (master_seed, k) with k the absolute
+    sweep index, so reuse is automatic -- asserted by evaluating it twice.
+
+    the C path builds a fresh schedule on each retry instead of prepending a
+    new head to the old tail, so its correctness rests on schedule(2T)
+    ending with schedule(T) exactly. That is checked over seven sizes.
+
+    and the observable consequence: a run that doubles its way up to T must
+    return the same sample as one started at T directly. If any randomness
+    were redrawn, the two would differ.
+    """
+    import numpy as np
+
+    from sixvertex import _csweep2
+    from sixvertex.cftp_exact import _rand_field
+
+    first = _rand_field(999, 7, (5, 5))
+    assert np.array_equal(first, _rand_field(999, 7, (5, 5))), (
+        "the field is not a pure function of (master_seed, k), so a retry "
+        "cannot reproduce the previous attempt's randomness")
+    assert not np.array_equal(first, _rand_field(999, 8, (5, 5))), (
+        "every sweep draws the same field, which is not a working chain")
+
+    if _csweep2 is not None and _csweep2.available():
+        for T in (1, 2, 4, 8, 16, 64, 1024):
+            short = np.asarray(_csweep2.schedule(12345, T))
+            long = np.asarray(_csweep2.schedule(12345, 2 * T))
+            assert len(long) == 2 * len(short)
+            assert np.array_equal(long[-len(short):], short), (
+                f"at T={T} the C seed schedule for 2T does not end with the "
+                f"schedule for T, so doubling redraws the randomness CFTP "
+                f"must reuse")
+
+    w = dict(a1=1., a2=1., b1=1., b2=1., c1=2., c2=2.)
+
+    # Finally, and this is the half that bites: what a real multi-attempt run
+    # actually consumes. Checking schedule() directly is not enough, because
+    # the reuse can be broken at the call site instead -- keying the request
+    # on T, say -- and then every attempt is internally consistent and the
+    # final sample is unchanged, so no equality test sees it. Only the
+    # sequence of requests reveals it, so the requests are recorded.
+    if _csweep2 is not None and _csweep2.available():
+        real = _csweep2.schedule
+        seen = []
+
+        def spy(master_seed, T, k_stop=1):
+            out = real(master_seed, T, k_stop)
+            seen.append((master_seed, T, np.asarray(out).copy()))
+            return out
+
+        _csweep2.schedule = spy
+        try:
+            _, info = ce.cftp_sample(16, w, master_seed=3)
+        finally:
+            _csweep2.schedule = real
+
+        assert info["attempts"] > 1 and len(seen) > 1, (
+            f"this run coalesced in one attempt ({info}), so it exercises no "
+            f"retry and the nesting below is vacuous")
+        assert {seed for seed, _, _ in seen} == {3}, (
+            f"the retries requested schedules under more than one seed "
+            f"({sorted({s for s, _, _ in seen})}), so each attempt is drawing "
+            f"fresh randomness instead of extending the previous one")
+        for (_, t_short, short), (_, t_long, long) in zip(seen, seen[1:]):
+            assert np.array_equal(long[-len(short):], short), (
+                f"the schedule consumed at T={t_long} does not end with the "
+                f"one consumed at T={t_short}: the retry redrew the field on "
+                f"[-{t_short}, 0] that CFTP must reuse")
+
+    # And the same thing from outside: doubling up to T must agree with
+    # starting at T. (Weaker than the above -- it cannot see a redraw keyed on
+    # T, since both runs then share the final attempt -- but it does catch a
+    # start time that changes the states the chains begin from.)
+    for n in (8, 16):
+        for seed in range(2):
+            doubled, info = ce.cftp_sample(n, w, master_seed=seed)
+            assert info["attempts"] > 1, (
+                f"n={n}, seed {seed} coalesced on the first attempt")
+            direct, _ = ce.cftp_sample(n, w, master_seed=seed,
+                                       initial_T=info["sweeps"])
+            assert np.array_equal(np.asarray(doubled), np.asarray(direct)), (
+                f"n={n}, seed {seed}: doubling up to T={info['sweeps']} gives "
+                f"a different sample than starting at T")
+
+
 def test_the_c_seed_schedule_matches_numpys_seedsequence():
     """The fast tier derives each sweep's PCG64 state in C, reimplementing
     numpy's SeedSequence mixing, because doing it through numpy cost 7.15 us
