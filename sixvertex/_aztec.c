@@ -85,6 +85,22 @@ static inline int in_ad(i64 i, i64 j, i64 k) {
     return a + b <= 2 * k;
 }
 
+
+/* The diamond's extent in row i: AD(k) holds (i, j) exactly when
+ * |2j+1| <= 2k - |2i+1|, so j runs from -(m+1)/2 to (m-1)/2 with
+ * m = 2k - |2i+1|, and m is always odd. Computing the ends beats testing
+ * in_ad per cell, which the creation pass did over the whole bounding box --
+ * twice the diamond's area, with two abs and two compares each. */
+static inline int row_span(i64 i, i64 k, i64 *jlo, i64 *jhi) {
+    i64 a = 2 * i + 1;
+    if (a < 0) a = -a;
+    const i64 m = 2 * k - a;
+    if (m < 0) return 0;
+    *jlo = -(m + 1) / 2;
+    *jhi = (m - 1) / 2;
+    return 1;
+}
+
 static const int DI[5] = {0, 0, 0, 1, -1};   /* index by direction 1..4 */
 static const int DJ[5] = {0, 1, -1, 0, 0};
 
@@ -93,15 +109,28 @@ static const int DJ[5] = {0, 1, -1, 0, 0};
 static int step(const int8_t *g, int8_t *h, i64 k, i64 off, i64 stride,
                 pcg_t *rng, const double *u, i64 *u_at, double p_h) {
     const i64 lo = -(k + 1), hi = k + 1;
-    memset(h, 0, (size_t)stride * stride);
+    /* Only the rows AD(k+1) can touch need clearing -- plus one on each side,
+     * because the creation pass probes (i+1, j+1) and so reads one row past
+     * the diamond. Clearing exactly [lo, hi-1] left that row holding the
+     * previous step's cells, the probe read them as occupied, and every run
+     * died with "the hole is not a 2x2 block" (code -3). */
+    {
+        i64 r0 = lo - 1 + off, r1 = hi + off;
+        if (r0 < 0) r0 = 0;
+        if (r1 > stride - 1) r1 = stride - 1;
+        memset(h + r0 * stride, 0, (size_t)(r1 - r0 + 1) * stride);
+    }
 
     /* --- destruction and sliding in one pass over the anchors.
      * A horizontal domino moving S sitting directly above one moving N is a
      * bad block, and so is a vertical E directly left of a vertical W. Both
      * are dropped; everything else slides. */
     for (i64 i = -k; i < k; ++i) {
-        for (i64 j = -k; j < k; ++j) {
-            const int8_t c = g[(i + off) * stride + (j + off)];
+        i64 jlo, jhi;
+        if (!row_span(i, k, &jlo, &jhi)) continue;
+        const int8_t *row = g + (i + off) * stride + off;
+        for (i64 j = jlo; j <= jhi; ++j) {
+            const int8_t c = row[j];
             if (c < 1 || c > 4) continue;             /* not an anchor */
             int d = c;
             if (d == 2) {                             /* S: look below */
@@ -132,8 +161,9 @@ static int step(const int8_t *g, int8_t *h, i64 k, i64 off, i64 stride,
     /* --- creation: what is left is a disjoint union of 2x2 blocks. Walking
      * in row-major order reaches each block's lower-left cell first. */
     for (i64 i = lo; i < hi; ++i) {
-        for (i64 j = lo; j < hi; ++j) {
-            if (!in_ad(i, j, k + 1)) continue;
+        i64 jlo, jhi;
+        if (!row_span(i, k + 1, &jlo, &jhi)) continue;
+        for (i64 j = jlo; j <= jhi; ++j) {
             int8_t *p = &h[(i + off) * stride + (j + off)];
             if (*p) continue;
             int8_t *pr = &h[(i + 1 + off) * stride + (j + off)];

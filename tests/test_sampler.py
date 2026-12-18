@@ -10679,10 +10679,12 @@ def test_the_free_fermion_fast_path_is_offered_only_where_it_is_right():
     for w, label in ((good, "a = b"),
                      (dict(a1=1., a2=1., b1=2., b2=2.,
                            c1=math.sqrt(5.), c2=math.sqrt(5.)), "a = 1, b = 2")):
-        try:
-            H = sixvertex.free_fermion_sample(4, w, 20000, master_seed=24680)
-        except RuntimeError as exc:                     # pragma: no cover
-            pytest.skip(f"the fast path is unavailable: {exc}")
+        # Deliberately NOT wrapped in a skip. It was, and that turned a real
+        # failure into a pass: an optimisation that broke the creation pass
+        # made every draw raise, and the suite reported "1 skipped" instead of
+        # a failure. Whether the extension built is checked above, through
+        # available(); anything raising past that point is a bug.
+        H = sixvertex.free_fermion_sample(4, w, 20000, master_seed=24680)
 
         cfgs, probs, _ = exact_distribution(4, w)
         index = {np.asarray(c, dtype=np.int64).tobytes(): k

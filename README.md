@@ -707,8 +707,8 @@ leave CFTP behind:
   |---|---|---|---|
   | 64 | 0.082 s | 0.001 s | 60x |
   | 128 | 0.695 s | 0.012 s | 58x |
-  | 256 | 8.18 s | 0.081 s | 101x |
-  | 512 | 127.8 s | 0.609 s | 210x |
+  | 256 | 8.18 s | 0.063 s | 130x |
+  | 512 | 127.8 s | 0.470 s | 272x |
 
   The gap widens because shuffling is cubic in `n` and CFTP quartic, so this
   is the asymptotic gain and not a constant factor. `/api/exact` uses it when
