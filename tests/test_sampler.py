@@ -10320,6 +10320,86 @@ def test_the_thread_count_does_not_change_the_sample():
                 f"the hi chain depends on the thread count at n={n}")
 
 
+def test_the_free_fermion_partition_function_is_a_power_of_two():
+    """At the free-fermion point the partition function is exactly 2^(n^2/2).
+
+    With a = b = 1 and c = sqrt(2) the model sits at Delta = 0, where it
+    corresponds to domino tilings of the Aztec diamond (Ferrari-Spohn,
+    arXiv:cond-mat/0605406). The Aztec diamond of size n has 2^(n(n+1)/2)
+    tilings, and the six-vertex partition function at this point comes to
+    2^(n^2/2) -- the two differ by exactly 2^(n/2), the prefactor that the
+    correspondence carries because a c vertex answers to two dominoes.
+
+    This is the only closed form in the test suite that pins Z itself rather
+    than a ratio or a sample, so it checks the weight table, the face
+    convention and the enumeration together against an exact analytic value.
+    An error in any of them that happened to preserve normalisation would
+    survive every distributional test here and fail this one.
+    """
+    w = dict(a1=1., a2=1., b1=1., b2=1., c1=math.sqrt(2), c2=math.sqrt(2))
+    delta = (w["a1"] * w["a2"] + w["b1"] * w["b2"] - w["c1"] * w["c2"]) / (
+        2.0 * math.sqrt(w["a1"] * w["a2"] * w["b1"] * w["b2"]))
+    assert abs(delta) < 1e-12, f"these weights are not free-fermion: {delta}"
+
+    for n in range(1, 6):
+        _, _, Z = exact_distribution(n, w)
+        want = 2.0 ** (n * n / 2.0)
+        assert abs(Z - want) < 1e-9 * want, (
+            f"at n={n} the free-fermion partition function is {Z!r}, "
+            f"not 2^(n^2/2) = {want!r}")
+        aztec = 2.0 ** (n * (n + 1) // 2)
+        assert abs(aztec / Z - 2.0 ** (n / 2.0)) < 1e-9 * 2.0 ** (n / 2.0), (
+            f"at n={n} the Aztec count and Z do not differ by 2^(n/2)")
+
+
+def test_each_configuration_accounts_for_its_share_of_aztec_tilings():
+    """A DWBC configuration with k vertices of type c answers to exactly
+    2^((k+n)/2) domino tilings of the Aztec diamond.
+
+    This is the per-configuration content of the free-fermion correspondence,
+    and it is what makes a uniform tiling push forward to the six-vertex
+    measure at Delta = 0: writing k = n + 2m, where m is the number of -1
+    entries of the alternating sign matrix, the multiplicity is 2^(n+m) while
+    the Boltzmann weight at c = sqrt(2) is (sqrt 2)^k = 2^(n/2) * 2^m. The two
+    agree up to the constant, so uniform on tilings is the free-fermion Gibbs
+    measure and not merely equinumerous with it.
+
+    Summed over configurations this must reproduce the Aztec diamond's
+    2^(n(n+1)/2) tilings, which is checked here rather than assumed, because a
+    fast sampler on this locus would rest on it.
+    """
+    from sixvertex import faces
+
+    w = dict(a1=1., a2=1., b1=1., b2=1., c1=1., c2=1.)
+    for n in range(1, 6):
+        cfgs, _, _ = exact_distribution(n, w)
+        total = 0
+        for cfg in cfgs:
+            H = np.asarray(cfg)
+            k = 0
+            for i in range(n):
+                for j in range(n):
+                    idx = 0
+                    if H[i + 1][j] - H[i][j] == 1:
+                        idx += 8
+                    if H[i][j + 1] - H[i][j] == 1:
+                        idx += 4
+                    if H[i + 1][j + 1] - H[i + 1][j] == 1:
+                        idx += 2
+                    if H[i + 1][j + 1] - H[i][j + 1] == 1:
+                        idx += 1
+                    if faces.NAME_BY_INDEX[idx] in ("c1", "c2"):
+                        k += 1
+            assert (k + n) % 2 == 0, (
+                f"at n={n} a configuration has {k} c vertices, so k+n is odd "
+                f"and the multiplicity 2^((k+n)/2) is not an integer")
+            total += 2 ** ((k + n) // 2)
+        aztec = 2 ** (n * (n + 1) // 2)
+        assert total == aztec, (
+            f"at n={n} the configurations account for {total} tilings, "
+            f"not the Aztec diamond's {aztec}")
+
+
 def test_the_c_seed_schedule_matches_numpys_seedsequence():
     """The fast tier derives each sweep's PCG64 state in C, reimplementing
     numpy's SeedSequence mixing, because doing it through numpy cost 7.15 us
