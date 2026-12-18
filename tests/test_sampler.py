@@ -12030,6 +12030,66 @@ def test_the_kernels_agree_sweep_by_sweep_on_every_valid_state():
             f"the redundancy argument above is untested here")
 
 
+def test_a_failed_compile_degrades_to_a_correct_sampler():
+    """What happens when the C tiers will not build.
+
+    _cbuild had no test at all. Its fallback ladder -- try each flag set, then
+    the cache directory and the temp directory, then give up -- never runs
+    here because the first flag set succeeds and the artefact is then cached,
+    so none of it was ever exercised. What matters about that code is not
+    which branch it takes but what the package does when it runs out of
+    options: a compiled tier that fails to build must leave a CORRECT sampler
+    behind, not a broken one and not a silently absent one.
+
+    Checked by making every compile fail and then sampling. build_and_load
+    must report failure rather than hand back a half-configured library, and
+    cftp_sample on the pure-numpy path must still reproduce the enumerated
+    law at n = 4.
+    """
+    import pytest
+
+    from sixvertex import _cbuild
+
+    real_try_build = _cbuild.try_build
+    _cbuild.try_build = lambda source, flags, dest: (False, "forced failure")
+    try:
+        lib, note = _cbuild.build_and_load(
+            pathlib.Path(__file__).resolve().parent.parent
+            / "sixvertex" / "_sweep.c",
+            prefix="audit_forced_failure",
+            flag_sets=[["-O3"], ["-O2"]],
+            configure=lambda lib: None,
+        )
+        assert lib is None, (
+            "build_and_load returned a library even though every compile "
+            "failed")
+        assert "forced failure" in note or "no usable compiler" in note, (
+            f"the failure was not reported usefully: {note!r}")
+    finally:
+        _cbuild.try_build = real_try_build
+
+    # and with no compiled tier at all, the sampler must still be right
+    saved = (ce._HAS_NUMBA, ce._csweep, ce._csweep2)
+    try:
+        ce._HAS_NUMBA, ce._csweep, ce._csweep2 = False, None, None
+        n = 4
+        w = dict(a1=1., a2=1., b1=1., b2=1., c1=2., c2=2.)
+        cfgs, expected, _ = exact_distribution(n, w)
+        index = {H.tobytes(): i for i, H in enumerate(cfgs)}
+        counts = np.zeros(len(cfgs))
+        draws = 1500
+        for seed in range(draws):
+            H, info = ce.cftp_sample(n, w, master_seed=seed)
+            assert info["method"] == "cftp"
+            counts[index[np.asarray(H, dtype=np.int64).tobytes()]] += 1
+        tv = 0.5 * np.abs(counts / draws - expected).sum()
+        assert tv < 0.07, (
+            f"with every compiled tier unavailable the pure-numpy fallback "
+            f"samples a law at TV={tv:.3f} from the enumerated one")
+    finally:
+        ce._HAS_NUMBA, ce._csweep, ce._csweep2 = saved
+
+
 def test_the_c_seed_schedule_matches_numpys_seedsequence():
     """The fast tier derives each sweep's PCG64 state in C, reimplementing
     numpy's SeedSequence mixing, because doing it through numpy cost 7.15 us
