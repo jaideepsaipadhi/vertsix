@@ -12802,6 +12802,148 @@ def test_the_fast_path_depends_on_the_weights_only_through_their_products():
         "test would pass even if the weights were ignored entirely")
 
 
+def test_the_build_ladder_falls_through_every_rung_it_is_meant_to():
+    """_cbuild's fallback ladder, which never runs once anything is cached.
+
+    build_and_load tries each flag set in turn, and for each one the cache
+    directory then the temp directory, before giving up. On any machine that
+    has already built once, none of that executes: the artifact exists, so the
+    whole ladder is skipped and even try_build -- the actual compile -- is
+    never entered. That is why part 11 could only test the bottom of the
+    ladder by forcing every compile to fail.
+
+    Here each rung is exercised for real, with VERTSIX_CACHE_DIR pointed at an
+    empty directory so nothing is cached and the compiles genuinely happen:
+
+      a build from cold          the artifact is absent, try_build runs, and
+                                 the library loads
+      a bad flag set first       -march=native is not available everywhere,
+                                 which is the whole reason there are two sets;
+                                 an unusable first set must fall through to
+                                 the second rather than disabling the tier
+      configure raising          a library that loads but whose signatures
+                                 cannot be set must come back as a failure,
+                                 not as a half-configured handle
+      an uncreatable cache dir   pointing the cache at a path underneath a
+                                 regular file must fall through to the temp
+                                 directory, not lose the accelerator
+
+    Without this the ladder is dead code on every developer machine and only
+    runs, untested, on the machines least able to report a problem.
+    """
+    import os
+    import tempfile
+
+    from sixvertex import _cbuild
+
+    source = pathlib.Path(__file__).resolve().parent.parent / "sixvertex"
+    source = source / "_sweep.c"
+    assert source.exists(), f"the C source moved: {source}"
+    required = _cbuild.REQUIRED_FLAGS
+
+    previous = os.environ.get("VERTSIX_CACHE_DIR")
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            os.environ["VERTSIX_CACHE_DIR"] = tmp
+            assert str(_cbuild.cache_dir()) == tmp, (
+                "VERTSIX_CACHE_DIR is not being honoured, so this test would "
+                "be writing to the real cache and reading its artifacts")
+
+            lib, note = _cbuild.build_and_load(
+                source, "audit_cold", [required], lambda l: None)
+            assert lib is not None, f"a build from cold failed: {note}"
+            assert "built with" in note, note
+
+            lib, note = _cbuild.build_and_load(
+                source, "audit_ladder",
+                [required + ["--definitely-not-a-real-flag"], required],
+                lambda l: None)
+            assert lib is not None, (
+                f"an unusable first flag set disabled the tier instead of "
+                f"falling through to the second: {note}")
+
+            def refuse(_lib):
+                raise RuntimeError("configure failed")
+
+            lib, note = _cbuild.build_and_load(
+                source, "audit_configure", [required], refuse)
+            assert lib is None, (
+                "a library whose configure() raised was returned anyway")
+            assert "configure failed" in note, note
+
+            blocker = pathlib.Path(tmp) / "a_regular_file"
+            blocker.write_text("not a directory")
+            os.environ["VERTSIX_CACHE_DIR"] = str(blocker / "under")
+            lib, note = _cbuild.build_and_load(
+                source, "audit_badcache", [required], lambda l: None)
+            assert lib is not None, (
+                f"an uncreatable cache directory lost the accelerator instead "
+                f"of falling through to the temp directory: {note}")
+        finally:
+            if previous is None:
+                os.environ.pop("VERTSIX_CACHE_DIR", None)
+            else:
+                os.environ["VERTSIX_CACHE_DIR"] = previous
+
+    missing = pathlib.Path("/nonexistent") / "missing.c"
+    lib, note = _cbuild.build_and_load(
+        missing, "audit_missing", [required], lambda l: None)
+    assert lib is None and "source missing" in note, (
+        f"a missing source should be reported as such, got {note!r}")
+
+
+def test_a_malformed_mask_is_diagnosed_however_it_was_built():
+    """A mask built by hand must fail the same way as one built by domain_mask.
+
+    domain_mask refuses a mask with an empty row or column up front, with a
+    message naming the problem. But masks are also constructed directly as
+    boolean arrays -- experiments/validate_domains.py does it, and so do
+    several tests here -- and those bypass that check entirely. Such a mask
+    reached cftp_sample and extremal_heights and died with
+
+        IndexError: index 0 is out of bounds for axis 0 with size 0
+
+    thrown from inside row_spans, several frames below anything the caller
+    asked for, because an empty row has no first element. The span helpers now
+    raise the same DomainError domain_mask would, naming the offending row or
+    column, so the diagnosis does not depend on how the mask was built.
+
+    Also checked here: a run that genuinely cannot finish reports rather than
+    hangs. max_T below what the domain needs ends at "no coalescence by T",
+    which is the one DomainError in cftp_sample reachable from valid input --
+    the others guard states that upstream checks already make impossible.
+    """
+    import pytest
+
+    from sixvertex import domains as sd
+
+    w = dict(a1=1., a2=1., b1=1., b2=1., c1=2., c2=2.)
+    malformed = {
+        "empty row": np.array([[1, 1], [0, 0]], dtype=bool),
+        "empty column": np.array([[1, 0], [1, 0]], dtype=bool),
+        "entirely empty": np.zeros((3, 3), dtype=bool),
+    }
+    for name, mask in malformed.items():
+        for label, call in (
+            ("cftp_sample", lambda m=mask: sd.cftp_sample(m, w, master_seed=1)),
+            ("extremal_heights", lambda m=mask: sd.extremal_heights(m)),
+        ):
+            with pytest.raises(sd.DomainError, match="at least one cell"):
+                call()
+
+    # a single cell is degenerate but legitimate, and must still work
+    sd.extremal_heights(np.array([[1]], dtype=bool))
+
+    # and a valid domain is unaffected
+    H, _ = sd.cftp_sample(np.ones((6, 6), dtype=bool), w, master_seed=1)
+    assert np.asarray(H).shape == (7, 7)
+
+    # the one reachable failure: not enough sweeps allowed
+    with pytest.raises(sd.DomainError, match="no coalescence"):
+        sd.cftp_sample(np.ones((8, 8), dtype=bool), w, master_seed=1,
+                       initial_T=1, max_T=1)
+
+
 def test_the_c_seed_schedule_matches_numpys_seedsequence():
     """The fast tier derives each sweep's PCG64 state in C, reimplementing
     numpy's SeedSequence mixing, because doing it through numpy cost 7.15 us

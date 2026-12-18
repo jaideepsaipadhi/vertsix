@@ -91,18 +91,37 @@ def domain_mask(X, Y, I):
 
 
 def row_spans(mask):
-    """(first, last) column of each row. Rows are intervals by convexity."""
+    """(first, last) column of each row. Rows are intervals by convexity.
+
+    An empty row has no span, and taking w[0] of nothing raised IndexError
+    from inside this helper -- several frames below whatever the caller
+    actually asked for. domain_mask refuses such a mask up front with a clear
+    message, so a domain built through it never gets here, but mask arrays are
+    also constructed directly (experiments/validate_domains.py and the tests
+    both do), and those callers reached cftp_sample and extremal_heights and
+    got "index 0 is out of bounds for axis 0 with size 0". Raise the same
+    DomainError domain_mask would, so the diagnosis does not depend on how the
+    mask was built.
+    """
     out = []
     for i in range(mask.shape[0]):
         w = np.flatnonzero(mask[i])
+        if w.size == 0:
+            raise DomainError("every row must contain at least one cell "
+                              f"(row {i} is empty; a path enters each row)")
         out.append((int(w[0]), int(w[-1])))
     return out
 
 
 def col_spans(mask):
+    """(first, last) row of each column; see row_spans on the empty case."""
     out = []
     for j in range(mask.shape[1]):
         w = np.flatnonzero(mask[:, j])
+        if w.size == 0:
+            raise DomainError("every column must contain at least one cell "
+                              f"(column {j} is empty; a path leaves each "
+                              f"column)")
         out.append((int(w[0]), int(w[-1])))
     return out
 
