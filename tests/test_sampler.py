@@ -12015,6 +12015,20 @@ def test_the_kernels_agree_sweep_by_sweep_on_every_valid_state():
                     f"after a single sweep from a valid state")
                 checked += 1
 
+            # The one-shot C sweep. It mirrors cftp_exact._sweep's signature
+            # for exactly this comparison, but nothing in the package or the
+            # suite called it -- the sampler uses Sweeper -- so it was dead
+            # code, and it was also missing the contiguity checks Sweeper has.
+            # Exercised here so it is neither dead nor unverified.
+            if ce._csweep is not None and ce._csweep.available():
+                packed = ce._csweep.pack_colour_indices(colour_idx)
+                flat = np.array(H0, dtype=np.float64).ravel()
+                ce._csweep.sweep(flat, np.ascontiguousarray(tbl),
+                                 field.ravel().copy(), packed, size)
+                assert np.array_equal(flat, reference), (
+                    f"n={n}: the one-shot C sweep disagrees with the numpy "
+                    f"kernel after a single sweep from a valid state")
+
             # count the sites where the fourth clause of the guard is the only
             # thing stopping an update, and confirm each is a no-op anyway
             flat0 = np.asarray(H0, dtype=np.int64).ravel()
@@ -12035,6 +12049,31 @@ def test_the_kernels_agree_sweep_by_sweep_on_every_valid_state():
         assert no_op_sites > 0, (
             f"n={n}: no state exercises the fourth clause of the guard, so "
             f"the redundancy argument above is untested here")
+
+    # Both C entry points hand bare pointers to C, so a non-contiguous
+    # argument would be read as though it were packed: a wrong answer rather
+    # than a failure. Check that each refuses one.
+    if ce._csweep is not None and ce._csweep.available():
+        n = 5
+        colour_idx, size = ce._colour_indices(n)
+        tbl = np.ascontiguousarray(ce._weight_table(
+            dict(a1=1., a2=1., b1=1., b2=1., c1=2., c2=2.)))
+        packed = ce._csweep.pack_colour_indices(colour_idx)
+        H = np.asarray(enumerate_height_functions(n)[0], dtype=np.float64)
+        field = np.random.default_rng(0).random((n + 1, n + 1))
+
+        with pytest.raises(ValueError, match="C-contiguous"):
+            ce._csweep.sweep(H.reshape(n + 1, n + 1)[:, ::2], tbl,
+                             field.ravel(), packed, size)
+        with pytest.raises(ValueError, match="C-contiguous"):
+            ce._csweep.sweep(H.ravel().copy(), tbl, field[:, ::2], packed,
+                             size)
+        with pytest.raises(ValueError, match="C-contiguous"):
+            ce._csweep.Sweeper(H.reshape(n + 1, n + 1)[:, ::2], tbl,
+                               colour_idx, size)
+        sweeper = ce._csweep.Sweeper(H.ravel().copy(), tbl, colour_idx, size)
+        with pytest.raises(ValueError, match="C-contiguous"):
+            sweeper.sweep(field[:, ::2])
 
 
 def test_a_failed_compile_degrades_to_a_correct_sampler():

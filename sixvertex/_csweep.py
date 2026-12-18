@@ -146,7 +146,27 @@ def sweep(H, tbl, rnd, packed, size):
 
     Kept because it mirrors cftp_exact._sweep's signature, which makes the
     bit-identity test read as a direct comparison of the two.
+
+    The contiguity checks are not decoration. Every array here is handed to C
+    as a bare pointer, and a view's pointer is the start of the ORIGINAL
+    buffer, so a non-contiguous argument is read in the underlying layout
+    rather than the one the caller meant. Measured with the rnd check
+    removed, passing f.T on state 18 of the n=5 enumeration: no error, and
+    the answer returned is the one for f, not for f.T. Note that it does not
+    always show -- 129 of those 429 states are insensitive to the field at
+    that point, and a strided slice happens to share f.ravel()'s layout --
+    which is precisely why this is checked rather than left to coincide.
+
+    Sweeper has carried these checks from the start; this function did not,
+    and was simultaneously dead code (the sampler uses Sweeper, and nothing
+    in the suite called this), so nothing noticed.
     """
+    if not H.flags.c_contiguous:
+        raise ValueError("H must be C-contiguous")
+    if not rnd.flags.c_contiguous:
+        raise ValueError("rnd must be C-contiguous")
+    if not np.asarray(tbl).flags.c_contiguous:
+        raise ValueError("tbl must be C-contiguous")
     if not available():
         # Without this, a caller that skipped available() got
         # "'NoneType' object has no attribute 'sixvertex_sweep'" from inside
