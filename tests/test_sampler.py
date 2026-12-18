@@ -46,6 +46,7 @@ import sys
 from itertools import product
 
 import numpy as np
+import pytest
 
 import sixvertex
 from sixvertex import cftp_exact as ce
@@ -12184,6 +12185,128 @@ def test_the_pinned_boundary_is_what_keeps_off_square_samples_valid():
         "classify_invalid now rejects boundary-moved states; that is an "
         "improvement, but the reasoning in this test and in cftp_sample's "
         "post-condition assumed otherwise and should be revisited")
+
+
+def test_a_job_that_cannot_be_served_reports_an_error_rather_than_hanging():
+    """The two error branches of the exact job, neither of which had a test.
+
+    A job runs on a worker thread and the page polls for its status, so a
+    sampling failure has exactly one way to reach the user: the handler has to
+    write status "error" into the job table. If it does not, the request
+    succeeded, the page keeps polling, and the site appears to hang forever --
+    the worst failure mode available to it, because nothing reports anything.
+    Both handlers were uncovered.
+
+    First branch, a real user scenario rather than a contrived one: n above
+    the sequential sampler's limit together with weights outside the monotone
+    region. There is then no exact method -- the sequential sampler is
+    exponential in n and CFTP has no monotone coupling there -- and the
+    request is accepted (200, a job id) because the combination is only
+    discovered inside the job. The message must name the actual constraint
+    and the measured products, since it is the only thing the user sees.
+
+    Second branch, the catch-all: an unexpected exception type must also land
+    as "error" and be labelled as unexpected, not vanish and leave the job
+    running. Forced by making the sampler raise.
+
+    Third, BaseException, which "except Exception" does not catch at all.
+    Before the finally guard in server.py this left the job at "running"
+    forever -- measured. This case makes pytest emit an unhandled-thread
+    -exception warning, because the KeyboardInterrupt still unwinds the
+    worker after the guard has written the status; that warning is expected
+    and is not suppressed, since a filterwarnings mark does not reach the
+    plugin that raises it.
+    """
+    import time
+
+    import server as srv
+
+    app = srv.app.test_client()
+
+    started = app.post("/api/exact/start", json={
+        "n": 60, "a1": 1, "a2": 1, "b1": 1, "b2": 1,
+        "c_up": 0.5, "c_down": 0.5, "seed": 1})
+    assert started.status_code == 200, (
+        "the combination is only detectable inside the job, so the request "
+        "itself should be accepted")
+    job = started.get_json()["job_id"]
+    try:
+        for _ in range(400):
+            state = app.get(f"/api/exact/status/{job}").get_json()
+            if state.get("status") in ("done", "error", "failed"):
+                break
+            time.sleep(0.05)
+        assert state.get("status") == "error", (
+            f"a job with no available method ended as {state.get('status')!r}; "
+            f"if it never reaches a terminal status the page polls forever")
+        message = str(state.get("error", ""))
+        assert "no exact method" in message.lower(), message
+        assert "c1c2" in message, (
+            f"the message does not name the constraint that failed: {message}")
+        assert "A=1" in message and "C=0.25" in message, (
+            f"the message does not report the measured products: {message}")
+    finally:
+        with srv._jobs_lock:
+            srv._jobs.pop(job, None)
+
+    # the catch-all branch
+    real = srv.cftp_exact_sample
+
+    def explode(*a, **k):
+        raise TypeError("neither RuntimeError nor ValueError")
+
+    srv.cftp_exact_sample = explode
+    try:
+        started = app.post("/api/exact/start", json={
+            "n": 24, "a1": 1, "a2": 1, "b1": 1, "b2": 1,
+            "c_up": 2.0, "c_down": 2.0, "seed": 1})
+        assert started.status_code == 200
+        job = started.get_json()["job_id"]
+        for _ in range(400):
+            state = app.get(f"/api/exact/status/{job}").get_json()
+            if state.get("status") in ("done", "error", "failed"):
+                break
+            time.sleep(0.05)
+    finally:
+        srv.cftp_exact_sample = real
+        with srv._jobs_lock:
+            srv._jobs.pop(job, None)
+
+    assert state.get("status") == "error", (
+        f"an unexpected exception left the job at {state.get('status')!r} "
+        f"instead of reporting it, so the page would poll forever")
+    assert "unexpected error" in str(state.get("error", "")).lower(), (
+        f"the catch-all did not label the failure: {state.get('error')!r}")
+
+    # Third case: BaseException, which "except Exception" does not catch.
+    # Before the finally guard was added this left the job at "running" and
+    # the page polled it forever -- measured, not hypothetical.
+    def killed(*a, **k):
+        raise KeyboardInterrupt("worker killed")
+
+    for endpoint, body in (
+        ("/api/exact/start",
+         {"n": 24, "a1": 1, "a2": 1, "b1": 1, "b2": 1,
+          "c_up": 2.0, "c_down": 2.0, "seed": 1}),
+    ):
+        real_sample = srv.cftp_exact_sample
+        srv.cftp_exact_sample = killed
+        try:
+            job = app.post(endpoint, json=body).get_json()["job_id"]
+            for _ in range(200):
+                state = app.get(f"/api/exact/status/{job}").get_json()
+                if state.get("status") in ("done", "error", "failed"):
+                    break
+                time.sleep(0.05)
+        finally:
+            srv.cftp_exact_sample = real_sample
+            with srv._jobs_lock:
+                srv._jobs.pop(job, None)
+        assert state.get("status") == "error", (
+            f"a worker killed by BaseException left the job at "
+            f"{state.get('status')!r}; the page would poll it forever")
+        assert "without reporting a result" in str(state.get("error", "")), (
+            f"the guard did not explain the failure: {state.get('error')!r}")
 
 
 def test_the_c_seed_schedule_matches_numpys_seedsequence():

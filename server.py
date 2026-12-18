@@ -243,6 +243,26 @@ def _run_exact_job(job_id, n, a1, a2, b1, b2, c1, c2, seed):
                 _jobs[job_id]["status"] = "error"
                 _jobs[job_id]["finished_at"] = time.time()
                 _jobs[job_id]["error"] = f"unexpected error: {e}"
+    finally:
+        # Last resort. The handlers above catch Exception, which leaves
+        # BaseException -- SystemExit, KeyboardInterrupt, anything raised by
+        # a signal landing on this thread -- to kill the worker without
+        # writing a status. The job then sits at "running" and the page polls
+        # it forever, which is the worst failure available here: the request
+        # succeeded, so nothing anywhere reports a problem. Measured before
+        # this existed: raising BaseException in the sampler left the job
+        # "running" indefinitely.
+        #
+        # Runs after the success path too, where the status is already
+        # "done" and this does nothing, and after _JobDropped, where the
+        # entry is gone and the guard below declines to recreate it.
+        with _jobs_lock:
+            job = _jobs.get(job_id)
+            if job is not None and job.get("status") == "running":
+                job["status"] = "error"
+                job["finished_at"] = time.time()
+                job["error"] = ("the worker stopped without reporting a "
+                                "result; no sample was produced")
 
 
 @app.route("/")
@@ -660,6 +680,16 @@ def _run_domain_job(job_id, mask, w, seed):
             if job_id in _jobs:
                 _jobs[job_id].update(status="error", finished_at=time.time(),
                                      error=str(e))
+    finally:
+        # Same last resort as the exact job: BaseException would otherwise
+        # kill this worker with the job left at "running", and the page would
+        # poll it forever with nothing reporting a problem.
+        with _jobs_lock:
+            job = _jobs.get(job_id)
+            if job is not None and job.get("status") == "running":
+                job.update(status="error", finished_at=time.time(),
+                           error="the worker stopped without reporting a "
+                                 "result; no sample was produced")
 
 
 @app.route("/api/domain/start", methods=["POST"])
