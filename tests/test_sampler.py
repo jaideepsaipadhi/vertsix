@@ -10481,6 +10481,11 @@ def test_uniform_aztec_tilings_push_forward_to_the_free_fermion_measure():
     identity and not a statistic: at n = 2 and 3 that is 8 and 64 tilings
     mapping onto 2 and 7 configurations, and the fibre fractions agree with
     the exact probabilities with no error at all.
+
+    Run at three points of the curve. Away from a = b the tilings carry weight
+    x^(vertical dominoes) with x = a/b, which is what the biased creation coin
+    produces, so this pins the weighted correspondence as well as the uniform
+    one.
     """
     import pytest
 
@@ -10509,29 +10514,39 @@ def test_uniform_aztec_tilings_push_forward_to_the_free_fermion_measure():
         rec(frozenset(want), [])
         return out
 
-    w = dict(a1=1., a2=1., b1=1., b2=1., c1=math.sqrt(2), c2=math.sqrt(2))
-    for n in (2, 3):
-        tilings = all_tilings(n)
-        assert len(tilings) == 2 ** (n * (n + 1) // 2), (
-            f"at n={n} the enumeration found {len(tilings)} tilings")
-        cfgs, probs, _ = exact_distribution(n, w)
-        index = {np.asarray(c, dtype=np.int64).tobytes(): k
-                 for k, c in enumerate(cfgs)}
-        fibre = np.zeros(len(cfgs), dtype=np.int64)
-        for t in tilings:
-            H = six_vertex_height(list(t), n)
-            k = index.get(H.tobytes())
-            assert k is not None, (
-                f"at n={n} a tiling pushed forward to something that is not a "
-                f"configuration:\n{H}")
-            fibre[k] += 1
-        assert (fibre > 0).all(), (
-            f"at n={n} only {int((fibre > 0).sum())} of {len(cfgs)} "
-            f"configurations are reachable")
-        err = float(np.max(np.abs(fibre / len(tilings) - probs)))
-        assert err < 1e-12, (
-            f"at n={n} the push-forward of the uniform measure is not the "
-            f"free-fermion measure; worst discrepancy {err:.2e}")
+    # (a, b) = (1, 1) is the uniform case; (1, 2) and (2, 1) weight each
+    # tiling by x^(vertical dominoes) with x = a/b, which is what the biased
+    # creation coin produces. Checking the weighted cases here makes the whole
+    # curve an identity rather than a chi-squared result -- and chi-squared is
+    # a poor instrument for it: five seeds at n=4 once put three p-values under
+    # 0.05 by chance, which took fourteen more seeds and a uniformity test to
+    # dismiss.
+    for a, b in ((1.0, 1.0), (1.0, 2.0), (2.0, 1.0)):
+        c = math.hypot(a, b)
+        x = a / b
+        w = dict(a1=a, a2=a, b1=b, b2=b, c1=c, c2=c)
+        for n in (2, 3):
+            tilings = all_tilings(n)
+            assert len(tilings) == 2 ** (n * (n + 1) // 2), (
+                f"at n={n} the enumeration found {len(tilings)} tilings")
+            cfgs, probs, _ = exact_distribution(n, w)
+            index = {np.asarray(z, dtype=np.int64).tobytes(): k
+                     for k, z in enumerate(cfgs)}
+            fibre = np.zeros(len(cfgs), dtype=float)
+            for t in tilings:
+                H = six_vertex_height(list(t), n)
+                k = index.get(H.tobytes())
+                assert k is not None, (
+                    f"at a={a}, b={b}, n={n} a tiling pushed forward to "
+                    f"something that is not a configuration:\n{H}")
+                fibre[k] += x ** sum(1 for d in t if d[2] == "V")
+            assert (fibre > 0).all(), (
+                f"at a={a}, b={b}, n={n} only {int((fibre > 0).sum())} of "
+                f"{len(cfgs)} configurations are reachable")
+            err = float(np.max(np.abs(fibre / fibre.sum() - probs)))
+            assert err < 1e-12, (
+                f"at a={a}, b={b}, n={n} the push-forward is not the "
+                f"free-fermion measure; worst discrepancy {err:.2e}")
 
 
 def test_the_c_shuffler_matches_the_reference_and_samples_the_right_law():
@@ -10620,7 +10635,7 @@ def test_the_c_shuffler_matches_the_reference_and_samples_the_right_law():
 
 
 def test_the_free_fermion_fast_path_is_offered_only_where_it_is_right():
-    """is_symmetric_free_fermion must be narrow, and free_fermion_sample must
+    """is_free_fermion must be narrow, and free_fermion_sample must
     sample the law cftp_sample would at that point.
 
     The whole symmetric curve a^2 + b^2 = c^2 qualifies, because the creation
@@ -10641,25 +10656,25 @@ def test_the_free_fermion_fast_path_is_offered_only_where_it_is_right():
 
     root2 = math.sqrt(2.0)
     good = dict(a1=1., a2=1., b1=1., b2=1., c1=root2, c2=root2)
-    assert sixvertex.is_symmetric_free_fermion(good)
+    assert sixvertex.is_free_fermion(good)
     scaled = {k: 3.7 * v for k, v in good.items()}
-    assert sixvertex.is_symmetric_free_fermion(scaled), (
+    assert sixvertex.is_free_fermion(scaled), (
         "the overall scale is free, since every configuration has n^2 vertices")
     for good2, why in ((dict(a1=.6, a2=.6, b1=.8, b2=.8, c1=1., c2=1.),
                         "a != b is on the curve too, via the creation coin"),
                        (dict(a1=3., a2=3., b1=4., b2=4., c1=5., c2=5.),
                         "and so is any Pythagorean scaling")):
-        assert sixvertex.is_symmetric_free_fermion(good2), (
+        assert sixvertex.is_free_fermion(good2), (
             f"these weights should be accepted ({why}): {good2}")
     for bad, why in (
             (dict(a1=1., a2=1., b1=1., b2=1., c1=1., c2=1.), "the ice point"),
             (dict(a1=1., a2=1., b1=1., b2=1., c1=2., c2=2.), "Delta = -1"),
             (dict(a1=1., a2=2., b1=1., b2=1., c1=root2, c2=root2),
              "a1 != a2, so not symmetric")):
-        assert not sixvertex.is_symmetric_free_fermion(bad), (
+        assert not sixvertex.is_free_fermion(bad), (
             f"these weights should be refused ({why}): {bad}")
 
-    if not sixvertex.is_symmetric_free_fermion(good):   # pragma: no cover
+    if not sixvertex.is_free_fermion(good):   # pragma: no cover
         pytest.skip("predicate disagrees with itself")
     for w, label in ((good, "a = b"),
                      (dict(a1=1., a2=1., b1=2., b2=2.,

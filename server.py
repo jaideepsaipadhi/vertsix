@@ -14,7 +14,7 @@ from sixvertex.cftp_exact import (cftp_sample as cftp_exact_sample,
                                   in_monotone_region)
 from sixvertex.exact import exact_sample, MAX_EXACT_N
 from sixvertex import _aztec
-from sixvertex import free_fermion_sample, is_symmetric_free_fermion
+from sixvertex import free_fermion_sample, is_free_fermion
 from sixvertex import stochastic as _stochastic
 from sixvertex import domains as _domains
 
@@ -173,7 +173,7 @@ def _run_exact_job(job_id, n, a1, a2, b1, b2, c1, c2, seed):
             H, info = exact_sample(n, a1=a1, a2=a2, b1=b1, b2=b2,
                                    c1=c1, c2=c2, seed=seed)
             H = H.astype(np.float32)
-        elif is_symmetric_free_fermion(w) and _aztec.available():
+        elif is_free_fermion(w) and _aztec.available():
             # On the symmetric free-fermion curve a^2 + b^2 = c^2 the model is
             # weighted domino tilings of the Aztec diamond, which shuffling
             # samples outright with a creation coin of b^2/c^2 -- no chain, no coalescence to wait for, and
@@ -530,7 +530,7 @@ def api_exact_start():
         # Parsed twice because the limit depends on the weights, which
         # _parse_request returns: the first call only reads them.
         probe = _parse_request(data, n_min=4, n_max=1 << 30)
-        fast = is_symmetric_free_fermion(probe[1]) and _aztec.available()
+        fast = is_free_fermion(probe[1]) and _aztec.available()
         n, w, seed = _parse_request(data, n_min=4,
                                     n_max=512 if fast else 250)
     except BadRequest as e:

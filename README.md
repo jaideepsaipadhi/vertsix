@@ -734,10 +734,13 @@ leave CFTP behind:
   by `2^n` there leaves the classical 2-enumeration
   `sum over ASMs of 2^m = 2^(n(n-1)/2)`.
 
-  Asymmetric weights are still refused even at `Δ = 0`: the correspondence is
-  to the symmetric slice, so `a1 != a2` gets CFTP. The curve is measure-zero in
-  the six-parameter space -- but it is the slice people most often want
-  pictures of, and on it the cost above is gone.
+  Asymmetric weights are covered too, which costs nothing: under DWBC every
+  configuration has `#a1 = #a2`, `#b1 = #b2` and `#c1 - #c2 = n`, so a
+  configuration's weight is `A^α B^β C^γ` times a factor independent of the
+  configuration, and the measure depends on `A = a1a2`, `B = b1b2`,
+  `C = c1c2` alone. Splitting `a1 = 1/2, a2 = 2` moves no probability at all --
+  checked, max discrepancy 0. So the condition is just `A + B = C` and the
+  coin is `B/C`, and the whole `Δ = 0` locus goes through shuffling.
 - **Integrability for the general case** -- which turns out to be blocked, and
   blocked in the same place. The idea is a sequential exact sampler: fix the
   configuration row by row from exact conditionals, no Markov chain and so no
