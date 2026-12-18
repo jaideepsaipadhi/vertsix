@@ -219,3 +219,106 @@ int aztec_sample_many(i64 n, i64 count, int8_t *out,
     free(a); free(b);
     return 0;
 }
+
+/* --- the push-forward, in C ---------------------------------------------
+ *
+ * Thurston's height on the lattice vertices, then the six-vertex height as
+ *
+ *     H(i,j) = s * h(-n + i + j, i - j),  normalised to H(0,0) = 0,
+ *
+ * with s = +1/2 for odd n and -1/2 for even n. The Python in aztec_height.py
+ * is the reference; this reproduces it exactly and is checked against it.
+ *
+ * h is integrated by breadth-first search with every edge required to agree,
+ * so a wrong colouring or a misidentified interior edge is reported (-6)
+ * rather than returned as a plausible wrong answer.
+ *
+ * Vertex (x, y) with x, y in [-n-1, n+1] sits at (x + vo) * vs + (y + vo),
+ * vs = 2n + 3, vo = n + 1.
+ */
+
+/* +1 if the cell left of the directed edge v->w is black, else -1; an edge
+ * interior to a domino gets -3 times that instead. */
+static inline int edge_delta(i64 vx, i64 vy, i64 wx, i64 wy, int interior) {
+    i64 cx, cy;
+    if (wx == vx + 1 && wy == vy)      { cx = vx;     cy = vy;     }
+    else if (wx == vx - 1 && wy == vy) { cx = vx - 1; cy = vy - 1; }
+    else if (wy == vy + 1 && wx == vx) { cx = vx - 1; cy = vy;     }
+    else                               { cx = vx;     cy = vy - 1; }
+    const int base = (((cx + cy) % 2 + 2) % 2 == 0) ? 1 : -1;
+    return interior ? -3 * base : base;
+}
+
+int aztec_push_forward(i64 n, const int8_t *g, int64_t *out) {
+    const i64 stride = 2 * n + 2, off = n;
+    const i64 vs = 2 * n + 3, vo = n + 1;
+    const size_t nv = (size_t)vs * vs;
+
+    int8_t *inter = calloc(1, nv * 4);      /* interior edge flags, 4 per vertex */
+    int8_t *live = calloc(1, nv);
+    int64_t *h = calloc(nv, sizeof(int64_t));
+    i64 *queue = malloc(nv * sizeof(i64));
+    if (!inter || !live || !h || !queue) {
+        free(inter); free(live); free(h); free(queue); return -4;
+    }
+    /* direction index: 0 = +x, 1 = -x, 2 = +y, 3 = -y */
+    for (i64 i = -n; i < n; ++i) {
+        for (i64 j = -n; j < n; ++j) {
+            const int8_t c = g[(i + off) * stride + (j + off)];
+            if (c < 1 || c > 4) continue;
+            i64 ax, ay, bx, by;
+            if (c <= 2) { ax = i + 1; ay = j;     bx = i + 1; by = j + 1; }
+            else        { ax = i;     ay = j + 1; bx = i + 1; by = j + 1; }
+            inter[((ax + vo) * vs + (ay + vo)) * 4 + (bx > ax ? 0 : 2)] = 1;
+            inter[((bx + vo) * vs + (by + vo)) * 4 + (bx > ax ? 1 : 3)] = 1;
+        }
+    }
+    for (i64 i = -n - 1; i <= n + 1; ++i) {
+        for (i64 j = -n - 1; j <= n + 1; ++j) {
+            if (in_ad(i, j, n) || in_ad(i - 1, j, n)
+                || in_ad(i, j - 1, n) || in_ad(i - 1, j - 1, n))
+                live[(i + vo) * vs + (j + vo)] = 1;
+        }
+    }
+
+    i64 start = -1;
+    for (size_t t = 0; t < nv && start < 0; ++t) if (live[t]) start = (i64)t;
+    if (start < 0) { free(inter); free(live); free(h); free(queue); return -5; }
+
+    int8_t *seen = calloc(1, nv);
+    if (!seen) { free(inter); free(live); free(h); free(queue); return -4; }
+    i64 head = 0, tail = 0;
+    queue[tail++] = start; seen[start] = 1; h[start] = 0;
+    const i64 DX[4] = {1, -1, 0, 0}, DY[4] = {0, 0, 1, -1};
+    int rc = 0;
+    while (head < tail) {
+        const i64 v = queue[head++];
+        const i64 vx = v / vs - vo, vy = v % vs - vo;
+        for (int d = 0; d < 4; ++d) {
+            const i64 wx = vx + DX[d], wy = vy + DY[d];
+            if (wx < -n - 1 || wx > n + 1 || wy < -n - 1 || wy > n + 1) continue;
+            const i64 w = (wx + vo) * vs + (wy + vo);
+            if (!live[w]) continue;
+            const int64_t dh = edge_delta(vx, vy, wx, wy, inter[v * 4 + d]);
+            if (!seen[w]) { seen[w] = 1; h[w] = h[v] + dh; queue[tail++] = w; }
+            else if (h[w] != h[v] + dh) { rc = -6; goto done; }
+        }
+    }
+
+    {
+        const int sgn = (n % 2) ? 1 : -1;
+        const i64 p0 = ((-n + vo) * vs + (0 + vo));
+        for (i64 i = 0; i <= n; ++i) {
+            for (i64 j = 0; j <= n; ++j) {
+                const i64 p = ((-n + i + j + vo) * vs + (i - j + vo));
+                if (!live[p]) { rc = -7; goto done; }
+                const int64_t num = sgn * (h[p] - h[p0]);
+                if (num % 2) { rc = -8; goto done; }   /* not an integer */
+                out[i * (n + 1) + j] = num / 2;
+            }
+        }
+    }
+done:
+    free(inter); free(live); free(h); free(queue); free(seen);
+    return rc;
+}

@@ -48,6 +48,10 @@ def _configure(lib):
     lib.aztec_sample_many.argtypes = [
         ctypes.c_int64, ctypes.c_int64, ctypes.POINTER(ctypes.c_int8),
         ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64]
+    lib.aztec_push_forward.restype = ctypes.c_int
+    lib.aztec_push_forward.argtypes = [
+        ctypes.c_int64, ctypes.POINTER(ctypes.c_int8),
+        ctypes.POINTER(ctypes.c_int64)]
 
 
 def available():
@@ -110,3 +114,33 @@ def tiling_from(n, uniforms):
         raise RuntimeError(f"aztec_sample failed with code {rc}")
     g = np.frombuffer(bytes(buf), dtype=np.int8).reshape(stride, stride)
     return _grid_to_dominoes(g, n)
+
+
+def heights(n, count=1, seed=0):
+    """`count` exact six-vertex DWBC samples at the free-fermion point.
+
+    This is the whole fast path: uniform tilings of AD(n) by shuffling, then
+    the push-forward, both in C. Returns an array of shape
+    (count, n+1, n+1) of height functions, equal in law to cftp_sample at
+    a1 = a2 = b1 = b2 = 1, c1 = c2 = sqrt(2), and far cheaper -- 0.6 s against
+    128 s at n = 512.
+    """
+    lib = _lib()
+    stride = 2 * n + 2
+    plane = stride * stride
+    buf = (ctypes.c_int8 * (plane * count))()
+    rc = lib.aztec_sample_many(n, count, buf, seed & ((1 << 64) - 1),
+                               (seed >> 64) & ((1 << 64) - 1), 0, 1)
+    if rc:
+        raise RuntimeError(f"aztec_sample_many failed with code {rc}")
+    out = np.empty((count, n + 1, n + 1), dtype=np.int64)
+    cell = (ctypes.c_int64 * ((n + 1) * (n + 1)))()
+    for s in range(count):
+        grid = ctypes.cast(ctypes.byref(buf, s * plane),
+                           ctypes.POINTER(ctypes.c_int8))
+        rc = lib.aztec_push_forward(n, grid, cell)
+        if rc:
+            raise RuntimeError(f"aztec_push_forward failed with code {rc}")
+        out[s] = np.frombuffer(bytes(cell), dtype=np.int64).reshape(
+            n + 1, n + 1)
+    return out

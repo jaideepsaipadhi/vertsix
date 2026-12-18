@@ -10531,8 +10531,9 @@ def test_the_c_shuffler_matches_the_reference_and_samples_the_right_law():
     """Two separate things, because one does not imply the other.
 
     First, fed the same uniforms, aztec_shuffle.c reproduces the Python
-    reference's tiling exactly. That checks the logic -- the direction codes,
-    the bad-block rule, the sliding and the creation scan order.
+    reference's tiling exactly, and its push-forward reproduces the Python
+    one. That checks the logic -- the direction codes, the bad-block rule, the
+    sliding, the creation scan order, and the height integration.
 
     Second, left to its own generator, it still samples the right law. That is
     a different claim and the first test cannot see it, because the first test
@@ -10578,6 +10579,16 @@ def test_the_c_shuffler_matches_the_reference_and_samples_the_right_law():
         assert got == want, (
             f"at n={n} the C shuffler and the Python reference disagree on "
             f"the same uniforms: {len(set(got) ^ set(want))} dominoes differ")
+
+    # the C push-forward must agree with the Python one too, since the
+    # distribution test below goes through the C one
+    for n in (2, 3, 4, 5, 8):
+        t = aztec_c.tilings(n, 1, seed=900 + n)[0]
+        want = six_vertex_height(t, n)
+        got = aztec_c.heights(n, 1, seed=900 + n)[0]
+        assert np.array_equal(got, want), (
+            f"at n={n} the C push-forward and the Python one disagree:\n"
+            f"{got}\nagainst\n{want}")
 
     n, N = 3, 20000
     draws = aztec_c.tilings(n, N, seed=20261217)

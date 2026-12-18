@@ -695,16 +695,33 @@ So for `Δ < -1` at large `n`, nothing that updates configurations locally --
 however well vectorised -- will do, and the two directions that remain both
 leave CFTP behind:
 
-- **Special loci where the model is exactly solvable without MCMC.** On the
-  free-fermion locus `a1a2 + b1b2 = c1c2` (`Δ = 0`) the DWBC model corresponds
-  to domino tilings of the Aztec diamond (Ferrari-Spohn,
-  arXiv:cond-mat/0605406), which have direct `O(n²)` samplers of
-  domino-shuffling type -- no chain, no coalescence wait. The correspondence
-  is not quite free: a `c1` vertex answers to two domino configurations, so it
-  carries weight 2 for the tilings to be counted once, which fixes the point
-  on the locus rather than letting any `Δ = 0` weights through. It is a
-  measure-zero slice, but it is the slice people most often want pictures of,
-  and it is the one slice where this sampler's cost is avoidable entirely.
+- **Special loci where the model is exactly solvable without MCMC** -- done,
+  and worth 200x. On the free-fermion locus `a1a2 + b1b2 = c1c2` (`Δ = 0`) the
+  DWBC model corresponds to domino tilings of the Aztec diamond (Ferrari-Spohn,
+  arXiv:cond-mat/0605406), which domino shuffling samples with no chain and no
+  coalescence wait. `experiments/aztec_shuffle.c` does that and pushes the
+  tiling forward to a height function; against the vectorised CFTP tier at
+  `Δ = 0`:
+
+  | `n` | CFTP | shuffling | |
+  |---|---|---|---|
+  | 64 | 0.082 s | 0.001 s | 60x |
+  | 128 | 0.695 s | 0.012 s | 58x |
+  | 256 | 8.18 s | 0.081 s | 101x |
+  | 512 | 127.8 s | 0.609 s | 210x |
+
+  The gap widens because shuffling is cubic in `n` and CFTP quartic, so this
+  is the asymptotic gain and not a constant factor. The measure is exact, not
+  approximate: enumerating every tiling at `n = 2, 3, 4` shows the fibre
+  fractions equal the Boltzmann probabilities to 0, 0 and 1.4e-17.
+
+  The correspondence is not quite free: a `c1` vertex answers to two domino
+  configurations, so both `c` types carry weight `sqrt(2)` for the tilings to
+  be counted once, which fixes `a = b = 1, c = sqrt(2)` rather than letting any
+  `Δ = 0` weights through. Dividing the multiplicity by `2^n` leaves the
+  classical 2-enumeration `sum over ASMs of 2^m = 2^(n(n-1)/2)`. So this is a
+  measure-zero slice -- but it is the slice people most often want pictures
+  of, and on it the cost above is gone.
 - **Integrability for the general case** -- which turns out to be blocked, and
   blocked in the same place. The idea is a sequential exact sampler: fix the
   configuration row by row from exact conditionals, no Markov chain and so no
