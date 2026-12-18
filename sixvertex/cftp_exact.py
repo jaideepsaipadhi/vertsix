@@ -329,16 +329,42 @@ def _estimate_T(n, weights=None):
     sweeps a correct guess would -- 458752 against 262144 at n=160. At
     Delta = -4 it undershoots by n=64.
 
-    It is left alone because the measurements do not support a replacement.
-    The ratio is flat at about 2 up to some size that shrinks as Delta falls,
-    then climbs, and six sizes at three values of Delta are not enough to place
-    that crossover. Nor is a single window worth much against the spread: the
-    five seeds at Delta=-3, n=96 ranged over a factor of four, and working out
-    the expected cost of every fixed window at each measured point, the current
-    one is already the best or within noise of it at n=48, 96 and 160, and
-    loses only 1.10x at n=128 and 2x at n=64. Tuning it properly means
-    characterising the crossover, which is a piece of research and not a
-    change to this function.
+    It is left alone, and this has now been settled rather than assumed. The
+    crossover WAS characterised: fitting
+
+        T* = 2 n^2 max(1, (n / n_c)^alpha),   n_c = A exp(B / lambda)
+
+    with Delta = -cosh(lambda) gives A = 0.30, B = 9.75, alpha = 2.5, and an
+    rms error of 0.32 doublings, i.e. 1.25x in T*, over the nineteen measured
+    points. B = 9.75 against pi^2 = 9.8696 is almost certainly not a
+    coincidence: exp(-pi^2 / lambda) is the elliptic nome in Baxter's
+    antiferroelectric parametrisation, so n_c is tracking the correlation
+    length.
+
+    And it does not help. Scoring every rule against the measured per-seed
+    T* values, as expected sweeps relative to a perfect oracle:
+
+        perfect oracle (unattainable: T* depends on the seed)    1.00x
+        best fixed window per (n, Delta), chosen with hindsight  1.21x
+        the window in place                                      1.68x
+        the fitted model, used directly                          2.08x
+        the fitted model, best variant found                     1.50x
+
+    The fitted model is WORSE than the crude window it would replace, despite
+    tracking T* to 1.25x, because the cost is asymmetric: undershooting by a
+    few percent buys a whole extra doubling, while overshooting costs only the
+    overshoot. A systematically high guess is worth more than an accurate one.
+    The best variant found claws back 1.12x, in-sample, with three fitted
+    parameters and a margin chosen after the fact on nineteen cells -- which is
+    not a result.
+
+    The ceiling is 1.39x over the current window and needs hindsight to reach,
+    because the binding constraint is not the estimate: T* varies by a factor
+    of two to four ACROSS SEEDS at fixed (n, Delta) -- the five seeds at
+    Delta=-3, n=96 ranged over exactly that -- and no function of n and Delta
+    can predict a per-seed quantity. The doubling schedule already caps the
+    waste at 2x, which is most of the way to the 1.21x that perfect per-cell
+    knowledge would give.
 
     Delta is also not the whole story: these were all measured at a1=a2=b1=b2=1,
     where Delta fixes c, and nothing here establishes that the anisotropic

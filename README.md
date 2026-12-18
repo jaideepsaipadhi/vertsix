@@ -577,17 +577,33 @@ Getting any gain from threading took four wrong turns, all recorded in
    Measured end to end: **1.42x to 1.60x fewer sweeps** for `Δ >= -2`,
    unchanged below it, identical samples throughout.
 
-   **Below `Δ = -2` the window is known to be wrong and is left alone.** The
-   ratio is flat at about 2 up to a size that shrinks as Δ falls, then climbs;
+   **Below `Δ = -2` the window is wrong and is deliberately left alone.**
    `2.5n^2` undershoots from n=128 at `Δ = -3` and from n=64 at `Δ = -4`, and
-   the doubling then costs about 1.75x the sweeps a correct guess would
-   (458752 against 262144 at `Δ = -3`, n=160). Six sizes at three values of Δ
-   are not enough to place that crossover, and against the seed-to-seed spread
-   -- a factor of four at `Δ = -3`, n=96 -- the current window is already the
-   best fixed choice, or within noise of it, at most measured points. Fixing
-   it properly means characterising the crossover, which is research rather
-   than a change to one function. Δ is not the whole story either: these were
-   all measured at `a1=a2=b1=b2=1`, where Δ fixes `c`.
+   the doubling then costs about 1.75x what a correct guess would. The
+   crossover was then characterised -- fitting
+   `T* = 2n^2 max(1, (n/n_c)^α)` with `n_c = A exp(B/λ)`, `Δ = -cosh λ`, gives
+   `A = 0.30`, `B = 9.75`, `α = 2.5` to within 1.25x on T*, and `B` against
+   `π² = 9.8696` says `n_c` is tracking the correlation length, since
+   `exp(-π²/λ)` is the nome in Baxter's antiferroelectric parametrisation.
+
+   **And it does not help.** Scored against the measured per-seed `T*`, as
+   expected sweeps relative to a perfect oracle:
+
+   | window rule | × oracle |
+   |---|---|
+   | perfect oracle (unattainable: `T*` depends on the seed) | 1.00x |
+   | best fixed window per (n, Δ), with hindsight | 1.21x |
+   | the window in place | 1.68x |
+   | the fitted model, used directly | 2.08x |
+   | the fitted model, best variant found | 1.50x |
+
+   The fitted model is *worse* than the crude window it would replace, because
+   the cost is asymmetric: undershooting by a few percent buys a whole extra
+   doubling, so a systematically high guess beats an accurate one. The ceiling
+   is 1.39x and needs hindsight, because the binding constraint is that `T*`
+   varies by 2-4x *across seeds* at fixed (n, Δ), which no function of n and Δ
+   can predict. Δ is not the whole story either: these were all measured at
+   `a1=a2=b1=b2=1`, where Δ fixes `c`.
 
    This affects efficiency only -- coalescence certifies the sample, so any
    window is exact, and a sample is independent of `T` once the chains have
