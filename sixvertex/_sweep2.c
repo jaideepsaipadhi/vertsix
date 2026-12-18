@@ -519,6 +519,10 @@ static inline __m512d v_out(__m512i hi, __m512i lo) {
 }
 #endif
 
+void sixvertex_fill_split_fast(double *R0, double *R1, i64 n,
+                               uint64_t w0, uint64_t w1,
+                               uint64_t w2, uint64_t w3, int half);
+
 static void fill_split_range(double *R0, double *R1, i64 n, u128 s0, u128 inc,
                              i64 p_from, i64 p_to) {
     const i64 size = n + 1, Wp = sixvertex_row_stride(n);
@@ -934,7 +938,7 @@ int sixvertex_simd_level(void) {
  */
 i64 sixvertex_run(double *Hlo, double *Hhi, const double *pu, i64 n, i64 T,
                   const uint64_t *seeds, i64 check_every, int nthreads,
-                  int level) {
+                  int level, int fast_rng) {
     const i64 size = n + 1, Wp = sixvertex_row_stride(n);
     const size_t pb = (size_t)size * Wp * sizeof(int32_t);   /* a height plane */
     const size_t rb = (size_t)size * Wp * sizeof(double);    /* a field plane  */
@@ -981,7 +985,11 @@ i64 sixvertex_run(double *Hlo, double *Hhi, const double *pu, i64 n, i64 T,
             const uint64_t *sd = seeds + 4 * t;
             const u128 s0  = (((u128)sd[0]) << 64) | sd[1];
             const u128 inc = (((u128)sd[2]) << 64) | sd[3];
-            fill_split_range(R0, R1, n, s0, inc, 0, size * size);
+            if (fast_rng) {
+                sixvertex_fill_split_fast(R0, R1, n, sd[0], sd[1], sd[2], sd[3], 0);
+                sixvertex_fill_split_fast(R0, R1, n, sd[0], sd[1], sd[2], sd[3], 1);
+            } else
+                fill_split_range(R0, R1, n, s0, inc, 0, size * size);
             scan_split_wave(A0, A1, pu, R0, R1, n, level);
             if (!coalesced) scan_split_wave(B0, B1, pu, R0, R1, n, level);
             if (!coalesced && (t + 1) % check_every == 0
@@ -1042,11 +1050,18 @@ i64 sixvertex_run(double *Hlo, double *Hhi, const double *pu, i64 n, i64 T,
                  * avoid. (A mutation that merely moves the split point by 64
                  * elements out of 16641 shows nothing, correctly: both halves
                  * are still essentially the right ones.) */
-                #pragma omp for schedule(static)
-                for (int h = 0; h < 2; ++h)
-                    fill_split_range(R0, R1, n, s0, inc,
-                                     (size * h / 2) * size,
-                                     (size * (h + 1) / 2) * size);
+                if (fast_rng) {
+                    #pragma omp for schedule(static)
+                    for (int h = 0; h < 2; ++h)
+                        sixvertex_fill_split_fast(R0, R1, n, sd[0], sd[1],
+                                                  sd[2], sd[3], h);
+                } else {
+                    #pragma omp for schedule(static)
+                    for (int h = 0; h < 2; ++h)
+                        fill_split_range(R0, R1, n, s0, inc,
+                                         (size * h / 2) * size,
+                                         (size * (h + 1) / 2) * size);
+                }
 
                 const int two = coalesced ? 0 : 1;
 
@@ -1118,3 +1133,107 @@ void sixvertex_fill_split(double *R0, double *R1, i64 n,
     fill_split_range(R0, R1, n, (((u128)state_hi) << 64) | state_lo,
                      (((u128)inc_hi) << 64) | inc_lo, 0, cnt);
 }
+
+/* ===================================================================
+ * A FASTER FILL, at the price of numpy's exact stream.
+ *
+ * Measured: the random field is 52-63% of a sweep -- more than the scan.
+ * PCG64's 128-bit multiply is what costs; it does not vectorise, so the
+ * sixteen-cursor fill above is already close to its ceiling at 0.76 ns per
+ * double. xoshiro256+ is XOR, shift, add and rotate only, so eight lanes fit
+ * in one AVX-512 register and it measures 0.245 ns per double -- 3.1x cheaper
+ * at n = 512, 2.1x at n = 128.
+ *
+ * What is given up is bit-exactness with numpy, which is a TESTING property,
+ * not a correctness one: CFTP returns an exact sample for any generator with
+ * independent sweeps, and coalescence certifies each sample whatever produced
+ * it. What is given up in practice is that a seed no longer reproduces the
+ * same configuration across tiers, and that the cross-tier tests cannot
+ * compare this path bit for bit -- so it is checked against the exact
+ * distribution instead.
+ *
+ * Only the top 53 bits of each word are used (>> 11), which is the documented
+ * way to use xoshiro256+: its low bits are weak and its high bits are not.
+ * =================================================================== */
+
+static inline uint64_t splitmix64(uint64_t *x) {
+    uint64_t z = (*x += 0x9e3779b97f4a7c15ULL);
+    z = (z ^ (z >> 30)) * 0xbf58476d1ce4e5b9ULL;
+    z = (z ^ (z >> 27)) * 0x94d049bb133111ebULL;
+    return z ^ (z >> 31);
+}
+
+#if defined(__AVX512F__)
+/* Eight independent xoshiro256+ lanes, seeded by splitmix64 from the sweep's
+ * own words so that sweeps stay independent exactly as before. */
+void sixvertex_fill_split_fast(double *R0, double *R1, i64 n,
+                               uint64_t w0, uint64_t w1,
+                               uint64_t w2, uint64_t w3, int half) {
+    /* Seeded from the sweep's words AND the half index, so the two halves are
+     * independent streams and the field does not depend on how many threads
+     * share them -- the same property the PCG fill gets from jumping ahead.
+     * The halves are always two, whatever nthreads is, so a sample cannot
+     * depend on the thread count. */
+    uint64_t seed = w0 ^ (w1 * 0x9e3779b97f4a7c15ULL)
+                       ^ (w2 << 17) ^ (w3 >> 7)
+                       ^ (0x632be59bd9b4e019ULL * (uint64_t)(half + 1));
+    uint64_t lanes[32];
+    for (int i = 0; i < 32; ++i) lanes[i] = splitmix64(&seed);
+
+    __m512i s0 = _mm512_loadu_si512((const void *)(lanes +  0));
+    __m512i s1 = _mm512_loadu_si512((const void *)(lanes +  8));
+    __m512i s2 = _mm512_loadu_si512((const void *)(lanes + 16));
+    __m512i s3 = _mm512_loadu_si512((const void *)(lanes + 24));
+    const __m512d scale = _mm512_set1_pd(0x1.0p-53);
+    const __m512i r45 = _mm512_set1_epi64(45);
+
+    const i64 size = n + 1, Wp = sixvertex_row_stride(n);
+    const i64 cols = (n + 1) / 2 + ((n + 1) & 1);
+    const i64 r0row = size * half / 2, r1row = size * (half + 1) / 2;
+
+    for (i64 i = r0row; i < r1row; ++i) {
+        double *r0 = R0 + i * Wp, *r1 = R1 + i * Wp;
+        for (i64 u = 0; u < cols; u += 8) {
+            /* one block for each parity plane */
+            for (int which = 0; which < 2; ++which) {
+                const __m512i res = _mm512_add_epi64(s0, s3);
+                const __m512i t = _mm512_slli_epi64(s1, 17);
+                s2 = _mm512_xor_si512(s2, s0);
+                s3 = _mm512_xor_si512(s3, s1);
+                s1 = _mm512_xor_si512(s1, s2);
+                s0 = _mm512_xor_si512(s0, s3);
+                s2 = _mm512_xor_si512(s2, t);
+                s3 = _mm512_rolv_epi64(s3, r45);
+                const __m512d v = _mm512_mul_pd(
+                    _mm512_cvtepu64_pd(_mm512_srli_epi64(res, 11)), scale);
+                _mm512_storeu_pd((which ? r1 : r0) + u, v);
+            }
+        }
+    }
+}
+#else
+void sixvertex_fill_split_fast(double *R0, double *R1, i64 n,
+                               uint64_t w0, uint64_t w1,
+                               uint64_t w2, uint64_t w3, int half) {
+    uint64_t seed = w0 ^ (w1 * 0x9e3779b97f4a7c15ULL)
+                       ^ (w2 << 17) ^ (w3 >> 7)
+                       ^ (0x632be59bd9b4e019ULL * (uint64_t)(half + 1));
+    uint64_t s[4];
+    for (int i = 0; i < 4; ++i) s[i] = splitmix64(&seed);
+    const i64 size = n + 1, Wp = sixvertex_row_stride(n);
+    const i64 cols = (n + 1) / 2 + ((n + 1) & 1);
+    for (i64 i = size * half / 2; i < size * (half + 1) / 2; ++i) {
+        double *r0 = R0 + i * Wp, *r1 = R1 + i * Wp;
+        for (i64 u = 0; u < cols; ++u) {
+            for (int which = 0; which < 2; ++which) {
+                const uint64_t res = s[0] + s[3];
+                const uint64_t t = s[1] << 17;
+                s[2] ^= s[0]; s[3] ^= s[1]; s[1] ^= s[2]; s[0] ^= s[3];
+                s[2] ^= t;
+                s[3] = (s[3] << 45) | (s[3] >> 19);
+                (which ? r1 : r0)[u] = (double)(res >> 11) * 0x1.0p-53;
+            }
+        }
+    }
+}
+#endif

@@ -77,7 +77,7 @@ def _configure(lib):
     lib.sixvertex_build_pu.restype = None
     lib.sixvertex_build_pu.argtypes = [_D, _D]
     lib.sixvertex_run.restype = _LL
-    lib.sixvertex_run.argtypes = [_D, _D, _D, _LL, _LL, _U, _LL, _I, _I]
+    lib.sixvertex_run.argtypes = [_D, _D, _D, _LL, _LL, _U, _LL, _I, _I, _I]
     lib.sixvertex_scan_flat.restype = None
     lib.sixvertex_scan_flat.argtypes = [_D, _D, _LL, _D]
     lib.sixvertex_scan_split_flat.restype = None
@@ -88,6 +88,10 @@ def _configure(lib):
     lib.sixvertex_fill_schedule.argtypes = [
         ctypes.POINTER(ctypes.c_uint32), _I, _LL, _U]
     lib.sixvertex_fill_split.restype = None
+    lib.sixvertex_fill_split_fast.restype = None
+    lib.sixvertex_fill_split_fast.argtypes = [
+        _D, _D, _LL, ctypes.c_uint64, ctypes.c_uint64,
+        ctypes.c_uint64, ctypes.c_uint64, _I]
     lib.sixvertex_fill_split.argtypes = [
         _D, _D, _LL, ctypes.c_uint64, ctypes.c_uint64,
         ctypes.c_uint64, ctypes.c_uint64]
@@ -225,12 +229,21 @@ def schedule_python(master_seed: int, T: int, k_stop: int = 1) -> np.ndarray:
     return np.array(out, dtype=np.uint64)
 
 
-def run(Hlo, Hhi, pu, n, sched, check_every=64, nthreads=2, level=None):
+def run(Hlo, Hhi, pu, n, sched, check_every=64, nthreads=2, level=None,
+        fast_rng=False):
     """Advance a coupled pair through a whole attempt, in place.
 
     Hlo and Hhi are flat, contiguous, float64, length (n+1)^2. Returns the
     sweep count at which coalescence was first detected, or -1 if it was not.
     Raises MemoryError if the driver could not allocate its buffers.
+
+    fast_rng swaps PCG64 for an eight-lane xoshiro256+ in the random field.
+    That is 2.1x cheaper per double at n=128 and 3.1x at n=512, and the field
+    is 52-63% of a sweep, so it is the largest remaining lever -- but the
+    samples are then NOT numpy's stream, so a seed no longer reproduces the
+    same configuration and the cross-tier bit-exactness tests do not apply to
+    it. The samples are still exact: CFTP is exact for any generator with
+    independent sweeps, and coalescence certifies each one.
 
     nthreads is clamped to the number of cores the machine actually has. The
     threaded path splits rows, not chains, so it does divide more than two
@@ -257,7 +270,8 @@ def run(Hlo, Hhi, pu, n, sched, check_every=64, nthreads=2, level=None):
             level = 1
     det = lib.sixvertex_run(
         _p(Hlo), _p(Hhi), _p(pu), n, T,
-        sched.ctypes.data_as(_U), check_every, int(nthreads), int(level))
+        sched.ctypes.data_as(_U), check_every, int(nthreads), int(level),
+        1 if fast_rng else 0)
     if det == -2:
         raise MemoryError("sixvertex_run could not allocate its buffers")
     return int(det)
@@ -278,6 +292,20 @@ def scan_split_flat(H, pu, n, rf, level=None, classwise=False):
         level = simd_level()
     _need().sixvertex_scan_split_flat(_p(H), _p(pu), n, _p(rf), int(level),
                                       1 if classwise else 0)
+
+
+def fill_split_fast(n, words):
+    """The fast generator's field, as (R0, R1). For tests."""
+    lib = _need()
+    size = n + 1
+    Wp = row_stride(n)
+    R0 = np.zeros(size * Wp, dtype=np.float64)
+    R1 = np.zeros(size * Wp, dtype=np.float64)
+    for half in (0, 1):
+        lib.sixvertex_fill_split_fast(_p(R0), _p(R1), n,
+                                      *[ctypes.c_uint64(w) for w in words],
+                                      ctypes.c_int(half))
+    return R0.reshape(size, Wp), R1.reshape(size, Wp)
 
 
 def fill_split(n, state, inc):

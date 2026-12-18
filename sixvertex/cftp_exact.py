@@ -397,7 +397,8 @@ def _estimate_T(n, weights=None):
 
 
 def cftp_sample(n, weights, master_seed=None, initial_T=None, max_T=1 << 20,
-                progress_cb=None, check_monotone=False):
+                progress_cb=None, check_monotone=False,
+                 fast_rng=False):
     """Draw one exact sample. Raises ValueError outside the monotone region."""
     if not in_monotone_region(weights):
         A = weights["a1"] * weights["a2"]
@@ -480,7 +481,8 @@ def cftp_sample(n, weights, master_seed=None, initial_T=None, max_T=1 << 20,
             if pu is None:
                 pu = _csweep2.weight_pu(tbl)
             _csweep2.run(Hlo.ravel(), Hhi.ravel(), pu, n, sched,
-                         check_every=_COALESCENCE_CHECK_EVERY)
+                         check_every=_COALESCENCE_CHECK_EVERY,
+                         fast_rng=fast_rng)
             if progress_cb is not None:
                 progress_cb(T, attempts, bool(np.array_equal(Hlo, Hhi)))
             if np.array_equal(Hlo, Hhi):

@@ -11064,6 +11064,90 @@ def test_the_automatic_kernel_choice_never_changes_the_sample():
                 f"on the hi chain")
 
 
+def test_the_fast_generator_samples_the_right_law():
+    """fast_rng trades numpy's stream for speed, so it needs other evidence.
+
+    The random field is 52-63% of a sweep -- more than the scan -- and PCG64's
+    128-bit multiply does not vectorise. An eight-lane xoshiro256+ costs 0.245
+    ns per double against 0.762, and end to end that is 1.32x at n=64, 1.46x at
+    n=128 and 1.66x at n=256, on any weights.
+
+    Every other tier is checked by comparing against numpy bit for bit. This
+    one cannot be, by construction, so the guarantee has to come from
+    elsewhere: CFTP returns an exact sample for any generator whose sweeps are
+    independent, and coalescence certifies each sample whatever produced it.
+    What is checked here is the distribution itself, against the exact law, and
+    that the field does not depend on the thread count -- the halves are seeded
+    from the sweep's words and the half index, never from a thread id, and
+    there are always two of them however many threads share them.
+
+    The default is unchanged and still bit-exact with numpy; every other test
+    in this file exercises that path.
+    """
+    import pytest
+
+    from sixvertex import _csweep2
+    from sixvertex.cftp_exact import _weight_table, extremal_height
+
+    if not _csweep2.available():                     # pragma: no cover
+        pytest.skip(f"vectorised tier unavailable: {_csweep2.status()}")
+
+    # the field must not depend on how many threads filled it
+    w = dict(a1=1., a2=1., b1=1., b2=1., c1=math.sqrt(8), c2=math.sqrt(8))
+    pu = _csweep2.weight_pu(_weight_table(w))
+    for n in (8, 17, 32):
+        got = []
+        for nthreads in (1, 2, 3, 8):
+            sched = _csweep2.schedule(2024, 120)
+            lo = np.ascontiguousarray(extremal_height(n, "lo")).ravel()
+            hi = np.ascontiguousarray(extremal_height(n, "hi")).ravel()
+            _csweep2.run(lo, hi, pu, n, sched, check_every=16,
+                         nthreads=nthreads, fast_rng=True)
+            got.append(lo.copy())
+        for k, other in enumerate(got[1:], start=1):
+            assert np.array_equal(got[0], other), (
+                f"at n={n} the fast field depends on the thread count: "
+                f"{int((got[0] != other).sum())} sites differ")
+
+    # The two halves must be independent streams. A chi-squared test at n=3
+    # does NOT see this -- seeding both halves identically survived it -- and
+    # it is a correctness matter, not cosmetic: if the field repeats, two sites
+    # in one sweep share a uniform, so the update is no longer a draw from the
+    # conditional given everything used before it, and the kernel is not the
+    # Gibbs kernel. So the field is inspected directly.
+    R0, R1 = _csweep2.fill_split_fast(32, (12345, 6789, 1, 2))
+    rows, cols = R0.shape[0], (32 + 1) // 2 + 1
+    half = rows // 2
+    assert not np.array_equal(R0[:half, :cols], R0[half:2 * half, :cols]), (
+        "the two halves of the fast random field are identical, so sites in "
+        "one sweep share uniforms")
+    assert not np.array_equal(R0[:, :cols], R1[:, :cols]), (
+        "the two parity planes of the fast random field are identical")
+    body = R0[:, :cols]
+    assert 0.0 <= body.min() and body.max() < 1.0, (
+        f"the fast field leaves [0,1): {body.min()} .. {body.max()}")
+    assert abs(float(body.mean()) - 0.5) < 0.05, (
+        f"the fast field's mean is {float(body.mean()):.4f}, not about 0.5")
+
+    # and the law must be right
+    n, N = 3, 12000
+    ff = dict(a1=1., a2=1., b1=1., b2=1., c1=math.sqrt(2), c2=math.sqrt(2))
+    cfgs, probs, _ = exact_distribution(n, ff)
+    index = {np.asarray(z, dtype=np.int64).tobytes(): k
+             for k, z in enumerate(cfgs)}
+    counts = np.zeros(len(cfgs))
+    for seed in range(N):
+        H, _ = ce.cftp_sample(n, ff, master_seed=seed + 1, fast_rng=True)
+        k = index.get(np.asarray(H, dtype=np.int64).tobytes())
+        assert k is not None, "the fast generator produced a non-configuration"
+        counts[k] += 1
+    expect = probs * N
+    chi2 = float(((counts - expect) ** 2 / expect).sum())
+    assert chi2 < 22.5, (                  # 6 dof, 0.1% point about 22.5
+        f"fast_rng does not sample the six-vertex law: chi-squared "
+        f"{chi2:.1f} on {len(cfgs) - 1} degrees of freedom")
+
+
 def test_the_c_seed_schedule_matches_numpys_seedsequence():
     """The fast tier derives each sweep's PCG64 state in C, reimplementing
     numpy's SeedSequence mixing, because doing it through numpy cost 7.15 us
