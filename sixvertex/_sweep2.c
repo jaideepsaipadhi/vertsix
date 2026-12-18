@@ -131,6 +131,23 @@
  * which drives H to a near-fixed point where almost nothing flips. Every
  * number in this header comes from a harness that draws a fresh field each
  * sweep.
+ *
+ * A ROW HEAT-BATH -- replacing a whole row at once by a draw from its exact
+ * conditional, which a forward-backward pass gives in O(n) because the row's
+ * weight factorises over consecutive pairs -- was the one remaining idea that
+ * could have changed the sweep COUNT rather than the cost of a sweep. It needs
+ * a monotone coupling to be usable in CFTP at all; the sequential inverse-CDF
+ * coupling (one uniform per site, left to right) turns out to have one, with
+ * no violation over 21048 ordered environment pairs and 8.4M draws at n = 5,
+ * at three weight points. But the sweeps it saves do not pay for themselves:
+ * coalescence of the coupled extremal pair at Delta = -3, median of 3 seeds,
+ * came to 1.0x the single-site count at n = 8 and 12, 2.0x at n = 16 and 24,
+ * and 0.5x -- worse -- at n = 32, all inside the 2-4x spread across seeds that
+ * the coalescence table reports. Against that, a row sweep does a DP with a
+ * division per site and does not vectorise, so it would cost several times a
+ * site sweep even written as well as this file is. Measured, not assumed, and
+ * only after checking the coupling: without monotonicity there is no exact
+ * sampler here at all, so that had to come first either way.
  */
 
 #include <math.h>
