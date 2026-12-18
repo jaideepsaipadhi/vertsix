@@ -238,6 +238,58 @@ def test_conservation_law_not_a_bug():
     assert np.max(np.abs(d1 - d3)) > 1e-3
 
 
+def test_samples_are_valid_height_functions_at_a_size_that_uses_the_kernel():
+    """The same structural check as above, but at n=128.
+
+    n = 4, 7 and 9 cannot reach the code that does the work at scale: the
+    16-wide AVX-512 row kernel only engages once a parity class holds at least
+    sixteen sites, the padding columns of sixvertex_row_stride only exist to
+    be stepped over by a vector tail, and the threaded driver's two passes over
+    the rows are a no-op on a grid that small. A stride or padding error at
+    scale would leave every small case correct.
+
+    Checks the height-function invariants rather than a distribution, because
+    those are what a geometry bug breaks: unit steps between neighbours and the
+    domain-wall boundary. Costs about a second.
+
+    Goes through cftp_sample rather than exact_sample: the latter is the
+    sequential sampler, which is exponential in n and refuses sizes like this
+    one, so it is the CFTP path that has to be checked at scale.
+    """
+    n = 128
+    w = dict(a1=1.0, a2=1.0, b1=1.0, b2=1.0,
+             c1=math.sqrt(2), c2=math.sqrt(2))
+    from sixvertex.cftp_exact import cftp_sample
+
+    H, _ = cftp_sample(n, w, master_seed=11)
+    H = np.asarray(H, dtype=np.int64)
+    assert H.shape == (n + 1, n + 1), H.shape
+
+    drow = np.abs(np.diff(H, axis=0))
+    dcol = np.abs(np.diff(H, axis=1))
+    bad_row = np.argwhere(drow != 1)
+    bad_col = np.argwhere(dcol != 1)
+    assert bad_row.size == 0, (
+        f"{len(bad_row)} vertical steps are not +-1, first at "
+        f"{tuple(bad_row[0])}")
+    assert bad_col.size == 0, (
+        f"{len(bad_col)} horizontal steps are not +-1, first at "
+        f"{tuple(bad_col[0])}")
+
+    j = np.arange(n + 1)
+    assert (H[0, :] == j).all() and (H[n, :] == n - j).all(), "row boundary"
+    assert (H[:, 0] == j).all() and (H[:, n] == n - j).all(), "column boundary"
+
+    # a height function that collapsed to an extremal one would pass
+    # everything above, so require the interior to be neither
+    interior = H[1:n, 1:n]
+    assert interior.min() >= 0 and interior.max() <= n
+    lo = np.abs(np.subtract.outer(np.arange(1, n), np.arange(1, n)))
+    assert not np.array_equal(interior, lo), (
+        "the sample is the lower extremal height function, so the chains "
+        "probably never moved")
+
+
 def test_rejects_invalid_weights():
     """Non-positive / non-finite weights must fail loudly, not return junk.
 
@@ -10367,6 +10419,14 @@ def test_each_configuration_accounts_for_its_share_of_aztec_tilings():
     Summed over configurations this must reproduce the Aztec diamond's
     2^(n(n+1)/2) tilings, which is checked here rather than assumed, because a
     fast sampler on this locus would rest on it.
+
+    Dividing by the 2^n gives sum over ASMs of 2^m = 2^(n(n-1)/2), which is
+    the classical 2-enumeration of alternating sign matrices
+    (Mills-Robbins-Rumsey). So what this test really pins is that the
+    free-fermion point weights each ASM by 2 to the number of its -1 entries
+    -- the same statement reached from the Aztec side and from the ASM side,
+    which is why it is worth having as an exact check rather than a
+    distributional one.
     """
     from sixvertex import faces
 
