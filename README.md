@@ -711,7 +711,11 @@ leave CFTP behind:
   | 512 | 127.8 s | 0.609 s | 210x |
 
   The gap widens because shuffling is cubic in `n` and CFTP quartic, so this
-  is the asymptotic gain and not a constant factor. The measure is exact, not
+  is the asymptotic gain and not a constant factor. `/api/exact` uses it when
+  the weights qualify, reported as `method: aztec-shuffling`, and its size cap
+  rises from 250 to 512 there -- the 250 is a CFTP cap, and at `n = 512` the
+  two methods are 128 s and 0.6 s. Weights it cannot sample are still capped
+  at 250. The measure is exact, not
   approximate: enumerating every tiling at `n = 2, 3, 4` shows the fibre
   fractions equal the Boltzmann probabilities to 0, 0 and 1.4e-17.
 

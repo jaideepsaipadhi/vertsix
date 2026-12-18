@@ -13,6 +13,8 @@ import numpy as np
 from sixvertex.cftp_exact import (cftp_sample as cftp_exact_sample,
                                   in_monotone_region)
 from sixvertex.exact import exact_sample, MAX_EXACT_N
+from sixvertex import _aztec
+from sixvertex import free_fermion_sample, is_symmetric_free_fermion
 from sixvertex import stochastic as _stochastic
 from sixvertex import domains as _domains
 
@@ -171,6 +173,23 @@ def _run_exact_job(job_id, n, a1, a2, b1, b2, c1, c2, seed):
             H, info = exact_sample(n, a1=a1, a2=a2, b1=b1, b2=b2,
                                    c1=c1, c2=c2, seed=seed)
             H = H.astype(np.float32)
+        elif is_symmetric_free_fermion(w) and _aztec.available():
+            # At a1 = a2 = b1 = b2 = a and c1 = c2 = a*sqrt(2) the model is
+            # uniform domino tilings of the Aztec diamond, which shuffling
+            # samples outright -- no chain, no coalescence to wait for, and
+            # cubic rather than quartic in n. That is 0.6 s at n = 512 against
+            # 128 s for CFTP, which is the difference between a page that
+            # answers and one that times out. Exact, not approximate:
+            # enumerating every tiling at n = 2, 3, 4 gives fibre fractions
+            # equal to the Boltzmann probabilities.
+            #
+            # Checked before CFTP but after the sequential sampler, so small
+            # n keeps the method -- and the seed-to-sample mapping -- it has
+            # always had.
+            H = free_fermion_sample(n, 1, master_seed=seed)[0]
+            H = H.astype(np.float32)
+            info = {"sweeps": 0, "attempts": 1, "master_seed": seed,
+                    "method": "aztec-shuffling"}
         elif in_monotone_region(w):
             # CFTP with the correct four-face rule is valid on the whole
             # region c1c2 >= a1a2 and c1c2 >= b1b2, not merely at the uniform
@@ -503,7 +522,17 @@ def api_exact_start():
     # unjustified result.
     try:
         data = request.get_json(force=True, silent=True)
-        n, w, seed = _parse_request(data, n_min=4, n_max=250)
+        # The 250 cap is a CFTP cap: its cost is quartic, so n=256 already
+        # takes 8 s here and n=512 takes 128 s, which a shared host cannot
+        # give a public endpoint. At the symmetric free-fermion point the
+        # Aztec fast path is cubic and does n=512 in 0.6 s, so the cap there
+        # is the memory of the height integration rather than the time.
+        # Parsed twice because the limit depends on the weights, which
+        # _parse_request returns: the first call only reads them.
+        probe = _parse_request(data, n_min=4, n_max=1 << 30)
+        fast = is_symmetric_free_fermion(probe[1]) and _aztec.available()
+        n, w, seed = _parse_request(data, n_min=4,
+                                    n_max=512 if fast else 250)
     except BadRequest as e:
         return jsonify({"ok": False, "error": str(e)}), 400
     a1, a2 = w["a1"], w["a2"]

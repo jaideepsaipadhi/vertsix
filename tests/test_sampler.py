@@ -10671,6 +10671,61 @@ def test_the_free_fermion_fast_path_is_offered_only_where_it_is_right():
         f"chi-squared {chi2:.1f} on {len(cfgs) - 1} degrees of freedom")
 
 
+def test_the_server_raises_its_size_cap_only_where_shuffling_applies():
+    """n > 250 is allowed at the free-fermion point and nowhere else.
+
+    The 250 cap is a CFTP cap: quartic cost puts n=256 at 8 s and n=512 at
+    128 s, which a shared host cannot hand a public endpoint. At the symmetric
+    free-fermion point the Aztec path is cubic and draws n=512 in about 0.6 s,
+    so the cap can be 512 there -- but only there, because the method only
+    applies there. Both halves are checked: the raised cap and the cap that
+    stays.
+    """
+    import time
+
+    import pytest
+
+    import server as srv
+
+    if not srv._aztec.available():                   # pragma: no cover
+        pytest.skip(f"the C shuffler is unavailable: {srv._aztec.status()}")
+
+    app = srv.app.test_client()
+    root2 = math.sqrt(2.0)
+    ff = {"n": 320, "a1": 1, "a2": 1, "b1": 1, "b2": 1,
+          "c_up": root2, "c_down": root2, "seed": 5}
+    started = app.post("/api/exact/start", json=ff)
+    assert started.status_code == 200, started.get_json()
+    job = started.get_json().get("job_id")
+    assert job, "an n=320 free-fermion job was not started"
+    try:
+        for _ in range(600):
+            state = app.get(f"/api/exact/status/{job}").get_json()
+            if state.get("status") in ("done", "error", "failed"):
+                break
+            time.sleep(0.05)
+        assert state.get("status") == "done", state
+        assert state["info"]["method"] == "aztec-shuffling", (
+            f"the free-fermion job did not use shuffling: {state['info']}")
+    finally:
+        with srv._jobs_lock:
+            srv._jobs.pop(job, None)
+
+    # the same size with weights shuffling cannot handle is still refused
+    for weights, why in (((2.0, 2.0), "Delta = -1"),
+                         ((root2, 1.0), "c1 != c2")):
+        body = dict(ff, c_up=weights[0], c_down=weights[1])
+        r = app.post("/api/exact/start", json=body)
+        assert r.status_code == 400, (
+            f"n=320 was accepted with weights shuffling cannot sample ({why})")
+        assert "250" in r.get_json().get("error", ""), (
+            f"the refusal should quote the CFTP cap: {r.get_json()}")
+        leaked = r.get_json().get("job_id")
+        if leaked:                                   # pragma: no cover
+            with srv._jobs_lock:
+                srv._jobs.pop(leaked, None)
+
+
 def test_the_c_seed_schedule_matches_numpys_seedsequence():
     """The fast tier derives each sweep's PCG64 state in C, reimplementing
     numpy's SeedSequence mixing, because doing it through numpy cost 7.15 us
