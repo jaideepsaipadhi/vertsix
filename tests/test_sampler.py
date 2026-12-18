@@ -11454,6 +11454,93 @@ def test_the_exact_endpoint_sends_the_height_in_the_right_orientation():
                if np.array_equal(sent, direct.T) else ""))
 
 
+def test_the_monotone_region_is_exactly_where_the_coupling_is_monotone():
+    """The guard CFTP rests on, checked in both directions.
+
+    cftp_sample refuses weights outside c1c2 >= a1a2 and c1c2 >= b1b2,
+    because outside it the sandwiching argument has no monotone coupling to
+    stand on: Hlo <= Hhi stops being preserved, the two chains can meet
+    without having been squeezed together, and coalescence stops certifying
+    anything. A sample returned from there would not be wrong by a little --
+    it would not be the six-vertex measure at all. Nothing downstream could
+    detect it, since every other check in this suite assumes the sample is
+    what CFTP says it is.
+
+    Both halves are tested, because each failure direction is real:
+
+    too loose -- if the region admitted a non-monotone point, CFTP would run
+    there and return a silently wrong sample. Run with check_monotone=True,
+    which compares the two chains after every sweep, across the region: the
+    boundary (where the inequalities hold with equality), deep
+    antiferroelectric, all three kinds of asymmetric weights, and both
+    extremes of overall scale, since the predicate is scale-invariant.
+
+    too strict -- the guard would refuse weights that are fine. The outside
+    half uses n=8: at n=6 three of these points showed no violation in
+    thousands of sweeps and looked as though the guard were conservative,
+    which is why the size is pinned here rather than left small for speed.
+    """
+    import pytest
+
+    r2 = math.sqrt(2)
+    inside = [
+        ("boundary", dict(a1=1., a2=1., b1=1., b2=1., c1=r2, c2=r2)),
+        ("deep antiferro", dict(a1=1., a2=1., b1=1., b2=1.,
+                                c1=math.sqrt(8), c2=math.sqrt(8))),
+        ("asymmetric a", dict(a1=0.5, a2=2.0, b1=1., b2=1., c1=2., c2=2.)),
+        ("asymmetric b", dict(a1=1., a2=1., b1=0.4, b2=2.5, c1=2., c2=2.)),
+        ("asymmetric c", dict(a1=1., a2=1., b1=1., b2=1., c1=0.8, c2=5.0)),
+        ("all asymmetric", dict(a1=0.7, a2=1.3, b1=0.6, b2=1.9,
+                                c1=1.1, c2=3.3)),
+        ("a at the boundary", dict(a1=1., a2=1., b1=0.3, b2=0.3,
+                                   c1=1., c2=1.)),
+        ("b at the boundary", dict(a1=0.3, a2=0.3, b1=1., b2=1.,
+                                   c1=1., c2=1.)),
+        ("scale 1e-6", dict(a1=1e-6, a2=1e-6, b1=1e-6, b2=1e-6,
+                            c1=2e-6, c2=2e-6)),
+        ("scale 1e6", dict(a1=1e6, a2=1e6, b1=1e6, b2=1e6,
+                           c1=2e6, c2=2e6)),
+    ]
+    for name, w in inside:
+        assert ce.in_monotone_region(w), f"{name} should be inside the region"
+        for seed in range(3):
+            _, info = ce.cftp_sample(6, w, master_seed=seed,
+                                     check_monotone=True)
+            assert info["monotonicity_violations"] == 0, (
+                f"{name}, seed {seed}: the ordering broke "
+                f"{info['monotonicity_violations']} times inside the region, "
+                f"so CFTP is returning uncertified samples there")
+
+    outside = [
+        ("c below a and b", dict(a1=1., a2=1., b1=1., b2=1., c1=0.8, c2=0.8)),
+        ("b dominant", dict(a1=1., a2=1., b1=3., b2=3., c1=1., c2=1.)),
+        ("a dominant", dict(a1=3., a2=3., b1=1., b2=1., c1=1., c2=1.)),
+    ]
+    for name, w in outside:
+        assert not ce.in_monotone_region(w), f"{name} should be outside"
+        with pytest.raises(ValueError, match="monotone"):
+            ce.cftp_sample(6, w, master_seed=0)
+
+        # and the refusal is earned: bypass the guard and the ordering breaks
+        real = ce.in_monotone_region
+        ce.in_monotone_region = lambda w, tol=1e-12: True
+        try:
+            seen = 0
+            for seed in range(4):
+                try:
+                    _, info = ce.cftp_sample(8, w, master_seed=seed,
+                                             check_monotone=True,
+                                             max_T=1 << 10)
+                except RuntimeError:
+                    continue
+                seen += info["monotonicity_violations"]
+        finally:
+            ce.in_monotone_region = real
+        assert seen > 0, (
+            f"{name}: the ordering never broke, so this refusal is not "
+            f"justified by the measurement and the guard may be too strict")
+
+
 def test_the_c_seed_schedule_matches_numpys_seedsequence():
     """The fast tier derives each sweep's PCG64 state in C, reimplementing
     numpy's SeedSequence mixing, because doing it through numpy cost 7.15 us
