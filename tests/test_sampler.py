@@ -13017,6 +13017,105 @@ def test_the_off_square_sampler_is_right_on_the_pure_python_path_too():
         "all-zero weights must be refused, not divided by")
 
 
+def test_the_concurrency_cap_holds_under_simultaneous_requests():
+    """The cap under real contention, which no single-threaded test can show.
+
+    /api/exact/start counts running jobs and then inserts one. Check-then-act
+    is the classic race: if the count and the insert were not under the same
+    lock, two requests arriving together would both see a free slot and both
+    take it, and the cap -- which exists because concurrent transfer-matrix
+    builds are what exhausts a small instance -- would be advisory. They are
+    both inside `with _jobs_lock` today; this is what keeps them there.
+
+    Twenty-four requests are fired from twenty-four threads while a watcher
+    samples the number of running jobs throughout. Exactly
+    _MAX_CONCURRENT_JOBS must be admitted, the rest refused with 429, and the
+    observed peak must never exceed the cap -- the peak is the part that
+    matters, since a count taken only at the end would miss a transient
+    over-admission entirely.
+
+    What this test can and cannot show, measured rather than assumed: simply
+    splitting the count and the insert across two lock acquisitions does NOT
+    fail it, because the window is too narrow for these threads to interleave
+    under the GIL. Widening that window to 20 ms makes the race manifest
+    completely -- all 24 admitted against a cap of 3 -- and the test catches
+    it at once. So it detects a race that manifests and does not prove
+    atomicity for an arbitrarily narrow one; the atomicity itself is a
+    property of the code, which this guards against being changed carelessly
+    rather than proving from the outside.
+    """
+    import threading
+    import time
+    from collections import Counter
+
+    import server as srv
+
+    app = srv.app.test_client()
+    body = {"n": 24, "a1": 1, "a2": 1, "b1": 1, "b2": 1,
+            "c_up": 2.0, "c_down": 2.0}
+
+    with srv._jobs_lock:
+        srv._jobs.clear()
+
+    codes = []
+    codes_lock = threading.Lock()
+    peak = [0]
+    watching = [True]
+
+    def watch():
+        while watching[0]:
+            with srv._jobs_lock:
+                running = sum(1 for j in srv._jobs.values()
+                              if j.get("status") == "running")
+            peak[0] = max(peak[0], running)
+            time.sleep(0.002)
+
+    def fire():
+        response = app.post("/api/exact/start", json=body)
+        with codes_lock:
+            codes.append(response.status_code)
+
+    watcher = threading.Thread(target=watch)
+    watcher.start()
+    try:
+        threads = [threading.Thread(target=fire) for _ in range(24)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+    finally:
+        watching[0] = False
+        watcher.join()
+
+    try:
+        counts = Counter(codes)
+        assert set(counts) <= {200, 429}, (
+            f"concurrent starts produced unexpected statuses: {dict(counts)}")
+        assert counts[200] == srv._MAX_CONCURRENT_JOBS, (
+            f"{counts[200]} requests were admitted against a cap of "
+            f"{srv._MAX_CONCURRENT_JOBS}: {dict(counts)}")
+        assert peak[0] <= srv._MAX_CONCURRENT_JOBS, (
+            f"{peak[0]} jobs were running at once against a cap of "
+            f"{srv._MAX_CONCURRENT_JOBS}; the slot count and the insert are "
+            f"not atomic")
+
+        # and the admitted ones finish rather than leaking a slot
+        for _ in range(400):
+            with srv._jobs_lock:
+                still = sum(1 for j in srv._jobs.values()
+                            if j.get("status") == "running")
+            if not still:
+                break
+            time.sleep(0.05)
+        with srv._jobs_lock:
+            statuses = Counter(j["status"] for j in srv._jobs.values())
+        assert statuses.get("running", 0) == 0, (
+            f"a job never left the running state: {dict(statuses)}")
+    finally:
+        with srv._jobs_lock:
+            srv._jobs.clear()
+
+
 def test_the_c_seed_schedule_matches_numpys_seedsequence():
     """The fast tier derives each sweep's PCG64 state in C, reimplementing
     numpy's SeedSequence mixing, because doing it through numpy cost 7.15 us
