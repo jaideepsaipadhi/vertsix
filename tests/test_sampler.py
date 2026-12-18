@@ -11783,6 +11783,84 @@ def test_the_vertex_differences_are_conservation_laws_of_the_boundary():
             f"a distributional test could see the convention after all")
 
 
+def test_the_sequential_samplers_own_law_is_boltzmann_exactly():
+    """The sequential sampler checked without sampling anything.
+
+    Every other check on this sampler draws from it and compares histograms,
+    which costs thousands of draws to resolve a few percent and can only ever
+    bound the error statistically. But the sampler is deterministic given its
+    tables: it picks a starting row with probability B[0][r]/sum(B[0]), then
+    at each level picks the next row with probability proportional to
+    tw * B[i+1][r2]. Replaying those conditionals for a given configuration
+    gives the exact probability the sampler assigns it, with no noise at all,
+    and that can be compared with the Boltzmann weight directly.
+
+    Done here over EVERY configuration -- 42, 429 and 7436 at n = 4, 5, 6 --
+    rather than the handful a histogram can resolve. Agreement is to machine
+    precision (max error ~1e-17), the assigned probabilities sum to 1 exactly
+    (so no mass is lost in the backward pass), and partition_function()
+    reproduces the enumerated Z.
+
+    Weights include a fully asymmetric point. Note what that does and does not
+    establish: under DWBC the within-pair assignment is invisible to the
+    measure -- #a1 = #a2, #b1 = #b2 and #c1 - #c2 = n are all fixed, so
+    exchanging the labels of any pair multiplies every weight by the same
+    factor and cancels. This check therefore pins the sampler as a function of
+    the products a1a2, b1b2 and c1c2, which is everything the measure depends
+    on; the labels themselves are pinned separately, on single cells, in the
+    convention test.
+    """
+    def assigned_probability(S, H):
+        n = S.n
+        rows = [tuple(int(x) for x in H[i]) for i in range(n + 1)]
+        start = [r for r in S.levels[0] if r in S.B[0]]
+        total0 = sum(S.B[0][r] for r in start)
+        if rows[0] not in S.B[0]:
+            return 0.0
+        p = S.B[0][rows[0]] / total0
+        cur = rows[0]
+        for i in range(n):
+            targets, tws = S.trans[i][cur]
+            probs = [tw * S.B[i + 1].get(r2, 0.0)
+                     for r2, tw in zip(targets, tws)]
+            total = sum(probs)
+            if total <= 0:
+                return 0.0
+            try:
+                k = targets.index(rows[i + 1])
+            except ValueError:
+                return 0.0
+            p *= probs[k] / total
+            cur = rows[i + 1]
+        return p
+
+    cases = [
+        ("ice point", dict(a1=1., a2=1., b1=1., b2=1., c1=1., c2=1.), (4, 5)),
+        ("c = 2", dict(a1=1., a2=1., b1=1., b2=1., c1=2., c2=2.), (4, 5)),
+        ("fully asymmetric",
+         dict(a1=0.7, a2=1.3, b1=0.6, b2=1.9, c1=1.1, c2=3.3), (4, 5, 6)),
+    ]
+    for name, w, sizes in cases:
+        for n in sizes:
+            cfgs, boltzmann, z_sum = exact_distribution(n, w)
+            S = ExactSampler(n, w)
+            got = np.array([assigned_probability(S, H) for H in cfgs])
+
+            assert abs(got.sum() - 1.0) < 1e-12, (
+                f"{name}, n={n}: the sampler's own probabilities sum to "
+                f"{got.sum():.15f}, so it can reach states outside the "
+                f"enumeration or loses mass in the backward pass")
+            err = np.abs(got - boltzmann).max()
+            assert err < 1e-12, (
+                f"{name}, n={n}: the sampler assigns a probability differing "
+                f"from Boltzmann by {err:.3e} on one of {len(cfgs)} "
+                f"configurations -- it is not an exact sampler")
+            assert math.isclose(S.partition_function(), z_sum, rel_tol=1e-9), (
+                f"{name}, n={n}: partition_function() gives "
+                f"{S.partition_function():.10g}, enumeration gives "
+                f"{z_sum:.10g}")
+
+
 def test_the_c_seed_schedule_matches_numpys_seedsequence():
     """The fast tier derives each sweep's PCG64 state in C, reimplementing
     numpy's SeedSequence mixing, because doing it through numpy cost 7.15 us
