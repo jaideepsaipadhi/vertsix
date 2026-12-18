@@ -60,6 +60,9 @@ _I = ctypes.c_int
 
 # OpenMP is optional: without it the pragmas compile away and the driver is
 # serial, which is the default behaviour anyway.
+# Below this size the AVX2 kernel beats the AVX-512 one; see run().
+_AVX512_MIN_N = 72
+
 _FLAG_SETS = [
     _cbuild.REQUIRED_FLAGS + _cbuild.TUNING_FLAGS + ["-fopenmp"],
     _cbuild.REQUIRED_FLAGS + _cbuild.TUNING_FLAGS,
@@ -238,6 +241,20 @@ def run(Hlo, Hhi, pu, n, sched, check_every=64, nthreads=2, level=None):
     T = sched.size // 4
     if level is None:
         level = simd_level()
+        # simd_level() answers what the CPU supports, which is not the same as
+        # what pays. A parity class holds only about n/2 sites per row, so the
+        # 16-wide kernel runs mostly on masked tails at small n, and 512-bit
+        # work can downclock besides. Measured on this host, alternating,
+        # AVX-512 against AVX2: 1.51x slower at n=32, 1.22x at 48, 1.12x at 64,
+        # then 1.14x faster at 80, 1.08x at 96, 1.23x at 128. So below the
+        # crossover the narrower kernel is the faster one.
+        #
+        # The sample does not depend on the level -- tests pin every path
+        # against the numpy reference -- so this is purely which arithmetic
+        # gets there first. The threshold is from measurements on one machine;
+        # a host whose 512-bit units do not throttle would want it lower.
+        if level == 2 and n < _AVX512_MIN_N:
+            level = 1
     det = lib.sixvertex_run(
         _p(Hlo), _p(Hhi), _p(pu), n, T,
         sched.ctypes.data_as(_U), check_every, int(nthreads), int(level))

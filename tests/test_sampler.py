@@ -11018,6 +11018,52 @@ def test_the_torch_engine_is_only_chosen_when_it_can_help():
         assert (np.abs(np.diff(H, axis=1)) == 1).all()
 
 
+def test_the_automatic_kernel_choice_never_changes_the_sample():
+    """Picking a kernel by size must be a speed decision only.
+
+    simd_level() says what the CPU supports; run() now also asks whether the
+    widest kernel pays at this size. A parity class holds about n/2 sites per
+    row, so the 16-wide kernel runs mostly on masked tails when n is small --
+    measured here, AVX-512 against AVX2: 1.51x slower at n=32, 1.22x at 48,
+    1.12x at 64, then 1.14x faster at 80 and 1.23x at 128. End to end that is
+    1.39x, 1.15x and 1.11x at n=32, 48 and 64.
+
+    The risk is not slowness, it is that an automatic choice silently changes
+    what is drawn. So the default path is compared against every explicit
+    level on both sides of the threshold.
+    """
+    import pytest
+
+    from sixvertex import _csweep2
+    from sixvertex.cftp_exact import _weight_table, extremal_height
+
+    if not _csweep2.available():                     # pragma: no cover
+        pytest.skip(f"vectorised tier unavailable: {_csweep2.status()}")
+
+    w = dict(a1=1., a2=1., b1=1., b2=1., c1=math.sqrt(8), c2=math.sqrt(8))
+    pu = _csweep2.weight_pu(_weight_table(w))
+    top = _csweep2.simd_level()
+
+    for n in (32, 64, 72, 80, 96):                   # across _AVX512_MIN_N = 72
+        results = {}
+        for level in [None] + list(range(top + 1)):
+            sched = _csweep2.schedule(31337, 96)
+            lo = np.ascontiguousarray(extremal_height(n, "lo")).ravel()
+            hi = np.ascontiguousarray(extremal_height(n, "hi")).ravel()
+            _csweep2.run(lo, hi, pu, n, sched, check_every=16, level=level)
+            results[level] = (lo.copy(), hi.copy())
+        base_lo, base_hi = results[None]
+        for level, (lo, hi) in results.items():
+            if level is None:
+                continue
+            assert (base_lo.view(np.uint64) == lo.view(np.uint64)).all(), (
+                f"at n={n} the automatic choice disagrees with level {level} "
+                f"on the lo chain in {int((base_lo != lo).sum())} sites")
+            assert (base_hi.view(np.uint64) == hi.view(np.uint64)).all(), (
+                f"at n={n} the automatic choice disagrees with level {level} "
+                f"on the hi chain")
+
+
 def test_the_c_seed_schedule_matches_numpys_seedsequence():
     """The fast tier derives each sweep's PCG64 state in C, reimplementing
     numpy's SeedSequence mixing, because doing it through numpy cost 7.15 us
