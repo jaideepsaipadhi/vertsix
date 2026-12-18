@@ -10971,6 +10971,53 @@ def test_cftp_refuses_rather_than_returning_an_uncoalesced_pair():
         f"the window should only grow: {seen}")
 
 
+def test_the_torch_engine_is_only_chosen_when_it_can_help():
+    """Torch runs on a GPU or on request, not merely because it imports.
+
+    `use_torch = _HAS_TORCH` meant anyone with a CPU-only torch installed got
+    the torch engine, and on CPU it is slower at every size measured -- 0.18x
+    numpy's sweep rate at n = 8, 0.23x at 32, 0.32x at 96, 0.47x at 192, never
+    reaching parity, because small tensors are all overhead. The fallback
+    string already read "install torch for GPU support", so the intent was the
+    GPU; the condition did not say so.
+
+    Both engines are correct -- each was checked against the exact
+    distribution at n = 4, giving p = 0.81 (numpy) and p = 0.68 (torch) -- so
+    this is a speed decision, and the explicit `device` argument still forces
+    torch for anyone who wants it.
+    """
+    import pytest
+
+    from sixvertex import sampler as sp
+
+    if not sp._HAS_TORCH:
+        pytest.skip("torch is not installed, so there is no choice to make")
+
+    import torch
+
+    s = sp.SixVertexSampler(n=8, c_up=1.0, c_down=1.0)
+    if torch.cuda.is_available():
+        assert s.use_torch, "a GPU is available but the torch engine was not used"
+    else:
+        assert not s.use_torch, (
+            "torch was chosen with no GPU present, where it is the slower "
+            f"engine; device reads {s.device!r}")
+        assert "no GPU" in str(s.device), (
+            f"the device string should say why torch was declined: {s.device!r}")
+
+    # an explicit device still forces torch, whatever is available
+    forced = sp.SixVertexSampler(n=8, c_up=1.0, c_down=1.0, device="cpu")
+    assert forced.use_torch, (
+        "device='cpu' asks for the torch engine on the CPU and must get it")
+
+    # and whichever engine runs, it must still produce a valid height function
+    for sampler_obj in (s, forced):
+        sampler_obj.step(20)
+        H = np.asarray(sampler_obj.height_array(), dtype=np.int64)
+        assert (np.abs(np.diff(H, axis=0)) == 1).all()
+        assert (np.abs(np.diff(H, axis=1)) == 1).all()
+
+
 def test_the_c_seed_schedule_matches_numpys_seedsequence():
     """The fast tier derives each sweep's PCG64 state in C, reimplementing
     numpy's SeedSequence mixing, because doing it through numpy cost 7.15 us

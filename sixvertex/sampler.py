@@ -26,15 +26,34 @@ class SixVertexSampler:
         self.c1 = float(c_up)
         self.c2 = float(c_down)
 
-        self.use_torch = _HAS_TORCH
+        # Torch is used when there is a GPU to use it on, or when the caller
+        # names a device explicitly. Not merely because torch imports.
+        #
+        # It had been `use_torch = _HAS_TORCH`, which turned the accelerator on
+        # for anyone with a CPU-only torch installed -- and on CPU it is a
+        # decelerator at every size measured: 0.18x numpy's sweep rate at
+        # n = 8, 0.23x at 32, 0.32x at 96, 0.47x at 192, never reaching parity.
+        # Small tensors are all overhead. The fallback message even read
+        # "install torch for GPU support", so the intent was always the GPU;
+        # the condition just did not say so. Both engines sample the same law
+        # (checked against the exact distribution at n = 4: p = 0.81 and 0.68),
+        # so this is purely about speed.
+        self.use_torch = _HAS_TORCH and (
+            device is not None or torch.cuda.is_available())
         if self.use_torch:
             if device is None:
-                device = "cuda" if torch.cuda.is_available() else "cpu"
+                device = "cuda"
             self.device = torch.device(device)
             if seed is not None:
                 torch.manual_seed(seed)
         else:
-            self.device = "cpu (numpy fallback -- install torch for GPU support)"
+            if _HAS_TORCH:
+                self.device = ("cpu (numpy engine -- torch is installed but "
+                               "no GPU is available, and on CPU it is slower; "
+                               "pass device='cpu' to force it)")
+            else:
+                self.device = (
+                    "cpu (numpy fallback -- install torch for GPU support)")
             if seed is not None:
                 np.random.seed(seed)
 
