@@ -85,6 +85,31 @@ def cftp_sample(n: int, c_up: float = 1.0, c_down: float = 1.0,
                  master_seed: int | None = None,
                  initial_T: int = 16, max_T: int = 1 << 21,
                  progress_cb=None):
+    """Only correct at c_up = c_down = 1, and it now refuses anything else.
+
+    Everything above documents why: p_up = c_up/(c_up + c_down) is the only
+    place the weights enter, so at c_up = c_down it is 1/2 whatever c is, and
+    the chain returns the uniform measure for every such c -- total variation
+    0.37 from the measure asked for at c = 2. At c_up != c_down it returns
+    neither that measure nor the uniform one.
+
+    It used to compute all of those and hand them back without comment, which
+    is the one failure mode worse than an error: a caller writing
+    `from sixvertex.cftp import cftp_sample` gets this function, under the
+    same name as the correct one in cftp_exact, and nothing tells them. The
+    module is kept because tests pin the defect through _half_sweep, but the
+    public entry point should not lie. Refusing is strictly better than
+    returning a sample from a distribution nobody asked for.
+    """
+    if not (c_up == 1.0 and c_down == 1.0):
+        raise ValueError(
+            f"sixvertex.cftp.cftp_sample is correct only at "
+            f"c_up = c_down = 1 (got c_up={c_up!r}, c_down={c_down!r}); at "
+            f"c_up = c_down it silently returns the uniform measure for every "
+            f"c, and at c_up != c_down it returns no six-vertex measure at "
+            f"all. Use sixvertex.cftp_exact.cftp_sample, which is exact "
+            f"wherever c1*c2 >= a1*a2 and c1*c2 >= b1*b2."
+        )
     if master_seed is None:
         master_seed = np.random.randint(0, 2**31 - 1)
 

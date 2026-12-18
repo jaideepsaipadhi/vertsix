@@ -3076,9 +3076,11 @@ def test_a_permutation_inside_the_domain_is_not_necessary():
 def test_general_domain_sampler_is_exact_on_the_square():
     """The general-domain CFTP against the enumerated law, at c != 1.
 
-    Run on the square so the answer is independently known; the staircase
-    version of this check lives in experiments/validate_domains.py, which is
-    too slow for the suite.
+    Run on the square so the answer is independently known. The non-square
+    cases are checked by
+    test_the_general_domain_cftp_matches_enumeration_off_the_square below;
+    experiments/validate_domains.py runs the same comparison on larger domains
+    than the suite has time for.
     """
     import numpy as np
 
@@ -7227,8 +7229,10 @@ def test_the_legacy_cftp_is_correct_at_exactly_one_weight_point():
     license using this module for antiferroelectric sampling.
     """
     import numpy as np
+    import pytest
 
-    from sixvertex.cftp import cftp_sample
+    from sixvertex.cftp import _half_sweep, cftp_sample
+    from sixvertex.sampler import SixVertexSampler
 
     n, N = 4, 4000
     cfgs = enumerate_height_functions(n)
@@ -7236,11 +7240,37 @@ def test_the_legacy_cftp_is_correct_at_exactly_one_weight_point():
     _c, unif, _z = exact_distribution(
         n, dict(a1=1.0, a2=1.0, b1=1.0, b2=1.0, c1=1.0, c2=1.0))
 
+    # The public entry point now REFUSES everything but the uniform point,
+    # because handing back a sample from a distribution nobody asked for is
+    # worse than an error. The measurements below therefore drive the chain
+    # through _half_sweep, which is what actually carried the defect, so the
+    # evidence for it survives the fix.
+    for c_up, c_down in ((2.0, 2.0), (0.5, 0.5), (1.0, 2.0)):
+        with pytest.raises(ValueError, match="correct only at"):
+            cftp_sample(n=n, c_up=c_up, c_down=c_down, master_seed=0)
+
+    i_idx, j_idx = np.meshgrid(np.arange(n + 1), np.arange(n + 1),
+                               indexing="ij")
+    interior = (i_idx > 0) & (i_idx < n) & (j_idx > 0) & (j_idx < n)
+    parity = (i_idx + j_idx) % 2
+    masks = [interior & (parity == 0), interior & (parity == 1)]
+
     def empirical(c1, c2):
+        p_up = c1 / (c1 + c2)
+        H = SixVertexSampler.extremal_height(n, "lo").astype(np.float64)
+        rng = np.random.default_rng(17)
+        for _ in range(1500):                       # burn in
+            for m in masks:
+                H = _half_sweep(H, m, rng.random(H.shape).astype(np.float32),
+                                p_up)
         counts = np.zeros(len(cfgs))
-        for s in range(N):
-            H, _ = cftp_sample(n=n, c_up=c1, c_down=c2, master_seed=s)
-            counts[keys[np.asarray(H, dtype=np.int64).tobytes()]] += 1
+        for _ in range(N):
+            for m in masks:
+                H = _half_sweep(H, m, rng.random(H.shape).astype(np.float32),
+                                p_up)
+            idx = keys.get(H.astype(np.int64).tobytes())
+            if idx is not None:
+                counts[idx] += 1
         return counts / counts.sum()
 
     def tv(p, q):
@@ -7248,7 +7278,10 @@ def test_the_legacy_cftp_is_correct_at_exactly_one_weight_point():
 
     noise = 0.05  # total-variation sampling error at N=4000 over 42 cells
 
-    # (a) exact at the uniform point
+    # (a) exact at the uniform point -- still reachable through the public
+    #     entry point, since that is where the module is right
+    H_ok, _ = cftp_sample(n=n, c_up=1.0, c_down=1.0, master_seed=1)
+    assert np.asarray(H_ok).shape == (n + 1, n + 1)
     e11 = empirical(1.0, 1.0)
     assert tv(e11, unif) < noise, tv(e11, unif)
 
@@ -11146,6 +11179,109 @@ def test_the_fast_generator_samples_the_right_law():
     assert chi2 < 22.5, (                  # 6 dof, 0.1% point about 22.5
         f"fast_rng does not sample the six-vertex law: chi-squared "
         f"{chi2:.1f} on {len(cfgs) - 1} degrees of freedom")
+
+
+def test_the_general_domain_cftp_matches_enumeration_off_the_square():
+    """domains.py on domains that are NOT squares, against enumeration.
+
+    The check above runs on the full square, where cftp_exact already knows the
+    answer, and its docstring used to say the staircase version lived in
+    experiments/validate_domains.py. That file appeared in no commit. So the
+    one thing domains.py exists for -- domains that are not squares -- had no
+    comparison against an independent oracle anywhere, in the suite or out of
+    it.
+
+    The oracle here is enumeration: list every height function on the domain,
+    weight each by its vertex counts, and compare. It shares no code with the
+    sampler beyond the face classification. Two domains and two weight points
+    are run here; experiments/validate_domains.py does six domains including
+    219- and 387-state ones, where it also agrees.
+    """
+    import pytest
+
+    from experiments.brute_domain import enumerate_heights
+    from sixvertex.domains import cftp_sample as domain_cftp
+    from sixvertex.domains import classify_counts
+
+    notch = np.ones((4, 4), dtype=bool)
+    notch[0, 3] = False
+    stair = np.ones((4, 4), dtype=bool)
+    stair[0, 2:] = False
+    stair[1, 3] = False
+
+    cases = [("square less one cell", notch), ("staircase", stair)]
+    weights = [("ice point", dict(a1=1., a2=1., b1=1., b2=1., c1=1., c2=1.)),
+               ("c = 2", dict(a1=1., a2=1., b1=1., b2=1., c1=2., c2=2.))]
+
+    for dname, mask in cases:
+        heights = enumerate_heights(mask)
+        assert len(heights) > 1, f"{dname} enumerated to {len(heights)} states"
+        index = {H.tobytes(): i for i, H in enumerate(heights)}
+        for wname, w in weights:
+            raw = []
+            for H in heights:
+                x = 1.0
+                for k, v in classify_counts(H, mask).items():
+                    x *= w[k] ** v
+                raw.append(x)
+            exact = np.array(raw) / sum(raw)
+
+            N = 1200
+            counts = np.zeros(len(heights))
+            for s in range(N):
+                H, _ = domain_cftp(mask, w, master_seed=s + 1)
+                k = index.get(np.asarray(H, dtype=np.int64).tobytes())
+                assert k is not None, (
+                    f"{dname} at {wname}: the sampler produced a height "
+                    f"function that is not in the enumeration:\n{H}")
+                counts[k] += 1
+            keep = exact > 0
+            chi2 = float(((counts[keep] - exact[keep] * N) ** 2
+                          / (exact[keep] * N)).sum())
+            dof = int(keep.sum()) - 1
+            try:
+                from scipy.stats import chi2 as _c
+                p = float(_c.sf(chi2, dof))
+            except ImportError:                      # pragma: no cover
+                pytest.skip("scipy is needed for the chi-squared tail")
+            assert p > 1e-4, (
+                f"{dname} at {wname}: the sampler disagrees with the "
+                f"enumerated law, chi-squared {chi2:.1f} on {dof} dof "
+                f"(p = {p:.2e})")
+
+
+def test_the_superseded_cftp_module_refuses_what_it_gets_wrong():
+    """sixvertex.cftp is correct only at c_up = c_down = 1 and must say so.
+
+    Its own header documents the defect in detail: p_up = c_up/(c_up + c_down)
+    is the only place the weights enter, so at c_up = c_down it is 1/2 for
+    every c and the chain returns the uniform measure -- total variation 0.37
+    from the measure asked for at c = 2 -- while at c_up != c_down it returns
+    no six-vertex measure at all.
+
+    For all of that it still computed those samples and handed them back
+    without a word, under the SAME function name as the correct sampler in
+    cftp_exact, so `from sixvertex.cftp import cftp_sample` quietly got the
+    wrong one. Documenting a trap is not removing it. The uniform point still
+    works, because there it is right.
+    """
+    import pytest
+
+    from sixvertex import cftp as superseded
+
+    H, info = superseded.cftp_sample(4, 1.0, 1.0, master_seed=3)
+    assert np.asarray(H).shape == (5, 5), (
+        "the uniform point is where this module is correct and must still work")
+
+    for c_up, c_down in ((2.0, 2.0), (0.5, 0.5), (1.0, 2.0), (2.0, 1.0)):
+        with pytest.raises(ValueError, match="correct only at"):
+            superseded.cftp_sample(4, c_up, c_down, master_seed=3)
+
+    # and the correct one is unaffected at those same weights
+    for c_up, c_down in ((2.0, 2.0), (1.0, 2.0)):
+        w = dict(a1=1., a2=1., b1=1., b2=1., c1=c_up, c2=c_down)
+        H2, _ = ce.cftp_sample(4, w, master_seed=3)
+        assert np.asarray(H2).shape == (5, 5)
 
 
 def test_the_c_seed_schedule_matches_numpys_seedsequence():
