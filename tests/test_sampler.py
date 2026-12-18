@@ -48,6 +48,7 @@ from itertools import product
 import numpy as np
 
 import sixvertex
+from sixvertex import cftp_exact as ce
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
@@ -10923,6 +10924,51 @@ def test_free_fermion_sample_defaults_and_refusals():
     assert not sixvertex.is_free_fermion(
         dict(a1=-1.0, a2=-1.0, b1=1.0, b2=1.0, c1=root2, c2=root2)), (
         "negative weights must be refused, not multiplied into a positive A")
+
+
+def test_cftp_refuses_rather_than_returning_an_uncoalesced_pair():
+    """Running out of budget must raise, and the progress callback must fire.
+
+    Coverage found both of these unexercised. The first is the safety net that
+    matters most in the whole file: if the chains have not met, the two copies
+    disagree and neither is a sample from the measure, so the only honest
+    outcome is an error. Were that raise ever turned into a return, callers
+    would get a height function that looks perfectly valid -- right boundary,
+    unit steps -- and is drawn from nothing in particular. No test covered it.
+
+    The callback is the server's only window into a long job, and the server
+    test reaches it only indirectly, so its arguments are checked here.
+    """
+    import pytest
+
+    w = dict(a1=1., a2=1., b1=1., b2=1., c1=math.sqrt(8), c2=math.sqrt(8))
+
+    # a budget far too small for n=24 at Delta = -3, which needs thousands
+    with pytest.raises(RuntimeError, match="did not coalesce"):
+        ce.cftp_sample(24, w, master_seed=1, initial_T=1, max_T=2)
+
+    # and it really is the budget, not the weights: with room it succeeds
+    H, info = ce.cftp_sample(24, w, master_seed=1, max_T=1 << 20)
+    assert info["method"] == "cftp"
+    assert (np.abs(np.diff(np.asarray(H, dtype=np.int64), axis=0)) == 1).all()
+
+    seen = []
+
+    def spy(T, attempts, coalesced):
+        seen.append((int(T), int(attempts), bool(coalesced)))
+
+    H2, info2 = ce.cftp_sample(16, w, master_seed=2, progress_cb=spy,
+                               max_T=1 << 20)
+    assert seen, "the progress callback was never called"
+    assert seen[-1][2] is True, (
+        f"the last callback should report coalescence: {seen[-1]}")
+    assert all(a is False for _, _, a in seen[:-1]), (
+        f"only the final callback may report coalescence: {seen}")
+    assert seen[-1][0] == info2["sweeps"], (
+        f"the callback's sweep count {seen[-1][0]} disagrees with the "
+        f"reported {info2['sweeps']}")
+    assert [t for t, _, _ in seen] == sorted(t for t, _, _ in seen), (
+        f"the window should only grow: {seen}")
 
 
 def test_the_c_seed_schedule_matches_numpys_seedsequence():
