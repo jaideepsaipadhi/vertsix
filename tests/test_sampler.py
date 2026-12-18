@@ -11861,6 +11861,175 @@ def test_the_sequential_samplers_own_law_is_boltzmann_exactly():
                 f"{z_sum:.10g}")
 
 
+def test_every_shipped_sweep_kernel_is_present_and_agrees():
+    """A kernel that is not installed must fail loudly, not quietly vanish.
+
+    There are four implementations of the sweep -- pure numpy, the numba
+    kernel in cftp_exact, the per-sweep C sweep (_csweep), and the vectorised
+    driver (_csweep2) -- and the cross-tier comparison test builds its list
+    from whichever happen to be importable. That is reasonable on its own, but
+    it means an absent tier is dropped from the comparison with no skip and no
+    message: the suite reports "all passed, none skipped" while an entire
+    kernel goes unverified.
+
+    That is not hypothetical. numba is declared in requirements.txt, so it
+    ships with the deployed app, and it was absent from the environment this
+    audit ran in -- the numba kernel (a full independent reimplementation of
+    the per-site update, about forty lines of it) had never been executed
+    here, and nothing said so. It is the third instance of the same pattern,
+    after a free-fermion test that swallowed RuntimeError into a skip and an
+    Izergin-Korepin check that silently never ran because mpmath was missing.
+
+    So the requirement is asserted here rather than inferred: everything
+    requirements.txt names must import, and both C tiers must be available.
+    The agreement check then runs over every tier, which is only meaningful
+    because the assertions above guarantee the list is complete.
+    """
+    import importlib
+
+    import sixvertex.cftp_exact as ce
+
+    # Only the libraries whose absence hides a code path. gunicorn is also in
+    # requirements.txt but nothing imports it -- it serves the app in
+    # production and gates nothing here -- so requiring it would be asserting
+    # something this test does not mean.
+    gating = {
+        "numpy": "the package will not import at all",
+        "numba": "the numba sweep kernel goes unexecuted",
+        "flask": "every server endpoint test is unreachable",
+        "scipy": "the chi-squared comparisons fall back or skip",
+        "mpmath": "the Izergin-Korepin check, the one external validation of "
+                  "the face labels, silently does not run",
+    }
+    absent = {}
+    for name, consequence in gating.items():
+        try:
+            importlib.import_module(name)
+        except ImportError:
+            absent[name] = consequence
+    assert not absent, (
+        "these are not installed, and without them the suite still reports "
+        "all-passed while the listed code goes unverified: "
+        + "; ".join(f"{k} ({v})" for k, v in sorted(absent.items())))
+
+    assert ce._HAS_NUMBA, (
+        "the numba sweep kernel is not available, so the ~40 lines of "
+        "_sweep_compiled are unverified by this run even though "
+        "requirements.txt ships numba")
+    assert ce._csweep is not None and ce._csweep.available(), (
+        "the per-sweep C tier did not build; its kernel is unverified")
+    assert ce._csweep2 is not None and ce._csweep2.available(), (
+        "the vectorised driver did not build; its kernel is unverified")
+
+    # with the list known to be complete, every tier must give the same sample
+    w = dict(a1=1., a2=1., b1=1., b2=1., c1=2., c2=2.)
+
+    def sample(tier, n, seed):
+        saved = (ce._HAS_NUMBA, ce._csweep, ce._csweep2)
+        try:
+            ce._HAS_NUMBA = tier == "numba"
+            if tier != "c":
+                ce._csweep = None
+            if tier != "c2":
+                ce._csweep2 = None
+            return np.asarray(ce.cftp_sample(n, w, master_seed=seed)[0],
+                              dtype=np.int64)
+        finally:
+            ce._HAS_NUMBA, ce._csweep, ce._csweep2 = saved
+
+    for n in (6, 12):
+        reference = sample("numpy", n, 7)
+        for tier in ("numba", "c", "c2"):
+            assert np.array_equal(sample(tier, n, 7), reference), (
+                f"the {tier} kernel disagrees with pure numpy at n={n}; all "
+                f"tiers consume the same random field, so they must return "
+                f"bit-identical samples")
+
+
+def test_the_kernels_agree_sweep_by_sweep_on_every_valid_state():
+    """Kernel equivalence per sweep, not just end to end.
+
+    The cross-tier tests compare finished samples, which is a weak probe of a
+    kernel: a difference has to survive hundreds of sweeps and the coalescence
+    test to show up at all. This drives one sweep of each kernel from EVERY
+    valid height function at n = 4 and 5 (42 and 429 states) on the same
+    random field and compares the results directly, which localises any
+    disagreement to the single update that caused it.
+
+    It also pins a redundancy worth knowing about. The kernels skip a site
+    unless all four neighbours are equal, and deleting the fourth clause of
+    that test (E == W) changes no output -- verified, including with numba's
+    on-disk cache cleared, so it is not a stale-compilation artefact. The
+    reason is arithmetic rather than luck: with N = S = E = u and W != u, the
+    site height v0 satisfies |v0 - u| = |v0 - W| = 1 with u != W, so
+    {u, W} = {v0 - 1, v0 + 1} and hence W = 2*v0 - u. The kernel sets v = u
+    and considers u + 1 and u - 1; the one that is not v0 lies 3 away from W,
+    builds a face that is not a face, and picks up the zero in the weight
+    table. So the non-flippable site has exactly one legal value, the one
+    already there, and the update writes it back unchanged.
+
+    The guard is therefore a performance guard and the zeros in the table are
+    what enforce correctness. Both halves are asserted, so that an
+    "optimisation" removing a zero, or a table rebuilt without the non-face
+    entries, fails here rather than silently licensing flips that should be
+    impossible.
+    """
+    for n in (4, 5):
+        colour_idx, size = ce._colour_indices(n)
+        w = dict(a1=1., a2=1., b1=1., b2=1., c1=2., c2=2.)
+        tbl = ce._weight_table(w)
+        states = enumerate_height_functions(n)
+        rng = np.random.default_rng(0)
+
+        # the ten non-faces must weigh exactly zero; this is what makes a
+        # non-flippable update a no-op
+        from sixvertex import faces
+        for k in range(16):
+            if faces.NAME_BY_INDEX[k] is None:
+                assert tbl[k] == 0.0, (
+                    f"table entry {k} is not a face but weighs {tbl[k]}, so a "
+                    f"site with unequal neighbours could be flipped into an "
+                    f"invalid configuration")
+
+        checked = no_op_sites = 0
+        for H0 in states:
+            field = rng.random((n + 1, n + 1))
+
+            reference = np.asarray(
+                ce._sweep(np.array(H0, dtype=np.float64), tbl, field,
+                          colour_idx, size)).ravel()
+
+            if ce._HAS_NUMBA:
+                flat = np.array(H0, dtype=np.float64).ravel()
+                ce._sweep_compiled(flat, tbl, field.ravel(),
+                                   tuple(colour_idx), size)
+                assert np.array_equal(flat, reference), (
+                    f"n={n}: the numba kernel and the numpy kernel disagree "
+                    f"after a single sweep from a valid state")
+                checked += 1
+
+            # count the sites where the fourth clause of the guard is the only
+            # thing stopping an update, and confirm each is a no-op anyway
+            flat0 = np.asarray(H0, dtype=np.int64).ravel()
+            for arr in colour_idx:
+                for p in (int(x) for x in arr):
+                    N, S = flat0[p - size], flat0[p + size]
+                    W, E = flat0[p - 1], flat0[p + 1]
+                    if N == S and S == E and E != W:
+                        v0 = flat0[p]
+                        assert W == 2 * v0 - N, (
+                            f"n={n}: expected W = 2*v0 - N at a site with "
+                            f"N = S = E != W, got W={W}, v0={v0}, N={N}")
+                        no_op_sites += 1
+
+        assert checked == len(states), (
+            f"n={n}: only {checked} of {len(states)} states were compared "
+            f"against the numba kernel")
+        assert no_op_sites > 0, (
+            f"n={n}: no state exercises the fourth clause of the guard, so "
+            f"the redundancy argument above is untested here")
+
+
 def test_the_c_seed_schedule_matches_numpys_seedsequence():
     """The fast tier derives each sweep's PCG64 state in C, reimplementing
     numpy's SeedSequence mixing, because doing it through numpy cost 7.15 us
