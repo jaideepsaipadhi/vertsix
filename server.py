@@ -339,8 +339,16 @@ def _parse_request(data, n_min=4, n_max=400, n_default=40):
         n = int(n_raw)
     except (TypeError, ValueError, OverflowError):
         raise BadRequest(f"n must be an integer, got {data.get('n')!r}")
-    if n < n_min or n > n_max:
-        raise BadRequest(f"n must be between {n_min} and {n_max}, got {n}")
+    # Both None means "do not range-check at all", which the exact endpoint's
+    # probe parse needs: it calls this only to read the weights, because the
+    # real cap depends on them. It used to pass n_max = 1 << 30 instead, and
+    # since it kept n_min = 4 it was the PROBE that rejected a too-small n --
+    # so a request with n=1 came back "n must be between 4 and 1073741824",
+    # quoting a cap of a billion at a user whose actual limit is 250.
+    if n_min is not None and n_max is not None:
+        if n < n_min or n > n_max:
+            raise BadRequest(
+                f"n must be between {n_min} and {n_max}, got {n}")
 
     weights = {
         "a1": num("a1", 1.0), "a2": num("a2", 1.0),
@@ -549,7 +557,7 @@ def api_exact_start():
         # is the memory of the height integration rather than the time.
         # Parsed twice because the limit depends on the weights, which
         # _parse_request returns: the first call only reads them.
-        probe = _parse_request(data, n_min=4, n_max=1 << 30)
+        probe = _parse_request(data, n_min=None, n_max=None)
         fast = is_free_fermion(probe[1]) and _aztec.available()
         n, w, seed = _parse_request(data, n_min=4,
                                     n_max=512 if fast else 250)

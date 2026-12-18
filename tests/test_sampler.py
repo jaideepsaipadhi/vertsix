@@ -12348,6 +12348,95 @@ def test_a_job_that_cannot_be_served_reports_an_error_rather_than_hanging():
             f"the guard did not explain the failure: {state.get('error')!r}")
 
 
+def test_no_malformed_request_produces_a_500_and_the_cap_quoted_is_real():
+    """The public input surface: every bad request must be a 400, not a 500.
+
+    _parse_request exists because a non-numeric field used to raise inside the
+    view and surface as a 500 with a stack trace. That is the one response a
+    hosted endpoint should never give to bad input, so the whole battery is
+    checked rather than a couple of cases: wrong body type, unparseable JSON,
+    n as a string, a list, null, infinite, NaN, out of range either way, and
+    each weight zero, negative, infinite, NaN, a string or null.
+
+    It also pins a message defect found while probing. The exact endpoint
+    parses twice, because its size cap depends on the weights -- 512 where the
+    Aztec fast path applies, 250 for CFTP -- and the first, weight-reading
+    parse used n_max = 1 << 30 while keeping n_min = 4. So a too-SMALL n was
+    rejected by the probe, and the user was told "n must be between 4 and
+    1073741824": a cap of a billion, when the real one is 250. The probe now
+    range-checks nothing (both bounds None) and the real bounds come from the
+    second parse, so the quoted cap is the one that actually applies.
+    """
+    import json
+
+    import server as srv
+
+    app = srv.app.test_client()
+
+    cases = [
+        ("non-object body", "[1, 2, 3]"),
+        ("string body", '"hello"'),
+        ("malformed json", "{not json"),
+        ("n as a string", json.dumps({"n": "abc"})),
+        ("n as a list", json.dumps({"n": [4]})),
+        ("n null", json.dumps({"n": None})),
+        ("n infinite", json.dumps({"n": float("inf")})),
+        ("n NaN", json.dumps({"n": float("nan")})),
+        ("n below range", json.dumps({"n": 1})),
+        ("n above range", json.dumps({"n": 10 ** 6})),
+        ("n absurdly large", json.dumps({"n": 10 ** 15})),
+        ("weight zero", json.dumps({"n": 8, "a1": 0})),
+        ("weight negative", json.dumps({"n": 8, "b2": -1})),
+        ("weight NaN", json.dumps({"n": 8, "c_up": float("nan")})),
+        ("weight infinite", json.dumps({"n": 8, "c_up": float("inf")})),
+        ("weight a string", json.dumps({"n": 8, "a2": "x"})),
+        ("weight null", json.dumps({"n": 8, "b1": None})),
+        ("seed garbage", json.dumps({"n": 8, "seed": "zzz"})),
+    ]
+    for name, body in cases:
+        response = app.post("/api/exact/start", data=body,
+                            content_type="application/json")
+        assert response.status_code == 400, (
+            f"{name}: got {response.status_code}, expected 400 "
+            f"({str(response.get_json())[:120]})")
+        message = str((response.get_json() or {}).get("error", ""))
+        assert message, f"{name}: 400 with no explanation"
+
+    # The explicit finite-check on n is not load-bearing for the 400 --
+    # int(inf) raises OverflowError and int(nan) raises ValueError, both of
+    # which the surrounding except already turns into a BadRequest. What it
+    # buys is the wording, so the wording is what pins it: without the check
+    # the message says "must be an integer", which is not the useful thing to
+    # tell someone who sent inf.
+    for value, word in ((float("inf"), "inf"), (float("nan"), "nan")):
+        message = str(app.post("/api/exact/start",
+                               data=json.dumps({"n": value}),
+                               content_type="application/json")
+                      .get_json()["error"])
+        assert "finite" in message, (
+            f"n={word} should be refused as non-finite, not merely as a "
+            f"non-integer: {message}")
+
+    # the quoted cap must be the one that applies, both sides of the range
+    too_small = app.post("/api/exact/start", json={"n": 1}).get_json()["error"]
+    assert "and 250" in too_small, (
+        f"a too-small n quotes the wrong cap: {too_small}")
+
+    r2 = math.sqrt(2)
+    ff = {"n": 600, "a1": 1, "a2": 1, "b1": 1, "b2": 1,
+          "c_up": r2, "c_down": r2}
+    free_fermion = app.post("/api/exact/start", json=ff).get_json()["error"]
+    assert "and 512" in free_fermion, (
+        f"the free-fermion cap is not reported: {free_fermion}")
+
+    # and a request at exactly the free-fermion cap is accepted
+    ff512 = dict(ff, n=512)
+    accepted = app.post("/api/exact/start", json=ff512)
+    assert accepted.status_code == 200, accepted.get_json()
+    with srv._jobs_lock:
+        srv._jobs.pop(accepted.get_json()["job_id"], None)
+
+
 def test_the_c_seed_schedule_matches_numpys_seedsequence():
     """The fast tier derives each sweep's PCG64 state in C, reimplementing
     numpy's SeedSequence mixing, because doing it through numpy cost 7.15 us
