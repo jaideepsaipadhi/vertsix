@@ -524,6 +524,27 @@ change look worthwhile that measured as nothing once fixed -- a lagged
 wavefront over the colour classes "gained" 1.5x and actually gained 0.98x.
 `_sweep2.c` records what was tried and rejected alongside what works.
 
+Two more traps, both about *how* the timing is taken rather than what is
+timed, and both of which produced a confident and completely wrong diagnosis
+before being caught:
+
+- **Never time a run that just compiled.** The loader caches the built object
+  by source hash, so an edited file compiles on first use and an unedited one
+  loads from cache. Timing straight afterwards makes the freshly compiled
+  variant look about 40% slower -- which means *every* edit appears to be a
+  regression and the pristine file always appears fastest. This invented a
+  1.5x "regression" from a thread clamp, a 1.36x cost for a dead no-op the
+  compiler folds away, and a whole story about the hot loops being
+  alignment-fragile. With the cache cleared for both sides, or warmed for
+  both, every one of those differences vanished. Build in a separate process,
+  then measure.
+- **Absolute numbers on a shared two-core container drift about 2x over
+  hours.** The same unmodified code measured 0.060 s and 0.116 s at `n=64` in
+  one afternoon. Only paired measurements taken alternately, close together,
+  mean anything; the table above is internally consistent because each row was
+  taken in one run, but its absolute values are not reproducible on demand.
+  Trust the ratios.
+
 **Threading is on by default**, with two threads: 39.8 -> 22.8 us per sweep at
 `n=128`, 76.8 -> 41.8 at `n=192`. The threaded path also fuses the four colour
 classes into two passes over the rows -- classes 0 and 1 share the even rows,
@@ -532,23 +553,12 @@ traversals in C -- windowed when serial, row-split class-by-class when
 threaded, because the window cannot be divided across threads -- so a test
 pins the two against each other rather than assuming they agree.
 
-A thread count above the machine's core count is clamped down to it, in
-`_csweep2.py` rather than in C. The row split does divide more than two ways,
+A thread count above the machine's core count is clamped down to it. The row split does divide more than two ways,
 but each of its two passes ends at a barrier, so an oversubscribed run spends
 every pass waiting for a descheduled thread: on two cores at `n=256`, 512
 sweeps took 26.9 ms on two threads and 89.2 ms on eight before the clamp, and
 27.8 ms after it. The sample is bit-identical at any thread count, clamped or
 not, and a test checks that with 64 threads on a two-core machine.
-
-The clamp is in Python because `sixvertex_run` turned out to be
-alignment-fragile: adding `int cores = 2;` and a comparison the compiler folds
-away to nothing still cost **1.36x** at `n=64` (0.080 s against 0.109 s, three
-alternating rounds). The serial traversal's hot loops are inlined into that
-function and are tight enough for their code alignment to dominate; the layout
-that measures fast is luck, and perturbing the function loses it.
-`-falign-loops=32` does not rescue it -- it slows the fast version instead. So
-the C file is left exactly as measured and anything that need not be in it
-is not.
 
 Getting any gain from threading took four wrong turns, all recorded in
 `_sweep2.c`:

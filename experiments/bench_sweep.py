@@ -19,6 +19,16 @@ Each backend is forced by disabling the tiers above it, so every one runs the
 identical code path a user would get. Any tier added to cftp_exact must be
 added to only() as well -- otherwise it silently shadows the tier being
 measured and the script reports a backend against itself.
+
+Two cautions if you edit the C and then run this to see what changed:
+
+1. The first use of an edited source compiles it; the loader caches by source
+   hash, so an unedited file loads instead. Timing a run that just compiled
+   reads about 40% slow, which makes every edit look like a regression and the
+   unedited file look fastest. Warm the build in a separate process first.
+2. Absolute timings on a small shared machine drift by about 2x over hours.
+   Compare variants alternately within minutes of each other, never a number
+   taken now against one written down earlier.
 """
 from __future__ import annotations
 
