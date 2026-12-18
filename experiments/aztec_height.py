@@ -1,5 +1,8 @@
 """Thurston height function of a domino tiling.
 
+Reference implementation. The fast one that ships is sixvertex/_aztec.c,
+which is checked against this file bit for bit.
+
 Self-checking by construction: the height is integrated by breadth-first
 search and every edge is required to agree, so an error in the colouring or in
 which edges count as interior to a domino shows up as an exception rather than

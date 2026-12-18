@@ -1,8 +1,8 @@
 /* Domino shuffling on the Aztec diamond, in C.
  *
- * The Python reference in aztec_shuffle.py carries sets of (i, j, orient)
- * tuples and rebuilds them each step; that is clear but spends all its time
- * in hashing. This keeps the tiling in one cell grid.
+ * The Python reference in experiments/aztec_shuffle.py carries sets of
+ * (i, j, orient) tuples and rebuilds them each step; that is clear but spends
+ * all its time in hashing. This keeps the tiling in one cell grid.
  *
  * REPRESENTATION. One int8 per cell. A domino writes its direction at its
  * lower-left cell and direction+4 at the other cell, so the anchor is marked

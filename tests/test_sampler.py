@@ -47,6 +47,8 @@ from itertools import product
 
 import numpy as np
 
+import sixvertex
+
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from sixvertex.exact import ExactSampler, exact_sample  # noqa: E402
@@ -10373,36 +10375,41 @@ def test_the_thread_count_does_not_change_the_sample():
                 f"the hi chain depends on the thread count at n={n}")
 
 
-def test_the_free_fermion_partition_function_is_a_power_of_two():
-    """At the free-fermion point the partition function is exactly 2^(n^2/2).
+def test_the_free_fermion_partition_function_is_c_to_the_n_squared():
+    """On the symmetric free-fermion locus, Z = c^(n^2) exactly.
 
-    With a = b = 1 and c = sqrt(2) the model sits at Delta = 0, where it
-    corresponds to domino tilings of the Aztec diamond (Ferrari-Spohn,
-    arXiv:cond-mat/0605406). The Aztec diamond of size n has 2^(n(n+1)/2)
-    tilings, and the six-vertex partition function at this point comes to
-    2^(n^2/2) -- the two differ by exactly 2^(n/2), the prefactor that the
-    correspondence carries because a c vertex answers to two dominoes.
+    With a1 = a2 = a, b1 = b2 = b, c1 = c2 = c and a^2 + b^2 = c^2 -- that is
+    Delta = 0 -- the Izergin-Korepin determinant collapses and the partition
+    function is (a^2 + b^2)^(n^2/2), which is c^(n^2). The a = b = 1, c = sqrt 2
+    point used by the Aztec fast path is the special case Z = 2^(n^2/2).
 
-    This is the only closed form in the test suite that pins Z itself rather
-    than a ratio or a sample, so it checks the weight table, the face
-    convention and the enumeration together against an exact analytic value.
-    An error in any of them that happened to preserve normalisation would
-    survive every distributional test here and fail this one.
+    This is the only closed form in the suite that pins Z itself rather than a
+    ratio or a sample, so it checks the weight table, the face convention and
+    the enumeration together against an exact analytic value, and it does so
+    along a curve rather than at one point: an error preserving normalisation
+    would pass every distributional test here, and an error in the a/b split
+    would survive a check at a = b. A point off the locus is included to show
+    the identity is not vacuous -- there Z/c^(n^2) runs 1, 1.39, 2.49, 5.74.
     """
-    w = dict(a1=1., a2=1., b1=1., b2=1., c1=math.sqrt(2), c2=math.sqrt(2))
-    delta = (w["a1"] * w["a2"] + w["b1"] * w["b2"] - w["c1"] * w["c2"]) / (
-        2.0 * math.sqrt(w["a1"] * w["a2"] * w["b1"] * w["b2"]))
-    assert abs(delta) < 1e-12, f"these weights are not free-fermion: {delta}"
+    for a, b, c in ((1.0, 1.0, math.sqrt(2.0)),
+                    (0.6, 0.8, 1.0),
+                    (1.0, 2.0, math.sqrt(5.0)),
+                    (3.0, 4.0, 5.0)):
+        w = dict(a1=a, a2=a, b1=b, b2=b, c1=c, c2=c)
+        delta = (a * a + b * b - c * c) / (2.0 * a * b)
+        assert abs(delta) < 1e-12, f"({a}, {b}, {c}) is not free-fermion"
+        for n in range(1, 6):
+            _, _, Z = exact_distribution(n, w)
+            want = c ** (n * n)
+            assert abs(Z - want) < 1e-9 * want, (
+                f"at a={a}, b={b}, c={c}, n={n} the partition function is "
+                f"{Z!r}, not c^(n^2) = {want!r}")
 
-    for n in range(1, 6):
-        _, _, Z = exact_distribution(n, w)
-        want = 2.0 ** (n * n / 2.0)
-        assert abs(Z - want) < 1e-9 * want, (
-            f"at n={n} the free-fermion partition function is {Z!r}, "
-            f"not 2^(n^2/2) = {want!r}")
-        aztec = 2.0 ** (n * (n + 1) // 2)
-        assert abs(aztec / Z - 2.0 ** (n / 2.0)) < 1e-9 * 2.0 ** (n / 2.0), (
-            f"at n={n} the Aztec count and Z do not differ by 2^(n/2)")
+    # not vacuous: just off the locus the identity fails at once
+    off = dict(a1=1.0, a2=1.0, b1=1.0, b2=1.0, c1=1.2, c2=1.2)
+    _, _, Z = exact_distribution(3, off)
+    assert abs(Z / 1.2 ** 9 - 1.0) > 0.5, (
+        "Z = c^(n^2) should fail off the free-fermion locus")
 
 
 def test_each_configuration_accounts_for_its_share_of_aztec_tilings():
@@ -10549,11 +10556,12 @@ def test_the_c_shuffler_matches_the_reference_and_samples_the_right_law():
     sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]
                            / "experiments"))
     try:
-        import aztec_c
         from aztec_height import six_vertex_height
         from aztec_shuffle import is_valid_tiling, random_tiling
+
+        from sixvertex import _aztec as aztec_c
     except ImportError as exc:                       # pragma: no cover
-        pytest.skip(f"the Aztec experiment modules are unavailable: {exc}")
+        pytest.skip(f"the Aztec modules are unavailable: {exc}")
     if not aztec_c.available():
         pytest.skip(f"the C shuffler is unavailable: {aztec_c.status()}")
 
@@ -10608,6 +10616,58 @@ def test_the_c_shuffler_matches_the_reference_and_samples_the_right_law():
     # The biased version scored 83 and 163 here, so this is not a tight gate.
     assert chi2 < 22.5, (
         f"the C shuffler's own stream does not sample the free-fermion law: "
+        f"chi-squared {chi2:.1f} on {len(cfgs) - 1} degrees of freedom")
+
+
+def test_the_free_fermion_fast_path_is_offered_only_where_it_is_right():
+    """is_symmetric_free_fermion must be narrow, and free_fermion_sample must
+    sample the law cftp_sample would at that point.
+
+    The predicate is narrower than Delta == 0 on purpose. The free-fermion
+    locus is a curve and the measures along it differ -- Z = 2^(n^2/2) at
+    a = b = 1, c = sqrt 2 against Z = 1 at a = 0.6, b = 0.8, c = 1 -- so only
+    the symmetric point corresponds to uniform domino tilings. Accepting the
+    rest of the curve would hand back samples from the wrong distribution, so
+    the asymmetric free-fermion point is checked to be refused.
+    """
+    import pytest
+
+    root2 = math.sqrt(2.0)
+    good = dict(a1=1., a2=1., b1=1., b2=1., c1=root2, c2=root2)
+    assert sixvertex.is_symmetric_free_fermion(good)
+    scaled = {k: 3.7 * v for k, v in good.items()}
+    assert sixvertex.is_symmetric_free_fermion(scaled), (
+        "the overall scale is free, since every configuration has n^2 vertices")
+    for bad, why in (
+            (dict(a1=.6, a2=.6, b1=.8, b2=.8, c1=1., c2=1.),
+             "free-fermion but a != b, so not uniform tilings"),
+            (dict(a1=1., a2=1., b1=1., b2=1., c1=1., c2=1.), "the ice point"),
+            (dict(a1=1., a2=1., b1=1., b2=1., c1=2., c2=2.), "Delta = -1"),
+            (dict(a1=1., a2=2., b1=1., b2=1., c1=root2, c2=root2),
+             "a1 != a2, so not symmetric")):
+        assert not sixvertex.is_symmetric_free_fermion(bad), (
+            f"these weights should be refused ({why}): {bad}")
+
+    if not sixvertex.is_symmetric_free_fermion(good):   # pragma: no cover
+        pytest.skip("predicate disagrees with itself")
+    try:
+        H = sixvertex.free_fermion_sample(4, 20000, master_seed=24680)
+    except RuntimeError as exc:                         # pragma: no cover
+        pytest.skip(f"the fast path is unavailable: {exc}")
+
+    cfgs, probs, _ = exact_distribution(4, good)
+    index = {np.asarray(c, dtype=np.int64).tobytes(): k
+             for k, c in enumerate(cfgs)}
+    counts = np.zeros(len(cfgs))
+    for h in H:
+        k = index.get(h.tobytes())
+        assert k is not None, "the fast path returned a non-configuration"
+        counts[k] += 1
+    expect = probs * len(H)
+    chi2 = float(((counts - expect) ** 2 / expect).sum())
+    # 42 configurations, 41 degrees of freedom; the 0.1% point is about 76.
+    assert chi2 < 76.0, (
+        f"free_fermion_sample does not sample the free-fermion law: "
         f"chi-squared {chi2:.1f} on {len(cfgs) - 1} degrees of freedom")
 
 

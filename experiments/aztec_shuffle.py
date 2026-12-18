@@ -1,5 +1,8 @@
 """Domino shuffling on the Aztec diamond (Elkies-Kuperberg-Larsen-Propp).
 
+Reference implementation. The fast one that ships is sixvertex/_aztec.c,
+which is checked against this file bit for bit.
+
 STATUS: the sampler here is finished and verified; the push-forward to a
 six-vertex configuration is NOT, so nothing in sixvertex/ uses this yet. See
 the note at the end of this docstring.

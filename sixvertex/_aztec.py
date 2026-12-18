@@ -1,4 +1,4 @@
-"""Loader for the C domino-shuffling sampler in aztec_shuffle.c.
+"""Loader for the C domino-shuffling sampler in _aztec.c.
 
 Builds through the same machinery as the rest of the package so the flags
 cannot drift, and exposes two entry points:
@@ -7,8 +7,8 @@ cannot drift, and exposes two entry points:
     tiling_from(n, uniforms)  one tiling from supplied uniforms
 
 The second exists for testing: fed the same values, it reproduces
-aztec_shuffle.py's tiling bit for bit, which is how the C is checked against
-the Python reference.
+experiments/aztec_shuffle.py's tiling bit for bit, which is how the C is
+checked against the Python reference.
 
 USE tilings(), NOT a loop over seeds. Drawing one sample per seed with seeds
 1, 2, 3, ... produces visibly biased output -- the pushed-forward law failed a
@@ -25,9 +25,9 @@ import pathlib
 
 import numpy as np
 
-from sixvertex import _cbuild
+from . import _cbuild
 
-_SRC = pathlib.Path(__file__).with_name("aztec_shuffle.c")
+_SRC = pathlib.Path(__file__).with_name("_aztec.c")
 _LIB = None
 
 
