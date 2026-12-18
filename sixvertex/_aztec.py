@@ -43,11 +43,12 @@ def _configure(lib):
     lib.aztec_sample.argtypes = [
         ctypes.c_int64, ctypes.POINTER(ctypes.c_int8),
         ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64,
-        ctypes.POINTER(ctypes.c_double)]
+        ctypes.POINTER(ctypes.c_double), ctypes.c_double]
     lib.aztec_sample_many.restype = ctypes.c_int
     lib.aztec_sample_many.argtypes = [
         ctypes.c_int64, ctypes.c_int64, ctypes.POINTER(ctypes.c_int8),
-        ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64]
+        ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64, ctypes.c_uint64,
+        ctypes.c_double]
     lib.aztec_push_forward.restype = ctypes.c_int
     lib.aztec_push_forward.argtypes = [
         ctypes.c_int64, ctypes.POINTER(ctypes.c_int8),
@@ -89,34 +90,40 @@ def _grid_to_dominoes(g, n):
     return out
 
 
-def tilings(n, count=1, seed=0):
-    """`count` uniform tilings of AD(n), all from one stream."""
+def tilings(n, count=1, seed=0, p_h=0.5):
+    """`count` tilings of AD(n), all from one stream.
+
+    p_h is the chance a created block is filled horizontally; 0.5 gives the
+    uniform measure and b^2/c^2 gives the one that pushes forward to the
+    six-vertex model at the symmetric free-fermion point (a, b, c).
+    """
     stride = 2 * n + 2
     plane = stride * stride
     buf = (ctypes.c_int8 * (plane * count))()
     rc = _lib().aztec_sample_many(n, count, buf, seed & ((1 << 64) - 1),
-                                  (seed >> 64) & ((1 << 64) - 1), 0, 1)
+                                  (seed >> 64) & ((1 << 64) - 1), 0, 1,
+                                  float(p_h))
     if rc:
         raise RuntimeError(f"aztec_sample_many failed with code {rc}")
     g = np.frombuffer(bytes(buf), dtype=np.int8).reshape(count, stride, stride)
     return [_grid_to_dominoes(g[s], n) for s in range(count)]
 
 
-def tiling_from(n, uniforms):
+def tiling_from(n, uniforms, p_h=0.5):
     """One tiling from supplied uniforms, for checking against the Python."""
     stride = 2 * n + 2
     buf = (ctypes.c_int8 * (stride * stride))()
     u = np.ascontiguousarray(uniforms, dtype=np.float64)
     rc = _lib().aztec_sample(
         n, buf, 0, 0, 0, 1,
-        u.ctypes.data_as(ctypes.POINTER(ctypes.c_double)))
+        u.ctypes.data_as(ctypes.POINTER(ctypes.c_double)), float(p_h))
     if rc:
         raise RuntimeError(f"aztec_sample failed with code {rc}")
     g = np.frombuffer(bytes(buf), dtype=np.int8).reshape(stride, stride)
     return _grid_to_dominoes(g, n)
 
 
-def heights(n, count=1, seed=0):
+def heights(n, count=1, seed=0, p_h=0.5):
     """`count` exact six-vertex DWBC samples at the free-fermion point.
 
     This is the whole fast path: uniform tilings of AD(n) by shuffling, then
@@ -130,7 +137,8 @@ def heights(n, count=1, seed=0):
     plane = stride * stride
     buf = (ctypes.c_int8 * (plane * count))()
     rc = lib.aztec_sample_many(n, count, buf, seed & ((1 << 64) - 1),
-                               (seed >> 64) & ((1 << 64) - 1), 0, 1)
+                               (seed >> 64) & ((1 << 64) - 1), 0, 1,
+                               float(p_h))
     if rc:
         raise RuntimeError(f"aztec_sample_many failed with code {rc}")
     out = np.empty((count, n + 1, n + 1), dtype=np.int64)

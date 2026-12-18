@@ -719,13 +719,25 @@ leave CFTP behind:
   approximate: enumerating every tiling at `n = 2, 3, 4` shows the fibre
   fractions equal the Boltzmann probabilities to 0, 0 and 1.4e-17.
 
-  The correspondence is not quite free: a `c1` vertex answers to two domino
-  configurations, so both `c` types carry weight `sqrt(2)` for the tilings to
-  be counted once, which fixes `a = b = 1, c = sqrt(2)` rather than letting any
-  `Δ = 0` weights through. Dividing the multiplicity by `2^n` leaves the
-  classical 2-enumeration `sum over ASMs of 2^m = 2^(n(n-1)/2)`. So this is a
-  measure-zero slice -- but it is the slice people most often want pictures
-  of, and on it the cost above is gone.
+  It covers the whole symmetric curve `a^2 + b^2 = c^2`, not just `a = b`.
+  Tilings weighted `x^(vertical dominoes)` turn out to come from a *constant*
+  creation coin `p(vertical) = x^2/(1+x^2)` -- no weight propagation through
+  the levels, because destruction removes two dominoes of one orientation and
+  creation adds two, so the bookkeeping survives sliding. The push-forward of
+  that measure is this model at `x = a/b`, exact to 1e-16 at four points
+  tested, giving
+
+      p(vertical) = a^2/c^2.
+
+  At `a = b` that is the uniform measure, where a `c1` vertex answers to two
+  domino patches and both `c` types carry `sqrt(2)`; dividing the multiplicity
+  by `2^n` there leaves the classical 2-enumeration
+  `sum over ASMs of 2^m = 2^(n(n-1)/2)`.
+
+  Asymmetric weights are still refused even at `Δ = 0`: the correspondence is
+  to the symmetric slice, so `a1 != a2` gets CFTP. The curve is measure-zero in
+  the six-parameter space -- but it is the slice people most often want
+  pictures of, and on it the cost above is gone.
 - **Integrability for the general case** -- which turns out to be blocked, and
   blocked in the same place. The idea is a sequential exact sampler: fix the
   configuration row by row from exact conditionals, no Markov chain and so no

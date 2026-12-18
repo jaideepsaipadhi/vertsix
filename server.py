@@ -174,9 +174,9 @@ def _run_exact_job(job_id, n, a1, a2, b1, b2, c1, c2, seed):
                                    c1=c1, c2=c2, seed=seed)
             H = H.astype(np.float32)
         elif is_symmetric_free_fermion(w) and _aztec.available():
-            # At a1 = a2 = b1 = b2 = a and c1 = c2 = a*sqrt(2) the model is
-            # uniform domino tilings of the Aztec diamond, which shuffling
-            # samples outright -- no chain, no coalescence to wait for, and
+            # On the symmetric free-fermion curve a^2 + b^2 = c^2 the model is
+            # weighted domino tilings of the Aztec diamond, which shuffling
+            # samples outright with a creation coin of b^2/c^2 -- no chain, no coalescence to wait for, and
             # cubic rather than quartic in n. That is 0.6 s at n = 512 against
             # 128 s for CFTP, which is the difference between a page that
             # answers and one that times out. Exact, not approximate:
@@ -186,7 +186,7 @@ def _run_exact_job(job_id, n, a1, a2, b1, b2, c1, c2, seed):
             # Checked before CFTP but after the sequential sampler, so small
             # n keeps the method -- and the seed-to-sample mapping -- it has
             # always had.
-            H = free_fermion_sample(n, 1, master_seed=seed)[0]
+            H = free_fermion_sample(n, w, 1, master_seed=seed)[0]
             H = H.astype(np.float32)
             info = {"sweeps": 0, "attempts": 1, "master_seed": seed,
                     "method": "aztec-shuffling"}

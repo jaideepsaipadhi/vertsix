@@ -23,7 +23,9 @@ Three exact methods, covering complementary regimes:
     the symmetric free-fermion point ``a1 = a2 = b1 = b2 = a`` and
     ``c1 = c2 = a*sqrt(2)``. Cost scales like ``n^3`` rather than ``n^4``, so
     it beats ``cftp_sample`` by 58x at ``n = 128`` and 210x at ``n = 512``.
-    ``is_symmetric_free_fermion`` tests whether weights qualify.
+    Covers the whole symmetric free-fermion curve ``a^2 + b^2 = c^2``, not
+    just ``a = b``; ``is_symmetric_free_fermion`` tests whether weights
+    qualify.
 
 ``stochastic.sample``
     The stochastic six-vertex model with step initial condition and free exit.
@@ -58,6 +60,7 @@ __all__ = [
     "SixVertexSampler", "exact_sample", "ExactSampler", "cftp_sample",
     "in_monotone_region", "stochastic", "delta", "sample", "MAX_EXACT_N",
     "free_fermion_sample", "is_symmetric_free_fermion",
+    "free_fermion_creation_probability",
     "__version__",
 ]
 
@@ -66,37 +69,66 @@ _ROOT2 = _math.sqrt(2.0)
 
 
 def is_symmetric_free_fermion(weights, tol=1e-12):
-    """Do these weights sit at the point the Aztec fast path covers?
+    """Do these weights sit on the curve the Aztec fast path covers?
 
-    That is ``a1 = a2 = b1 = b2 = a`` and ``c1 = c2 = a*sqrt(2)`` for some
-    ``a > 0``. The overall scale is free: multiplying all six weights leaves
-    the measure alone, since every configuration has exactly ``n^2`` vertices.
+    That is ``a1 = a2 = a``, ``b1 = b2 = b``, ``c1 = c2 = c`` with
+    ``a^2 + b^2 = c^2`` -- the symmetric slice of the free-fermion locus, i.e.
+    ``Delta = 0`` with the two weights of each pair equal. The overall scale is
+    free, since every configuration has exactly ``n^2`` vertices.
 
-    Narrower than ``Delta == 0``, and deliberately. The free-fermion locus
-    ``a^2 + b^2 = c^2`` is a whole curve, and the measures along it genuinely
-    differ -- at ``a = b = 1, c = sqrt 2`` the partition function is
-    ``2^(n^2/2)``, while at ``a = 0.6, b = 0.8, c = 1`` it is exactly 1. Only
-    the symmetric point corresponds to *uniform* domino tilings, which is what
-    shuffling samples. Weighted shuffling would be needed for the rest of the
-    curve.
+    The whole curve qualifies, not just ``a = b``. Tilings weighted
+    ``x^(number of vertical dominoes)`` are sampled by shuffling with a
+    constant creation coin ``p(vertical) = x^2/(1 + x^2)``, and the
+    push-forward of that measure is this model with ``x = a/b``, so the coin is
+    ``p(vertical) = a^2/c^2``. Both halves were checked by enumeration rather
+    than assumed.
+
+    What is still excluded is an asymmetric point, ``a1 != a2`` or
+    ``b1 != b2`` or ``c1 != c2``, even at ``Delta = 0``: the correspondence
+    above is to the symmetric weights, and nothing here establishes it
+    otherwise.
     """
-    a = float(weights["a1"])
-    if not a > 0.0:
+    a1 = float(weights["a1"])
+    b1 = float(weights["b1"])
+    c1 = float(weights["c1"])
+    if not (a1 > 0.0 and b1 > 0.0 and c1 > 0.0):
         return False
-    want = {"a1": a, "a2": a, "b1": a, "b2": a,
-            "c1": a * _ROOT2, "c2": a * _ROOT2}
-    return all(abs(float(weights[k]) - v) <= tol * max(1.0, abs(v))
-               for k, v in want.items())
+    scale = max(a1, b1, c1)
+    if abs(float(weights["a2"]) - a1) > tol * scale:
+        return False
+    if abs(float(weights["b2"]) - b1) > tol * scale:
+        return False
+    if abs(float(weights["c2"]) - c1) > tol * scale:
+        return False
+    return abs(a1 * a1 + b1 * b1 - c1 * c1) <= tol * scale * scale
 
 
-def free_fermion_sample(n, count=1, master_seed=None):
-    """Exact samples at the symmetric free-fermion point, without a chain.
+def free_fermion_creation_probability(weights):
+    """The horizontal-fill probability shuffling needs for these weights.
+
+    ``b^2/c^2``; the complementary ``a^2/c^2`` is the chance of a vertical
+    fill. Raises unless the weights pass ``is_symmetric_free_fermion``.
+    """
+    if not is_symmetric_free_fermion(weights):
+        raise ValueError(
+            "the Aztec fast path needs a1 = a2, b1 = b2, c1 = c2 and "
+            "a^2 + b^2 = c^2; these weights are not on that curve")
+    b = float(weights["b1"])
+    c = float(weights["c1"])
+    return (b * b) / (c * c)
+
+
+def free_fermion_sample(n, weights=None, count=1, master_seed=None):
+    """Exact samples on the symmetric free-fermion curve, without a chain.
 
     Returns an array of shape ``(count, n+1, n+1)`` of height functions, equal
-    in law to ``cftp_sample`` with ``a1 = a2 = b1 = b2 = 1``,
-    ``c1 = c2 = sqrt(2)`` -- verified by enumerating every tiling at
-    ``n = 2, 3, 4``, where the fibre fractions equal the Boltzmann
-    probabilities exactly, not just statistically.
+    in law to ``cftp_sample`` at the same weights -- verified by enumerating
+    every tiling at ``n = 2, 3, 4``, where the fibre fractions equal the
+    Boltzmann probabilities exactly, not just statistically.
+
+    ``weights`` defaults to ``a = b = 1, c = sqrt(2)``; any point of the curve
+    is allowed, and the creation coin is set from it. Anything off the curve is
+    refused rather than approximated.
 
     All ``count`` samples come from one random stream. Calling this repeatedly
     with consecutive seeds does not give independent samples; see
@@ -104,6 +136,10 @@ def free_fermion_sample(n, count=1, master_seed=None):
     """
     from . import _aztec
 
+    if weights is None:
+        weights = {"a1": 1.0, "a2": 1.0, "b1": 1.0, "b2": 1.0,
+                   "c1": _ROOT2, "c2": _ROOT2}
+    p_h = free_fermion_creation_probability(weights)
     if not isinstance(n, int) or n < 1:
         raise ValueError(f"n must be a positive integer, got {n!r}")
     if not isinstance(count, int) or count < 1:
@@ -116,7 +152,7 @@ def free_fermion_sample(n, count=1, master_seed=None):
         import secrets
 
         master_seed = secrets.randbits(63)
-    return _aztec.heights(n, count, seed=int(master_seed))
+    return _aztec.heights(n, count, seed=int(master_seed), p_h=p_h)
 
 
 def delta(weights):

@@ -10623,12 +10623,19 @@ def test_the_free_fermion_fast_path_is_offered_only_where_it_is_right():
     """is_symmetric_free_fermion must be narrow, and free_fermion_sample must
     sample the law cftp_sample would at that point.
 
-    The predicate is narrower than Delta == 0 on purpose. The free-fermion
-    locus is a curve and the measures along it differ -- Z = 2^(n^2/2) at
-    a = b = 1, c = sqrt 2 against Z = 1 at a = 0.6, b = 0.8, c = 1 -- so only
-    the symmetric point corresponds to uniform domino tilings. Accepting the
-    rest of the curve would hand back samples from the wrong distribution, so
-    the asymmetric free-fermion point is checked to be refused.
+    The whole symmetric curve a^2 + b^2 = c^2 qualifies, because the creation
+    coin absorbs the a/b ratio: tilings weighted x^(vertical dominoes) come
+    from a constant coin p(vertical) = x^2/(1+x^2), and the push-forward is
+    this model at x = a/b, so p(vertical) = a^2/c^2. The measures along the
+    curve genuinely differ -- Z = 2^(n^2/2) at a = b = 1 against Z = 1 at
+    a = 0.6, b = 0.8, c = 1 -- and the coin is what tracks them.
+
+    Asymmetric weights are still refused even at Delta = 0: the correspondence
+    is to the symmetric slice and nothing here establishes it otherwise, so
+    accepting them would hand back samples from the wrong distribution.
+
+    The law is checked at two points of the curve, one with a = b and one
+    without, since a bug in the coin would show only off a = b.
     """
     import pytest
 
@@ -10638,9 +10645,13 @@ def test_the_free_fermion_fast_path_is_offered_only_where_it_is_right():
     scaled = {k: 3.7 * v for k, v in good.items()}
     assert sixvertex.is_symmetric_free_fermion(scaled), (
         "the overall scale is free, since every configuration has n^2 vertices")
+    for good2, why in ((dict(a1=.6, a2=.6, b1=.8, b2=.8, c1=1., c2=1.),
+                        "a != b is on the curve too, via the creation coin"),
+                       (dict(a1=3., a2=3., b1=4., b2=4., c1=5., c2=5.),
+                        "and so is any Pythagorean scaling")):
+        assert sixvertex.is_symmetric_free_fermion(good2), (
+            f"these weights should be accepted ({why}): {good2}")
     for bad, why in (
-            (dict(a1=.6, a2=.6, b1=.8, b2=.8, c1=1., c2=1.),
-             "free-fermion but a != b, so not uniform tilings"),
             (dict(a1=1., a2=1., b1=1., b2=1., c1=1., c2=1.), "the ice point"),
             (dict(a1=1., a2=1., b1=1., b2=1., c1=2., c2=2.), "Delta = -1"),
             (dict(a1=1., a2=2., b1=1., b2=1., c1=root2, c2=root2),
@@ -10650,25 +10661,29 @@ def test_the_free_fermion_fast_path_is_offered_only_where_it_is_right():
 
     if not sixvertex.is_symmetric_free_fermion(good):   # pragma: no cover
         pytest.skip("predicate disagrees with itself")
-    try:
-        H = sixvertex.free_fermion_sample(4, 20000, master_seed=24680)
-    except RuntimeError as exc:                         # pragma: no cover
-        pytest.skip(f"the fast path is unavailable: {exc}")
+    for w, label in ((good, "a = b"),
+                     (dict(a1=1., a2=1., b1=2., b2=2.,
+                           c1=math.sqrt(5.), c2=math.sqrt(5.)), "a = 1, b = 2")):
+        try:
+            H = sixvertex.free_fermion_sample(4, w, 20000, master_seed=24680)
+        except RuntimeError as exc:                     # pragma: no cover
+            pytest.skip(f"the fast path is unavailable: {exc}")
 
-    cfgs, probs, _ = exact_distribution(4, good)
-    index = {np.asarray(c, dtype=np.int64).tobytes(): k
-             for k, c in enumerate(cfgs)}
-    counts = np.zeros(len(cfgs))
-    for h in H:
-        k = index.get(h.tobytes())
-        assert k is not None, "the fast path returned a non-configuration"
-        counts[k] += 1
-    expect = probs * len(H)
-    chi2 = float(((counts - expect) ** 2 / expect).sum())
-    # 42 configurations, 41 degrees of freedom; the 0.1% point is about 76.
-    assert chi2 < 76.0, (
-        f"free_fermion_sample does not sample the free-fermion law: "
-        f"chi-squared {chi2:.1f} on {len(cfgs) - 1} degrees of freedom")
+        cfgs, probs, _ = exact_distribution(4, w)
+        index = {np.asarray(c, dtype=np.int64).tobytes(): k
+                 for k, c in enumerate(cfgs)}
+        counts = np.zeros(len(cfgs))
+        for h in H:
+            k = index.get(h.tobytes())
+            assert k is not None, (
+                f"the fast path returned a non-configuration at {label}")
+            counts[k] += 1
+        expect = probs * len(H)
+        chi2 = float(((counts - expect) ** 2 / expect).sum())
+        # 42 configurations, 41 degrees of freedom; the 0.1% point is about 76
+        assert chi2 < 76.0, (
+            f"free_fermion_sample does not sample the right law at {label}: "
+            f"chi-squared {chi2:.1f} on {len(cfgs) - 1} degrees of freedom")
 
 
 def test_the_server_raises_its_size_cap_only_where_shuffling_applies():

@@ -25,6 +25,23 @@
  * di+dj odd, so (i+di) + (j+dj) + (k+1) and i + j + k agree mod 2 for every
  * one of the four directions. A slid domino therefore keeps its type.
  *
+ * WEIGHTS. p_h is the probability that a newly created 2x2 block is filled
+ * with two horizontal dominoes. At p_h = 1/2 the tilings are uniform, which
+ * pushes forward to the six-vertex model at a = b = 1, c = sqrt(2). More
+ * generally, tilings weighted x^(number of vertical dominoes) are sampled by
+ * a CONSTANT coin with p(vertical) = x^2/(1+x^2) -- verified against the
+ * weighted measure by enumeration at x = 1, 2, 1/2 -- and the push-forward of
+ * that measure is the six-vertex model at the symmetric free-fermion point
+ * with x = a/b, checked to be exact (max error 1e-16) at four points. So
+ *
+ *     p_h = b^2 / c^2,   p(vertical) = a^2 / c^2,   a^2 + b^2 = c^2,
+ *
+ * which covers the whole symmetric free-fermion curve rather than one point.
+ * That the coin stays constant is the surprise here: destruction removes two
+ * dominoes of the same orientation and creation adds two, so the orientation
+ * bookkeeping survives sliding, and no weight propagation through the levels
+ * is needed.
+ *
  * RANDOMNESS. Each creation step consumes uniforms in row-major scan order,
  * exactly as the Python does, so feeding the same values reproduces the same
  * tiling and the two can be checked against each other bit for bit. Pass
@@ -74,7 +91,7 @@ static const int DJ[5] = {0, 1, -1, 0, 0};
 /* One step: a tiling of AD(k) in `g` becomes a tiling of AD(k+1) in `h`.
  * Returns 0 on success, or a negative code if the tiling was malformed. */
 static int step(const int8_t *g, int8_t *h, i64 k, i64 off, i64 stride,
-                pcg_t *rng, const double *u, i64 *u_at) {
+                pcg_t *rng, const double *u, i64 *u_at, double p_h) {
     const i64 lo = -(k + 1), hi = k + 1;
     memset(h, 0, (size_t)stride * stride);
 
@@ -126,7 +143,7 @@ static int step(const int8_t *g, int8_t *h, i64 k, i64 off, i64 stride,
             const double x = u ? u[(*u_at)++] : pcg_double(rng);
             /* the parity that decides direction is (i + j + k + 1) for the
              * diamond being built; both cells of each new domino agree */
-            if (x < 0.5) {                             /* two horizontal */
+            if (x < p_h) {                             /* two horizontal */
                 const int d0 = (((i + j + k + 1) & 1) == 0) ? 1 : 2;
                 const int d1 = (((i + j + 1 + k + 1) & 1) == 0) ? 1 : 2;
                 *p = (int8_t)d0;  *pr = (int8_t)(d0 + 4);
@@ -145,7 +162,8 @@ static int step(const int8_t *g, int8_t *h, i64 k, i64 off, i64 stride,
 /* A uniform tiling of AD(n). `out` receives the final grid (stride^2 bytes,
  * stride = 2n+2). Returns 0 on success. */
 int aztec_sample(i64 n, int8_t *out, uint64_t seed_hi, uint64_t seed_lo,
-                 uint64_t inc_hi, uint64_t inc_lo, const double *u) {
+                 uint64_t inc_hi, uint64_t inc_lo, const double *u,
+                 double p_h) {
     const i64 stride = 2 * n + 2, off = n;
     int8_t *a = calloc(1, (size_t)stride * stride);
     int8_t *b = calloc(1, (size_t)stride * stride);
@@ -169,7 +187,7 @@ int aztec_sample(i64 n, int8_t *out, uint64_t seed_hi, uint64_t seed_lo,
      * creation pass builds AD(1) with the directions the next step expects.
      * Hardcoding it instead had N and S the wrong way round. */
     for (i64 k = 0; k < n; ++k) {
-        const int rc = step(a, b, k, off, stride, &rng, u, &u_at);
+        const int rc = step(a, b, k, off, stride, &rng, u, &u_at, p_h);
         if (rc) { free(a); free(b); return rc; }
         int8_t *t = a; a = b; b = t;
     }
@@ -192,7 +210,7 @@ int aztec_sample(i64 n, int8_t *out, uint64_t seed_hi, uint64_t seed_lo,
  */
 int aztec_sample_many(i64 n, i64 count, int8_t *out,
                       uint64_t seed_hi, uint64_t seed_lo,
-                      uint64_t inc_hi, uint64_t inc_lo) {
+                      uint64_t inc_hi, uint64_t inc_lo, double p_h) {
     const i64 stride = 2 * n + 2;
     const size_t plane = (size_t)stride * stride;
     int8_t *a = calloc(1, plane);
@@ -210,7 +228,7 @@ int aztec_sample_many(i64 n, i64 count, int8_t *out,
         memset(a, 0, plane);
         for (i64 k = 0; k < n; ++k) {
             i64 u_at = 0;
-            const int rc = step(a, b, k, n, stride, &rng, NULL, &u_at);
+            const int rc = step(a, b, k, n, stride, &rng, NULL, &u_at, p_h);
             if (rc) { free(a); free(b); return rc; }
             int8_t *t = a; a = b; b = t;
         }
