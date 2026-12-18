@@ -10756,6 +10756,60 @@ def test_the_server_raises_its_size_cap_only_where_shuffling_applies():
                 srv._jobs.pop(leaked, None)
 
 
+def test_batched_sampling_is_chunked_without_breaking_the_stream():
+    """Chunking the batch must not restart the generator.
+
+    heights() draws a long run in pieces, because the C writes every grid of a
+    call before any is pushed forward: at n = 512 a thousand samples in one go
+    would have asked for about a gigabyte of scratch. The generator state is
+    carried across the pieces, and if that carry were dropped each chunk would
+    repeat the previous one's samples -- a sampler that returns the same few
+    configurations over and over, which is exactly the kind of failure that
+    looks fine until someone computes a statistic from it.
+
+    Checked two ways: the law must not depend on the chunk size, and a batch
+    must not be a handful of configurations repeated.
+    """
+    import pytest
+
+    from sixvertex import _aztec
+
+    if not _aztec.available():                       # pragma: no cover
+        pytest.skip(f"the C shuffler is unavailable: {_aztec.status()}")
+
+    n, N = 3, 20000
+    w = dict(a1=1., a2=1., b1=1., b2=4., c1=1., c2=5.)   # A=1, B=4, C=5
+    p_h = sixvertex.free_fermion_creation_probability(w)
+    cfgs, probs, _ = exact_distribution(n, w)
+    index = {np.asarray(z, dtype=np.int64).tobytes(): k
+             for k, z in enumerate(cfgs)}
+
+    plane = (2 * n + 2) ** 2
+    scores = {}
+    for chunk, label in ((64 << 20, "one chunk"),
+                         (3 * plane, "chunks of three"),
+                         (plane, "a chunk per sample")):
+        H = _aztec.heights(n, N, seed=777, p_h=p_h, chunk_bytes=chunk)
+        counts = np.zeros(len(cfgs))
+        for h in H:
+            k = index.get(h.tobytes())
+            assert k is not None, f"{label}: a sample is not a configuration"
+            counts[k] += 1
+        distinct = len({h.tobytes() for h in H})
+        assert distinct == len(cfgs), (
+            f"{label}: only {distinct} of {len(cfgs)} configurations appeared, "
+            f"which is what a dropped generator state looks like")
+        expect = probs * N
+        scores[label] = float(((counts - expect) ** 2 / expect).sum())
+
+    for label, chi2 in scores.items():
+        assert chi2 < 22.5, (                  # 6 dof, 0.1% point about 22.5
+            f"{label}: chi-squared {chi2:.1f} against the exact law")
+    spread = max(scores.values()) - min(scores.values())
+    assert spread < 1e-9, (
+        f"the chunk size changed the sample: {scores}")
+
+
 def test_the_c_seed_schedule_matches_numpys_seedsequence():
     """The fast tier derives each sweep's PCG64 state in C, reimplementing
     numpy's SeedSequence mixing, because doing it through numpy cost 7.15 us

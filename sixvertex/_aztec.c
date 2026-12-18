@@ -210,19 +210,31 @@ int aztec_sample(i64 n, int8_t *out, uint64_t seed_hi, uint64_t seed_lo,
  */
 int aztec_sample_many(i64 n, i64 count, int8_t *out,
                       uint64_t seed_hi, uint64_t seed_lo,
-                      uint64_t inc_hi, uint64_t inc_lo, double p_h) {
+                      uint64_t inc_hi, uint64_t inc_lo, double p_h,
+                      uint64_t *state_io) {
     const i64 stride = 2 * n + 2;
     const size_t plane = (size_t)stride * stride;
     int8_t *a = calloc(1, plane);
     int8_t *b = calloc(1, plane);
     if (!a || !b) { free(a); free(b); return -4; }
 
+    /* state_io lets a caller draw a long run in chunks without reseeding,
+     * which matters because the caller must hold `count` grids at once:
+     * at n = 512 that is about 1 MB each, so a thousand samples in one call
+     * would ask for a gigabyte of scratch. With the state carried in and out,
+     * the chunk size is the caller's choice and the stream is unbroken --
+     * and an unbroken stream is the whole point, since reseeding per sample
+     * biases the output grossly (see the note above). */
     pcg_t rng;
     rng.inc = ((((u128)inc_hi) << 64) | inc_lo) | 1;
-    rng.state = 0;
-    rng.state = rng.state * PCG_MULT + rng.inc;
-    rng.state += (((u128)seed_hi) << 64) | seed_lo;
-    rng.state = rng.state * PCG_MULT + rng.inc;
+    if (state_io && (state_io[0] || state_io[1])) {
+        rng.state = (((u128)state_io[0]) << 64) | state_io[1];
+    } else {
+        rng.state = 0;
+        rng.state = rng.state * PCG_MULT + rng.inc;
+        rng.state += (((u128)seed_hi) << 64) | seed_lo;
+        rng.state = rng.state * PCG_MULT + rng.inc;
+    }
 
     for (i64 s = 0; s < count; ++s) {
         memset(a, 0, plane);
@@ -233,6 +245,10 @@ int aztec_sample_many(i64 n, i64 count, int8_t *out,
             int8_t *t = a; a = b; b = t;
         }
         memcpy(out + (size_t)s * plane, a, plane);
+    }
+    if (state_io) {
+        state_io[0] = (uint64_t)(rng.state >> 64);
+        state_io[1] = (uint64_t)rng.state;
     }
     free(a); free(b);
     return 0;
