@@ -118,6 +118,22 @@ def corner_mask(mask):
     return c
 
 
+def interior_mask(mask):
+    """Corners surrounded by four domain cells: the ones a sweep may move.
+
+    Everything else is pinned by the boundary condition. corner_mask says
+    where H is DEFINED; this says where it is FREE, and the difference is
+    the set the sweep must never write to.
+    """
+    N = mask.shape[0]
+    touch = np.zeros((N + 1, N + 1), dtype=np.int8)
+    touch[:N, :N] += mask
+    touch[:N, 1:] += mask
+    touch[1:, :N] += mask
+    touch[1:, 1:] += mask
+    return touch == 4
+
+
 def _corner_graph(mask):
     """Adjacency between corners along edges of domain cells.
 

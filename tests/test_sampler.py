@@ -12096,6 +12096,96 @@ def test_a_failed_compile_degrades_to_a_correct_sampler():
         ce._HAS_NUMBA, ce._csweep, ce._csweep2 = saved
 
 
+def test_the_pinned_boundary_is_what_keeps_off_square_samples_valid():
+    """What the off-square post-condition does not check, and why it holds.
+
+    After coalescence, domains.cftp_sample validates the state with
+    classify_invalid. That function checks the local step conditions inside
+    the covered cells and nothing else -- in particular it does NOT check that
+    the pinned boundary is still pinned, and it accepts a state whose boundary
+    has moved. Measured: on the 4x4 staircase there are 28 single-cell
+    alterations that classify_invalid accepts although they are not in the
+    enumeration, and inspecting one shows the altered vertex is a boundary
+    vertex touched by only one domain cell.
+
+    So the validity of an off-square sample rests on the sweep never writing
+    outside the free set, which nothing asserted. Three things are checked
+    here instead:
+
+    1. free_corners (derived by propagating the boundary conditions) and
+       interior_mask (derived geometrically, as the corners with all four
+       surrounding cells in the domain) agree on every test domain and on a
+       plain square. Two independent derivations of the same set, so a bug in
+       boundary_heights shows up as a disagreement.
+    2. a long run of sweeps moves no pinned vertex at all.
+    3. classify_invalid does accept a boundary-moved state -- asserted, so
+       that the limitation above is recorded rather than assumed, and so that
+       anyone who later strengthens it finds this test and updates the
+       reasoning.
+
+    An explicit boundary check in cftp_sample was tried and removed: it
+    cannot fire. A plan that includes a pinned corner is refused earlier by
+    check_monotone_precondition, and a sweep that writes to the wrong index
+    destroys coalescence, so the run ends at "no coalescence by T" instead.
+    Defensive code that cannot fire reads as a guarantee it does not provide.
+    """
+    from experiments.brute_domain import enumerate_heights
+    from experiments.validate_domains import (_aztec_like, _ell, _five_notch,
+                                              _five_stair, _notch, _staircase)
+    from sixvertex.domains import (_weight_table, classify_invalid,
+                                   free_corners, interior_mask, sweep,
+                                   sweep_plan, extremal_heights)
+
+    w = dict(a1=1., a2=1., b1=1., b2=1., c1=2., c2=2.)
+    builders = (_staircase, _notch, _aztec_like, _five_stair, _ell,
+                _five_notch)
+
+    for build in builders:
+        mask, name = build()
+        assert np.array_equal(free_corners(mask), interior_mask(mask)), (
+            f"{name}: the boundary-propagation and geometric definitions of "
+            f"the free set disagree, so one of them is wrong")
+
+    assert np.array_equal(free_corners(np.ones((5, 5), dtype=bool)),
+                          interior_mask(np.ones((5, 5), dtype=bool)))
+
+    # 2. no sweep moves a pinned vertex
+    for build in builders[:4]:
+        mask, name = build()
+        lo, _ = extremal_heights(mask)
+        plan, tbl = sweep_plan(mask), _weight_table(w)
+        H = np.asarray(lo, dtype=np.float64).copy()
+        before = H.copy()
+        rng = np.random.default_rng(1)
+        for _ in range(60):
+            sweep(H, mask, w, rng.random(H.shape), plan, tbl)
+        moved = H != before
+        pinned = ~interior_mask(mask)
+        assert not (moved & pinned).any(), (
+            f"{name}: a sweep moved a pinned height at "
+            f"{tuple(int(x) for x in np.argwhere(moved & pinned)[0])}")
+        assert moved.any(), f"{name}: 60 sweeps moved nothing at all"
+
+    # 3. classify_invalid really is blind to the boundary
+    mask, name = _staircase()
+    states = enumerate_heights(mask)
+    known = {np.asarray(H, dtype=np.int64).tobytes() for H in states}
+    accepted_but_unknown = 0
+    for H in states:
+        A = np.asarray(H, dtype=np.int64)
+        for (i, j) in np.argwhere(~interior_mask(mask)):
+            if not (0 < i < A.shape[0] - 1 and 0 < j < A.shape[1] - 1):
+                continue
+            B = A.copy()
+            B[i, j] += 2
+            if not classify_invalid(B, mask) and B.tobytes() not in known:
+                accepted_but_unknown += 1
+    assert accepted_but_unknown > 0, (
+        "classify_invalid now rejects boundary-moved states; that is an "
+        "improvement, but the reasoning in this test and in cftp_sample's "
+        "post-condition assumed otherwise and should be revisited")
+
+
 def test_the_c_seed_schedule_matches_numpys_seedsequence():
     """The fast tier derives each sweep's PCG64 state in C, reimplementing
     numpy's SeedSequence mixing, because doing it through numpy cost 7.15 us
