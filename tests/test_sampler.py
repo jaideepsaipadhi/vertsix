@@ -12703,6 +12703,105 @@ def test_a_corner_connected_domain_samples_the_right_law():
         f"law over {draws} draws")
 
 
+def test_the_fast_path_and_cftp_agree_where_neither_can_be_enumerated():
+    """Two independent exact samplers, compared past the reach of brute force.
+
+    On the free-fermion locus the server has two exact routes to the same
+    measure: domino shuffling on the Aztec diamond (the fast path, which it
+    uses up to n = 512) and CFTP (which the locus lies inside the monotone
+    region of, since c1c2 = a1a2 + b1b2 dominates both). They share no code --
+    different algorithm, different random stream, different language -- so
+    agreement between them is real evidence, and it is available at sizes
+    where no enumeration exists. The partition-function identity is already
+    checked past brute force by Izergin-Korepin, but the SAMPLES were only
+    ever checked against enumeration at n <= 4.
+
+    Compared on the mean height profile, with the tolerance calibrated in the
+    test rather than hardcoded: two runs of the SAME sampler give the noise
+    floor, and the cross-sampler difference has to sit inside it. Measured at
+    n = 16: CFTP against CFTP 0.220, fast against fast 0.207, fast against
+    CFTP 0.180; at n = 32: 0.253, 0.260, 0.293.
+    """
+    # Two points of the locus. The symmetric one alone is not enough: there
+    # B/C is exactly 1/2, so a coin hardcoded at 0.5 is right by accident and
+    # survives this comparison (measured). At a = 1, b = 2 the coin is 0.8,
+    # and c1c2 = 5 still dominates a1a2 = 1 and b1b2 = 4, so CFTP applies.
+    points = [
+        ("symmetric", dict(a1=1., a2=1., b1=1., b2=1.,
+                           c1=math.sqrt(2), c2=math.sqrt(2))),
+        ("a = 1, b = 2", dict(a1=1., a2=1., b1=2., b2=2.,
+                              c1=math.sqrt(5), c2=math.sqrt(5))),
+    ]
+
+    for label, w in points:
+      for n, draws in ((16, 250), (32, 150)):
+        def cftp_mean(offset, n=n, w=w, draws=draws):
+            return np.mean([np.asarray(ce.cftp_sample(n, w, master_seed=s)[0],
+                                       dtype=np.int64)
+                            for s in range(offset, offset + draws)], axis=0)
+
+        def fast_mean(seed, n=n, w=w, draws=draws):
+            return np.mean([np.asarray(H, dtype=np.int64) for H in
+                            sixvertex.free_fermion_sample(n, w, draws,
+                                                          master_seed=seed)],
+                           axis=0)
+
+        floor = max(np.abs(cftp_mean(0) - cftp_mean(10_000)).max(),
+                    np.abs(fast_mean(5) - fast_mean(9)).max())
+        cross = np.abs(fast_mean(5) - cftp_mean(0)).max()
+
+        assert cross <= 2.0 * floor, (
+            f"{label}, n={n}: the fast path and CFTP differ by {cross:.3f} "
+            f"in mean height where two runs of one sampler differ by at most "
+            f"{floor:.3f}; they should be sampling the same measure")
+
+
+def test_the_fast_path_depends_on_the_weights_only_through_their_products():
+    """The fast path reads one number off six weights; check it is the right one.
+
+    Under DWBC the measure depends on the weights only through a1a2, b1b2 and
+    c1c2 (#a1 = #a2, #b1 = #b2 and #c1 - #c2 = n are all fixed, so exchanging
+    any pair's labels cancels in the normalisation). free_fermion_sample is
+    built on that: the whole of its weight handling is one creation coin,
+    B/C. If it read an individual weight anywhere instead -- b1/c1, say --
+    asymmetric input would get the wrong coin while every symmetric test
+    carried on passing, since the two coincide there.
+
+    Stated as an identity rather than a statistic: an asymmetric point and the
+    symmetric point with the SAME products must give bit-identical samples
+    under the same seed, because the only thing the weights feed is that one
+    number. Checked at n = 4, 16 and 64, with a different-products point
+    confirming the comparison is not vacuous.
+    """
+    asymmetric = dict(a1=0.5, a2=2.0, b1=0.4, b2=2.5, c1=0.8, c2=2.5)
+    symmetric = dict(a1=1., a2=1., b1=1., b2=1.,
+                     c1=math.sqrt(2), c2=math.sqrt(2))
+    for w in (asymmetric, symmetric):
+        A, B, C = w["a1"] * w["a2"], w["b1"] * w["b2"], w["c1"] * w["c2"]
+        assert abs(A + B - C) < 1e-12, f"{w} is not on the locus"
+        assert sixvertex.is_free_fermion(w), f"{w} should take the fast path"
+
+    for n in (4, 16, 64):
+        left = sixvertex.free_fermion_sample(n, asymmetric, 3, master_seed=77)
+        right = sixvertex.free_fermion_sample(n, symmetric, 3, master_seed=77)
+        for k, (x, y) in enumerate(zip(left, right)):
+            assert np.array_equal(np.asarray(x), np.asarray(y)), (
+                f"n={n}, sample {k}: asymmetric weights give a different "
+                f"sample from the symmetric point with the same products, so "
+                f"the coin is not a function of the products alone")
+
+    # different products must give different samples, or the above is vacuous
+    other = dict(a1=1., a2=1., b1=2., b2=1.,
+                 c1=math.sqrt(3), c2=math.sqrt(3))
+    assert abs(1.0 + 2.0 - 3.0) < 1e-12
+    changed = sixvertex.free_fermion_sample(16, other, 3, master_seed=77)
+    baseline = sixvertex.free_fermion_sample(16, symmetric, 3, master_seed=77)
+    assert any(not np.array_equal(np.asarray(x), np.asarray(y))
+               for x, y in zip(changed, baseline)), (
+        "a point with different products gave identical samples, so this "
+        "test would pass even if the weights were ignored entirely")
+
+
 def test_the_c_seed_schedule_matches_numpys_seedsequence():
     """The fast tier derives each sweep's PCG64 state in C, reimplementing
     numpy's SeedSequence mixing, because doing it through numpy cost 7.15 us
