@@ -12944,6 +12944,79 @@ def test_a_malformed_mask_is_diagnosed_however_it_was_built():
                        initial_T=1, max_T=1)
 
 
+def test_the_off_square_sampler_is_right_on_the_pure_python_path_too():
+    """domains.cftp_sample without numba, which is what most installs get.
+
+    domains.cftp_sample picks sweep_fast when numba is present and the plain
+    sweep otherwise. numba is declared in requirements.txt, so the compiled
+    branch is the one taken here and the pure-Python branch of this entry
+    point was never executed -- the reference sweep is exercised directly by
+    the identity test, but not through cftp_sample, so nothing checked that a
+    numba-less install samples the right law off the square. That install is
+    the common case for anyone who pip-installs the package without the
+    'fast' extra.
+
+    Checked against the enumerated law on a non-square domain with the
+    compiled branch disabled. Two guards reachable only from the library are
+    pinned alongside it: non-monotone weights are refused by name, and
+    in_monotone_region returns False rather than dividing by zero when every
+    weight is zero, which is the degenerate input a caller can still pass
+    directly even though the endpoint rejects it.
+
+    Two things about mutating this path, both of which cost time to work out:
+
+    changing the `w` passed to sweep() does nothing. sweep takes both w and
+    table, and uses w only as a fallback -- `table if table is not None else
+    _weight_table(w)` -- and cftp_sample always passes the table. So a
+    mutation that corrupts w at the call site is inert, correctly; the weights
+    have to be corrupted in _weight_table to test anything. Both of those are
+    caught.
+
+    and the domain matters. On the L-shape (4x4 less a 2x2 corner) the law is
+    UNIFORM whatever the weights -- TV between the c=2 law and the ice-point
+    law is exactly 0 across its 4 states -- so that domain cannot detect a
+    weight-handling error at all. The staircase can: the same comparison gives
+    TV 0.39.
+    """
+    import pytest
+
+    from experiments.validate_domains import _staircase, exact_law
+    from sixvertex import domains as sd
+
+    w = dict(a1=1., a2=1., b1=1., b2=1., c1=2., c2=2.)
+    mask, name = _staircase()
+    states, expected = exact_law(mask, w)
+    index = {H.tobytes(): i for i, H in enumerate(states)}
+
+    saved = sd._HAS_NUMBA
+    try:
+        sd._HAS_NUMBA = False
+        counts = np.zeros(len(states))
+        draws = 2000
+        for seed in range(draws):
+            H = np.asarray(sd.cftp_sample(mask, w, master_seed=seed + 1)[0],
+                           dtype=np.int64)
+            key = index.get(H.tobytes())
+            assert key is not None, (
+                f"seed {seed} produced a state outside the enumeration on the "
+                f"pure-Python path")
+            counts[key] += 1
+        tv = 0.5 * np.abs(counts / draws - expected).sum()
+        assert tv < 0.06, (
+            f"{name}: the pure-Python path samples at TV={tv:.3f} from the "
+            f"enumerated law over {draws} draws")
+    finally:
+        sd._HAS_NUMBA = saved
+
+    with pytest.raises(sd.DomainError, match="monotone region"):
+        sd.cftp_sample(mask, dict(a1=1., a2=1., b1=1., b2=1., c1=0.5, c2=0.5),
+                       master_seed=1)
+
+    assert not ce.in_monotone_region(
+        dict(a1=0., a2=0., b1=0., b2=0., c1=0., c2=0.)), (
+        "all-zero weights must be refused, not divided by")
+
+
 def test_the_c_seed_schedule_matches_numpys_seedsequence():
     """The fast tier derives each sweep's PCG64 state in C, reimplementing
     numpy's SeedSequence mixing, because doing it through numpy cost 7.15 us
