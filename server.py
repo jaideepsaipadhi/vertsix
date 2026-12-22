@@ -14,7 +14,7 @@ import numpy as np
 from sixvertex.cftp_exact import (cftp_sample as cftp_exact_sample,
                                   in_monotone_region)
 from sixvertex.exact import exact_sample, MAX_EXACT_N
-from sixvertex import _aztec
+from sixvertex import _aztec, _cpus
 from sixvertex import free_fermion_sample, is_free_fermion
 from sixvertex import stochastic as _stochastic
 from sixvertex import domains as _domains
@@ -474,6 +474,10 @@ def api_config():
         # 0 when the shuffler did not build here, so the page never offers a
         # method this host cannot run.
         "max_free_fermion_n": MAX_FREE_FERMION_N if _aztec.available() else 0,
+        # Not used by the page. It is here because a wrong answer is invisible
+        # otherwise: the live site ran on two threads under a quota
+        # of a tenth of a CPU, at half speed, and every sample was correct.
+        "sweep_threads": _cpus.default_threads(),
     })
 
 

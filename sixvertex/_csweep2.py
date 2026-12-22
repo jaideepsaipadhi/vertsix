@@ -27,7 +27,8 @@ states are derived exactly as _rand_field does -- SeedSequence([seed, k]) then
 PCG64 -- so this tier consumes the same values at the same positions as the
 numpy reference, and tests pin that bit for bit rather than statistically.
 
-Threading is ON by default (nthreads=2) and now earns its keep. It did not
+Threading is ON by default (two threads, one under a small CPU quota; see
+_cpus.py) and now earns its keep. It did not
 always: when the two chains of a sweep were simply put on separate threads it
 was worth nothing, because the scalar fill was latency-bound and the second
 thread had nothing to do. The driver since splits ROWS across threads in two
@@ -48,7 +49,7 @@ import pathlib
 
 import numpy as np
 
-from . import _cbuild
+from . import _cbuild, _cpus
 
 _HERE = pathlib.Path(__file__).resolve().parent
 _SOURCE = _HERE / "_sweep2.c"
@@ -229,7 +230,7 @@ def schedule_python(master_seed: int, T: int, k_stop: int = 1) -> np.ndarray:
     return np.array(out, dtype=np.uint64)
 
 
-def run(Hlo, Hhi, pu, n, sched, check_every=64, nthreads=2, level=None,
+def run(Hlo, Hhi, pu, n, sched, check_every=64, nthreads=None, level=None,
         fast_rng=False):
     """Advance a coupled pair through a whole attempt, in place.
 
@@ -245,13 +246,17 @@ def run(Hlo, Hhi, pu, n, sched, check_every=64, nthreads=2, level=None,
     it. The samples are still exact: CFTP is exact for any generator with
     independent sweeps, and coalescence certifies each one.
 
-    nthreads is clamped to the number of cores the machine actually has. The
+    nthreads defaults to what the machine and any container CPU quota make
+    worthwhile (_cpus.default_threads), and whatever is asked for is clamped
+    to the number of cores the machine actually has. The
     threaded path splits rows, not chains, so it does divide more than two
     ways; what it cannot survive is oversubscription, because each of its two
     passes ends at a barrier. The sample does not depend on the thread count.
     """
     lib = _need()
     T = sched.size // 4
+    if nthreads is None:
+        nthreads = _cpus.default_threads()
     if level is None:
         level = simd_level()
         # simd_level() answers what the CPU supports, which is not the same as

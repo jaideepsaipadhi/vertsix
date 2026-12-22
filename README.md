@@ -307,8 +307,13 @@ scripting.
 
 **`GET /api/config`** — authoritative client-facing constants.
 ```json
-{"ok": true, "max_exact_n": 14, "max_cftp_n": 250, "max_free_fermion_n": 512}
+{"ok": true, "max_exact_n": 14, "max_cftp_n": 250, "max_free_fermion_n": 512,
+ "sweep_threads": 1}
 ```
+
+`sweep_threads` is how many threads the CFTP sweep uses on this host: two,
+or one where a container's CPU quota would make a second one a loss. Set
+`VERTSIX_THREADS` to override it. It never affects a sample.
 
 **`POST /api/init`** — build a sampler and open a session.
 Body: `n`, and any of `a1 a2 b1 b2 c_up c_down` (default 1.0), optional `seed`.

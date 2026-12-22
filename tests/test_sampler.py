@@ -13253,3 +13253,72 @@ def test_the_starting_window_is_delta_aware_and_never_changes_the_sample():
         assert np.array_equal(got, ref), (
             f"starting window {T0} changed the sample at n={n}: "
             f"{int((got != ref).sum())} sites differ")
+
+
+def _fake_cgroup(root, cgroup, files):
+    for name, text in {"proc/self/cgroup": cgroup, **files}.items():
+        p = root / name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_text(text)
+    return root
+
+
+@pytest.mark.parametrize("cgroup,files,expected", [
+    # v2 inside a container: the limit is at the mount point
+    ("0::/\n", {"sys/fs/cgroup/cpu.max": "10000 100000\n"}, 0.1),
+    ("0::/\n", {"sys/fs/cgroup/cpu.max": "max 100000\n"}, None),
+    # the host's path, which does not exist in here
+    ("0::/../../pod/x\n", {"sys/fs/cgroup/cpu.max": "50000 100000\n"}, 0.5),
+    # the tightest limit on the way up binds
+    ("0::/a/b\n", {"sys/fs/cgroup/a/b/cpu.max": "max 100000\n",
+                   "sys/fs/cgroup/a/cpu.max": "150000 100000\n"}, 1.5),
+    # v1
+    ("4:cpu,cpuacct:/x\n1:cpuset:/\n",
+     {"sys/fs/cgroup/cpu,cpuacct/x/cpu.cfs_quota_us": "10000\n",
+      "sys/fs/cgroup/cpu,cpuacct/x/cpu.cfs_period_us": "100000\n"}, 0.1),
+    ("4:cpu:/\n", {"sys/fs/cgroup/cpu/cpu.cfs_quota_us": "-1\n",
+                   "sys/fs/cgroup/cpu/cpu.cfs_period_us": "100000\n"}, None),
+    ("0::/\n", {"sys/fs/cgroup/cpu.max": "garbage\n"}, None),
+    ("0::/\n", {}, None),
+])
+def test_cpu_quota_is_read(tmp_path, cgroup, files, expected):
+    from sixvertex import _cpus
+    assert _cpus.cpu_quota(_fake_cgroup(tmp_path, cgroup, files)) == expected
+
+
+@pytest.mark.parametrize("quota,env,expected", [
+    (None, None, 2), (0.1, None, 1), (1.0, None, 1), (1.5, None, 2),
+    (8.0, None, 2), (0.1, "2", 2), (None, "1", 1), (0.1, "junk", 1),
+    (0.1, "0", 1)])
+def test_a_small_cpu_quota_means_one_thread(monkeypatch, quota, env, expected):
+    """Under 0.1 CPU a second thread doubled the time: 14.7 s became 30.3 s."""
+    from sixvertex import _cpus
+    monkeypatch.setattr(_cpus, "cpu_quota", lambda: quota)
+    monkeypatch.setattr(_cpus.os, "sched_getaffinity", lambda _: set(range(4)),
+                        raising=False)
+    monkeypatch.delenv("VERTSIX_THREADS", raising=False)
+    if env is not None:
+        monkeypatch.setenv("VERTSIX_THREADS", env)
+    _cpus.default_threads.cache_clear()
+    try:
+        assert _cpus.default_threads() == expected
+    finally:
+        _cpus.default_threads.cache_clear()
+
+
+def test_the_sweep_uses_the_default_thread_count(monkeypatch):
+    from sixvertex import _csweep2, _cpus
+    from sixvertex.cftp_exact import cftp_sample
+    if not _csweep2.available():
+        pytest.skip("no compiler")
+    asked = []
+
+    def spy(*a, **k):
+        asked.append(1)
+        return 1
+    monkeypatch.setattr(_cpus, "default_threads", spy)
+    w = dict(a1=1, a2=1, b1=1, b2=1, c1=2, c2=2)
+    one = cftp_sample(16, w, master_seed=3)[0]
+    assert asked
+    monkeypatch.setattr(_cpus, "default_threads", lambda *a, **k: 2)
+    assert np.array_equal(one, cftp_sample(16, w, master_seed=3)[0])
