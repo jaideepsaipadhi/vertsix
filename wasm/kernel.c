@@ -1,0 +1,110 @@
+/* The browser build of the exact samplers.
+ *
+ * It INCLUDES the C the server runs rather than restating it, so a seed gives
+ * the same sample in the browser, on the server and in the Python package.
+ * All that is added is what a page needs and libc would have supplied: an
+ * allocator, three string functions, a 128-bit multiply, and an entry point
+ * that runs a bounded number of sweeps, so that progress can be reported.
+ *
+ * Build with ./build.sh; the result, static/exact.wasm, is committed because
+ * the host that serves it has no reason to own a WebAssembly toolchain.
+ */
+#include <stddef.h>
+#include <stdint.h>
+#include <stdlib.h>
+#include <string.h>
+
+/* --- what libc would have supplied ---------------------------------------- */
+
+extern unsigned char __heap_base;
+static size_t heap_at;
+
+/* A bump allocator. free() does nothing: vt_reset() releases everything at
+ * once, and every caller below is a call that ends. */
+void *malloc(size_t n) {
+    if (!heap_at) heap_at = (size_t)&__heap_base;
+    const size_t p = (heap_at + 63) & ~(size_t)63;
+    if (n > (size_t)-1 - p - 65536) return NULL;
+    const size_t need = (p + n + 65535) >> 16, have = __builtin_wasm_memory_size(0);
+    if (need > have && __builtin_wasm_memory_grow(0, need - have) == (size_t)-1)
+        return NULL;
+    heap_at = p + n;
+    return (void *)p;
+}
+void *memset(void *d, int c, size_t n) { return __builtin_memset(d, c, n); }
+void *memcpy(void *d, const void *s, size_t n) { return __builtin_memcpy(d, s, n); }
+void *calloc(size_t n, size_t m) {
+    void *p = malloc(n * m);
+    return p ? memset(p, 0, n * m) : NULL;
+}
+void free(void *p) { (void)p; }
+int memcmp(const void *a, const void *b, size_t n) {
+    const unsigned char *x = a, *y = b;
+    for (; n >= 8; n -= 8, x += 8, y += 8) {
+        uint64_t u, v;
+        __builtin_memcpy(&u, x, 8); __builtin_memcpy(&v, y, 8);
+        if (u != v) break;
+    }
+    for (; n; --n, ++x, ++y) if (*x != *y) return *x < *y ? -1 : 1;
+    return 0;
+}
+
+/* clang calls this for unsigned __int128 multiplication; it lives in
+ * compiler-rt, which a freestanding build does not link. */
+__int128 __multi3(__int128 a, __int128 b) {
+    const uint64_t al = (uint64_t)a, bl = (uint64_t)b;
+    const uint64_t ah = (uint64_t)((unsigned __int128)a >> 64),
+                   bh = (uint64_t)((unsigned __int128)b >> 64);
+    const uint64_t a0 = (uint32_t)al, a1 = al >> 32,
+                   b0 = (uint32_t)bl, b1 = bl >> 32;
+    const uint64_t p00 = a0 * b0, p01 = a0 * b1, p10 = a1 * b0, p11 = a1 * b1;
+    const uint64_t mid = (p00 >> 32) + (uint32_t)p01 + (uint32_t)p10;
+    const uint64_t lo = (mid << 32) | (uint32_t)p00;
+    const uint64_t hi = p11 + (p01 >> 32) + (p10 >> 32) + (mid >> 32)
+                      + al * bh + ah * bl;
+    return (__int128)(((unsigned __int128)hi << 64) | lo);
+}
+
+/* --- the samplers themselves ---------------------------------------------- */
+
+#include "../sixvertex/_sweep2.c"
+#include "lazy.c"
+#define PCG_MULT aztec_PCG_MULT         /* both files define these two */
+#define pcg_out  aztec_pcg_out
+#include "../sixvertex/_aztec.c"
+
+#define EXPORT(name) __attribute__((export_name(#name)))
+
+EXPORT(vt_reset) void vt_reset(void) { heap_at = 0; }
+EXPORT(vt_alloc) void *vt_alloc(size_t n) { return malloc(n); }
+
+EXPORT(vt_build_pu) void vt_build_pu(const double *tbl, double *pu) {
+    sixvertex_build_pu(tbl, pu);
+}
+
+/* Sweeps k = k_from, k_from - 1, ..., k_from - count + 1 of the coupled pair,
+ * in place. seed is the master seed as uint32 words, as numpy splits it.
+ * Returns 0, or -2 if memory ran out. Scratch is released on return. */
+EXPORT(vt_sweeps) int vt_sweeps(double *lo, double *hi, const double *pu,
+                                int n, const uint32_t *seed, int seed_words,
+                                int k_from, int count) {
+    const size_t mark = heap_at;
+    uint64_t *sched = malloc((size_t)count * 32);
+    if (!sched) return -2;
+    fill_schedule_from(seed, seed_words, k_from, count, sched);
+    const i64 rc = sixvertex_run_lazy(lo, hi, pu, n, count, sched, 64);
+    heap_at = mark;
+    return rc == -2 ? -2 : 0;
+}
+
+/* One sample at Delta = 0. out holds (n+1)^2 int64 heights. */
+EXPORT(vt_aztec) int vt_aztec(int n, uint64_t seed, uint64_t seed_top,
+                              double p_h, int64_t *out) {
+    const size_t mark = heap_at;
+    int8_t *grid = malloc((size_t)(2 * n + 2) * (2 * n + 2));
+    int rc = grid ? aztec_sample_many(n, 1, grid, seed, seed_top, 0, 1,
+                                      p_h, NULL) : -4;
+    if (!rc) rc = aztec_push_forward(n, grid, out);
+    heap_at = mark;
+    return rc;
+}

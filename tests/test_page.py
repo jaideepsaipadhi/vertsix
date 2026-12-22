@@ -109,26 +109,50 @@ def browser():
         b.close()
 
 
-@pytest.fixture
-def page(browser, base_url):
+def _open(browser, base_url, local):
     tab = browser.new_page()
-    errors = []
+    errors, posts = [], []
     tab.on("pageerror", lambda e: errors.append(str(e)))
+    tab.on("request", lambda r: posts.append(r.url)
+           if r.method == "POST" else None)
+    if not local:
+        tab.route("**/exact.wasm*", lambda route: route.abort())
     with tab.expect_response("**/api/config"):
         tab.goto(base_url, wait_until="domcontentloaded")
+    if local:
+        tab.wait_for_function("document.documentElement.dataset.exact")
     time.sleep(0.3)
-    yield Page(tab)
+    p = Page(tab)
+    p.posts = posts
+    yield p
     tab.close()
     assert not errors, errors
+
+
+@pytest.fixture(params=["browser", "server"])
+def page(browser, base_url, request):
+    """The page drawing its own samples, and the page with exact.wasm
+    unavailable, which falls back on the server. Both must behave alike."""
+    yield from _open(browser, base_url, request.param == "browser")
+
+
+@pytest.fixture
+def server_page(browser, base_url):
+    yield from _open(browser, base_url, False)
+
+
+@pytest.fixture
+def local_page(browser, base_url):
+    yield from _open(browser, base_url, True)
 
 
 @pytest.mark.parametrize("slider", ["a1-weight", "a2-weight", "b1-weight",
                                     "b2-weight", "c1-weight", "c2-weight"])
 def test_moving_any_weight_discards_the_sample_in_flight(
-        page, monkeypatch, slider):
+        server_page, monkeypatch, slider):
     """a2, b2 and c2 did not: a sample drawn at the old weights was displayed
     under the new ones, a wrong picture with nothing to say so."""
-    real = srv.cftp_exact_sample
+    page, real = server_page, srv.cftp_exact_sample
 
     def slow(*a, **k):
         time.sleep(0.8)
@@ -140,8 +164,9 @@ def test_moving_any_weight_discards_the_sample_in_flight(
     assert "discarded" in page.sample(during=lambda: page.set(slider, 1.2))
 
 
-def test_ticking_symmetric_discards_the_sample_in_flight(page, monkeypatch):
-    real = srv.cftp_exact_sample
+def test_ticking_symmetric_discards_the_sample_in_flight(
+        server_page, monkeypatch):
+    page, real = server_page, srv.cftp_exact_sample
 
     def slow(*a, **k):
         time.sleep(0.8)
@@ -199,8 +224,9 @@ def test_delta_zero_outside_the_slider_range_says_so(page):
     assert page.value("c1-weight") == before
 
 
-def test_the_page_offers_exactly_what_the_server_accepts(page):
+def test_the_page_offers_exactly_what_the_server_accepts(server_page):
     """It offered CFTP up to n = 400 and the server refused above 250."""
+    page = server_page
     page.set("c1-weight", 2)
     page.size(srv.MAX_CFTP_N)
     assert not page.disabled()
@@ -387,3 +413,96 @@ def test_the_fluctuation_view_names_both_samples(page):
     a = re.search(r"\nseed: (\d+)", svg).group(1)
     b = re.search(r"field: seed (\d+)", svg).group(1)
     assert a != b
+
+
+# --- samples drawn in the visitor's browser ----------------------------------
+
+def test_the_browser_and_the_server_draw_the_same_sample(
+        local_page, browser, base_url):
+    texts = []
+    for w, n in (((1, 1, 2), 30), ((0.6, 0.8, 1), 40)):
+        for k, v in zip("abc", w):
+            local_page.set(f"{k}1-weight", v)
+        local_page.set("seed", 7)
+        local_page.size(n)
+        assert local_page.sample().startswith("exact sample")
+        texts.append(local_page.download("btn-save-types"))
+    assert not any("/api/exact" in u for u in local_page.posts), (
+        "the server was asked for a sample the browser can draw")
+    remote = next(_open(browser, base_url, False))
+    for (w, n), mine in zip((((1, 1, 2), 30), ((0.6, 0.8, 1), 40)), texts):
+        for k, v in zip("abc", w):
+            remote.set(f"{k}1-weight", v)
+        remote.set("seed", 7)
+        remote.size(n)
+        assert remote.sample().startswith("exact sample")
+        assert remote.download("btn-save-types") == mine
+    assert any("/api/exact" in u for u in remote.posts)
+    remote.page.close()
+
+
+def test_small_n_still_goes_to_the_server(local_page):
+    """The sequential method, valid for all weights, exists only there."""
+    local_page.set("a1-weight", 2)
+    local_page.size(10)
+    assert "sequential" in local_page.sample()
+    assert any("/api/exact" in u for u in local_page.posts)
+
+
+@pytest.mark.parametrize("button", ["btn-exact", "btn-fluct"])
+def test_a_long_sample_can_be_stopped(local_page, button):
+    p = local_page
+    p.size(300)                       # minutes of work; beyond the server
+    before = p.text("shown-info")
+    assert not p.disabled("btn-exact")
+    p.click(button)
+    time.sleep(1)
+    visible = "document.getElementById('btn-stop').style.display !== 'none'"
+    assert p.page.evaluate(visible)
+    p.click("btn-stop")
+    p.wait_text("exact-info", "stopped", timeout=2)
+    assert not p.page.evaluate(visible)
+    assert p.text("shown-info") == before
+    assert not p.disabled("btn-exact") and not p.disabled("btn-fluct")
+    p.size(20)
+    assert p.sample().startswith("exact sample")
+
+
+@pytest.mark.parametrize("change", ["c2-weight", "n", "reset"])
+def test_a_change_ends_a_sample_at_once(local_page, change):
+    p = local_page
+    p.size(300)
+    p.click("btn-exact")
+    time.sleep(0.5)
+    if change == "reset":
+        p.click("btn-init")
+    else:
+        p.set(change, 40 if change == "n" else 1.2)
+    p.wait_text("exact-info", "discarded", timeout=2)
+    time.sleep(0.4)
+    assert not p.disabled("btn-exact")
+
+
+def test_the_page_stays_responsive_while_sampling(local_page):
+    p = local_page
+    p.size(300)
+    p.click("btn-exact")
+    time.sleep(1)
+    gap = p.page.evaluate("""() => new Promise(done => {
+      let worst = 0, last = performance.now(), k = 0;
+      const tick = () => { const t = performance.now();
+        worst = Math.max(worst, t - last); last = t;
+        ++k < 40 ? setTimeout(tick, 10) : done(worst); };
+      tick(); })""")
+    p.click("btn-stop")
+    assert gap < 200, gap
+
+
+def test_run_continues_from_an_exact_sample(page):
+    page.set("c1-weight", 2)
+    page.size(20)
+    page.sample()
+    page.click("btn-play")
+    time.sleep(0.4)
+    page.click("btn-play")
+    assert int(page.text("sweep-count")) > 0

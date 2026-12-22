@@ -68,7 +68,77 @@
   // start exact at n=13, drag to n=60, and the finished job reinstated a
   // 13x13 chain while the panel read 60 and the exported SVG came out 13x13.
   let paramGen = 0;
-  function bumpParams() { paramGen++; }
+  function bumpParams() {
+    paramGen++;
+    // Work in this browser on a superseded question is wasted; end it now.
+    stopLocal("discarded: the chain was reset or its parameters changed " +
+              "while it was running");
+  }
+
+  // Exact samples drawn here rather than on the server.
+  //
+  // The server runs on a tenth of a CPU, so n = 128 took it about 25 seconds
+  // while the visitor's own machine sat idle. exact.wasm is the same C, and a
+  // seed gives the same sample in either place. The server remains for the
+  // sequential method, and for browsers that cannot run this.
+  const LOCAL_VERSION = "1";            // bump with exact.wasm or the worker
+  const LOCAL_MAX_CFTP_N = 400, LOCAL_MAX_AZTEC_N = 512;
+  let localModule = null;
+  const localJobs = new Set();
+
+  const localReady = (async () => {
+    try {
+      const res = await fetch(`exact.wasm?v=${LOCAL_VERSION}`);
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      localModule = await WebAssembly.compile(await res.arrayBuffer());
+    } catch (e) {
+      dinfo(`exact samples will come from the server (${e.message})`);
+    }
+  })();
+
+  function runsHere(w, n) {
+    const m = exactMethod(w, n);
+    return localModule !== null && (m === "cftp" || m === "aztec");
+  }
+
+  function drawHere(n, w, seed, onProgress) {
+    if (seed === null)
+      seed = crypto.getRandomValues(new Uint32Array(1))[0] >>> 1;
+    return new Promise((resolve, reject) => {
+      const worker = new Worker(`exact-worker.js?v=${LOCAL_VERSION}`);
+      const job = { end(settle, value) {
+        worker.terminate();
+        localJobs.delete(job);
+        settle(value);
+      }, reject };
+      localJobs.add(job);
+      worker.onmessage = ({ data }) => {
+        if (data.progress) { if (onProgress) onProgress(data.progress); }
+        else if (data.error) job.end(reject, new Error(data.error));
+        else {
+          const chain = new SixVertexJS(n, w, seed >>> 0);
+          chain.H.set(data.done.H);
+          const frame = frameFromSampler(chain);
+          frame.info = data.done.info;
+          job.end(resolve, frame);
+        }
+      };
+      worker.onerror = (e) => {
+        e.preventDefault();
+        job.end(reject, new Error(e.message || "the sampler did not start"));
+      };
+      worker.postMessage({ module: localModule, n, w, seed,
+                           method: exactMethod(w, n) });
+    });
+  }
+
+  function stopLocal(why) {
+    for (const job of [...localJobs]) {
+      const err = new Error(why);
+      err.stopped = true;
+      job.end(job.reject, err);
+    }
+  }
 
   // Ownership of the Exact Sample button, kept separate from the general
   // `busy` flag. localInit() sets and then CLEARS `busy` as part of a normal
@@ -394,7 +464,8 @@
           `Exact sampling is valid here but slow: ${why}. The sweeps needed ` +
           `for the two chains to meet grow about like n\u00b2 while \u0394 ` +
           `stays above about \u22125, and each sweep is another n\u00b2 ` +
-          `(about 1 s at n = 128 and 8 s at n = 250 on two cores); below ` +
+          `(about 3 s at n = 128, 20 s at n = 200 and minutes at n = 400, ` +
+          `on an ordinary machine); below ` +
           `\u0394 \u2248 \u22125 they climb steeply on top of that \u2014 ` +
           `at n = 16 the count goes 256, 1024, 2048, 16384 at ` +
           `\u0394 = \u22123, \u22126, \u221210, \u221215. ${advice}`;
@@ -405,7 +476,7 @@
     exactGateNote.style.display = safe ? "none" : "block";
     const inRegion = C >= A * (1 - 1e-12) && C >= B * (1 - 1e-12);
     if (!safe && inRegion) {
-      // The weights are fine; only the size is over the server's limit.
+      // The weights are fine; only the size is over the limit.
       exactGateNote.innerHTML =
         `Exact sampling at these weights is limited to n &le; ${MAX_CFTP_N} ` +
         `here, because the time grows like n<sup>4</sup>. Reduce n` +
@@ -1490,6 +1561,8 @@
   });
 
   async function fetchExactSample(n, w, seedOverride) {
+    if (runsHere(w, n)) return drawHere(n, w, seedOverride);
+
     // One exact sample from the server, with the same poll-failure tolerance
     // as the main handler: a long job is many requests and an isolated bad
     // response must not abandon a computation the server is still running.
@@ -1545,13 +1618,16 @@
     busy = true;
     btnExact.disabled = true; btnFluct.disabled = true;
     const requestedGen = paramGen;
-    hudStatus.textContent = "sampling two copies (server)...";
-    exactInfo.textContent = "drawing the first of two independent samples...";
+    hudStatus.textContent = "sampling two copies...";
+    exactInfo.textContent = "drawing two independent samples...";
+    const here = runsHere(w, n);
+    if (here) btnStop.style.display = "";
     try {
       const seedA = currentSeed();
-      const A = await fetchExactSample(n, w, seedA);
-      exactInfo.textContent = "drawing the second of two independent samples...";
-      const B = await fetchExactSample(n, w, companionSeed(seedA));
+      const first = fetchExactSample(n, w, seedA);
+      if (!here) await first;           // one at a time on the server
+      const [A, B] = await Promise.all(
+        [first, fetchExactSample(n, w, companionSeed(seedA))]);
       if (paramGen !== requestedGen) {
         exactInfo.textContent =
           "discarded: the chain was reset or its parameters changed";
@@ -1592,9 +1668,12 @@
         `samples; range +/-${mx.toFixed(2)}`;
       hudStatus.textContent = "fluctuations";
     } catch (err) {
-      exactInfo.textContent = `fluctuation sampling failed: ${err.message}`;
+      exactInfo.textContent = err.stopped ? err.message
+        : `fluctuation sampling failed: ${err.message}`;
+      stopLocal("stopped");             // the other copy, if one failed
       hudStatus.textContent = "ready";
     } finally {
+      btnStop.style.display = "none";
       exactInFlight = false;
       busy = false;
       btnFluct.disabled = false;
@@ -1893,6 +1972,60 @@
     }
   });
 
+  // Put a finished exact sample on screen, unless the page has moved on.
+  function acceptExact(frame, w, requestedGen, where) {
+    const inf = frame.info;
+    totalSweeps = 0;
+    sweepCount.textContent = totalSweeps;
+    if (paramGen !== requestedGen) {
+      exactInfo.textContent =
+        "exact sample discarded: the chain was reset or its parameters changed while it was running";
+      hudStatus.textContent = "ready";
+      return;
+    }
+    if (inf.method === "exact-sequential") {
+      exactInfo.textContent =
+        `exact sample (sequential transfer-matrix method \u2014 valid for all weights)`;
+    } else if (inf.method === "aztec-shuffling") {
+      exactInfo.textContent =
+        `exact sample (domino shuffling on the Aztec diamond \u2014 ` +
+        `\u0394 = 0, no Markov chain)`;
+    } else {
+      exactInfo.textContent =
+        `exact sample (CFTP, coalesced after ${inf.sweeps} sweeps, ${inf.attempts} doublings)`;
+    }
+    // Seed the client-side chain FROM the exact sample rather than
+    // discarding it.
+    //
+    // This used to set `sampler = null`, which left Run silently dead:
+    // clicking it flipped the button to "pause" (so it looked live) but
+    // localStep() bails on `!sampler`, so the sweep counter sat at 0
+    // until the user happened to press Reset. Nothing reported an error.
+    //
+    // Continuing the chain from an exact draw is also the right thing
+    // scientifically: the chain starts in equilibrium, so there is no
+    // burn-in to discard.
+    const en = frame.n, esize = en + 1;
+    const chainSeed = inf.seed >>> 0;
+    sampler = new SixVertexJS(en, w, chainSeed);
+    sampler.seed = chainSeed;
+    arrowFrame = null;
+    for (let i = 0; i < esize; i++) {
+      for (let j = 0; j < esize; j++) {
+        sampler.H[i * esize + j] = frame.get(i, j);
+      }
+    }
+    renderFrame(frameFromSampler(sampler));
+    setShown({ model: "dwbc", weights: w, seed: inf.seed,
+               method: methodName(inf) });
+    hudDevice.textContent = `in-browser (JS), seeded from an exact sample ` +
+                            `drawn ${where === "the server" ? "on" : "in"} ${where}`;
+    hudStatus.textContent = "exact sample";
+  }
+
+  const btnStop = document.getElementById("btn-stop");
+  btnStop.addEventListener("click", () => stopLocal("stopped"));
+
   btnExact.addEventListener("click", async () => {
     if (exactInFlight) return;
     const w = currentWeights();
@@ -1904,8 +2037,10 @@
     btnPlay.textContent = "run";
     busy = true;
     btnExact.disabled = true;
-    hudStatus.textContent = "exact sampling (server)...";
     const n = parseInt(nSlider.value, 10);
+    const here = runsHere(w, n);
+    hudStatus.textContent =
+      `exact sampling (${here ? "this browser" : "server"})...`;
 
     const requestedGen = paramGen;
     const startTime = Date.now();
@@ -1921,6 +2056,19 @@
     }
 
     try {
+      if (here) {
+        btnStop.style.display = "";
+        const frame = await drawHere(n, w, currentSeed(), (p) => {
+          btnExact.textContent = `sampling... ${Math.floor(100 * p.done / p.T)}%`;
+          if (Date.now() - startTime > 2000)
+            exactInfo.textContent =
+              `still running in this browser: ${p.done} of ${p.T} sweeps` +
+              (p.attempts > 1 ? `, attempt ${p.attempts}. The two chains had ` +
+               `not met, so the window was doubled` : ``);
+        });
+        acceptExact(frame, w, requestedGen, "this browser");
+        return;
+      }
       const startRes = await fetch("/api/exact/start", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -2004,58 +2152,9 @@
         if (statusData.status === "running") {
           updateProgressUI(statusData.last_T, statusData.attempts);
         } else if (statusData.status === "done") {
-          totalSweeps = 0;
-          sweepCount.textContent = totalSweeps;
-          const inf = statusData.info || {};
-          if (inf.method === "exact-sequential") {
-            exactInfo.textContent =
-              `exact sample (sequential transfer-matrix method \u2014 valid for all weights)`;
-          } else if (inf.method === "aztec-shuffling") {
-            exactInfo.textContent =
-              `exact sample (domino shuffling on the Aztec diamond \u2014 ` +
-              `\u0394 = 0, no Markov chain)`;
-          } else {
-            // the sweep count is reported as `sweeps` by cftp_exact.py and as
-            // `half_sweeps` by the legacy module; accept either.
-            const sw = inf.sweeps !== undefined ? inf.sweeps : inf.half_sweeps;
-            exactInfo.textContent =
-              `exact sample (CFTP, coalesced after ${sw} sweeps, ${inf.attempts} doublings)`;
-          }
-          // Seed the client-side chain FROM the exact sample rather than
-          // discarding it.
-          //
-          // This used to set `sampler = null`, which left Run silently dead:
-          // clicking it flipped the button to "pause" (so it looked live) but
-          // localStep() bails on `!sampler`, so the sweep counter sat at 0
-          // until the user happened to press Reset. Nothing reported an error.
-          //
-          // Continuing the chain from an exact draw is also the right thing
-          // scientifically: the chain starts in equilibrium, so there is no
-          // burn-in to discard.
-          if (paramGen !== requestedGen) {
-            exactInfo.textContent =
-              "exact sample discarded: the chain was reset or its parameters changed while it was running";
-            hudStatus.textContent = "ready";
-            finished = true;
-            break;
-          }
           const exactFrame = frameFromServerData(statusData.frame);
-          const en = exactFrame.n;
-          const esize = en + 1;
-          const chainSeed = inf.seed >>> 0;
-          sampler = new SixVertexJS(en, w, chainSeed);
-          sampler.seed = chainSeed;
-          arrowFrame = null;
-          for (let i = 0; i < esize; i++) {
-            for (let j = 0; j < esize; j++) {
-              sampler.H[i * esize + j] = exactFrame.get(i, j);
-            }
-          }
-          renderFrame(frameFromSampler(sampler));
-          setShown({ model: "dwbc", weights: w, seed: inf.seed,
-                     method: methodName(inf) });
-          hudDevice.textContent = "in-browser (JS), seeded from exact sample";
-          hudStatus.textContent = "exact sample";
+          exactFrame.info = statusData.info || {};
+          acceptExact(exactFrame, w, requestedGen, "the server");
           finished = true;
         } else if (statusData.status === "error") {
           exactInfo.textContent = `exact sampling failed: ${statusData.error}`;
@@ -2064,7 +2163,9 @@
         }
       }
     } catch (e) {
-      exactInfo.textContent = "request to server failed (is it reachable?)";
+      exactInfo.textContent = e.stopped ? `exact sample ${e.message}`
+        : here ? `exact sampling failed: ${e.message}`
+        : "request to server failed (is it reachable?)";
       hudStatus.textContent = "ready";
     } finally {
       // MUST be `finally`. The early `return` on a refused start skipped this
@@ -2073,6 +2174,7 @@
       // returning 429 for too many concurrent jobs. Every exit path has to
       // release the flag, not just the happy one.
       btnExact.textContent = "exact sample";
+      btnStop.style.display = "none";
       exactInFlight = false;
       busy = false;
       updateDeltaDisplay();
@@ -2201,7 +2303,7 @@
 
   // Ask the server for the authoritative exact-sampling limit. Non-blocking:
   // the hardcoded default above is used until (or unless) this returns.
-  fetch("/api/config")
+  const configured = fetch("/api/config")
     .then(r => r.json())
     .then(cfg => {
       if (cfg && typeof cfg.max_exact_n === "number") {
@@ -2213,6 +2315,15 @@
       }
     })
     .catch(() => {});
+  // A browser that can draw the samples itself is not held to the server's
+  // limits. After the config, which would otherwise overwrite these.
+  Promise.all([configured, localReady]).then(() => {
+    if (localModule === null) return;
+    MAX_CFTP_N = Math.max(MAX_CFTP_N, LOCAL_MAX_CFTP_N);
+    MAX_FREE_FERMION_N = Math.max(MAX_FREE_FERMION_N, LOCAL_MAX_AZTEC_N);
+    updateDeltaDisplay();
+    document.documentElement.dataset.exact = "browser";
+  });
 
   sizeStage();
   localInit();

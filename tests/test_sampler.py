@@ -738,9 +738,10 @@ def test_run_is_not_dead_after_exact_sample():
     here = os.path.dirname(__file__)
     src = open(os.path.join(here, "..", "static", "draw.js")).read()
 
-    start = src.index('statusData.status === "done"')
-    # to the next status branch, not a character count that edits outgrow
-    block = src[start:src.index('statusData.status === "error"', start)]
+    # Both routes, browser and server, finish in acceptExact.
+    handler = src[src.index('btnExact.addEventListener("click"'):]
+    assert handler.count("acceptExact(") == 2, "a route bypasses acceptExact"
+    block = _js_function_body(src, "function acceptExact(")
     # Strip comment lines: the fix documents the old bug in prose, and a raw
     # substring search would match that description instead of live code.
     code = "\n".join(ln for ln in block.splitlines()

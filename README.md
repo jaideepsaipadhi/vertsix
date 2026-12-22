@@ -160,6 +160,8 @@ server.py                  Flask app: /api/init, /api/step, /api/config,
                            /api/exact/start, /api/domain/start, /api/stochastic
 static/sixvertex.js        client-side live chain (independent of sampler.py)
 static/draw.js             rendering, views, exports, the equilibration badge
+static/exact-worker.js     exact sampling in the browser, over static/exact.wasm
+wasm/                      the C behind exact.wasm, and its build script
 static/index.html, style.css   browser UI
 experiments/               measurement campaigns, the brute-force oracles,
                            and bench_sweep.py (the speed table above)
@@ -304,6 +306,34 @@ database.
 The browser UI does live sampling entirely client-side and only calls
 `/api/config` and the exact-sampling endpoints. The rest are here for
 scripting.
+
+### Exact samples in the browser
+
+CFTP and the Δ = 0 shuffling sampler run on the visitor's machine, in
+`static/exact.wasm`, compiled by `wasm/build.sh` from the same `_sweep2.c` and
+`_aztec.c` the server uses. **The same seed gives the same sample** in the
+browser, on the server and in the Python package; `tests/test_wasm.py` checks
+that bit for bit, retries and multi-word seeds included. The hosted server has
+a tenth of a CPU, so this is what makes the page usable:
+
+| a = b = c | hosted server | browser (2.3 GHz Xeon, one core) |
+|---|---|---|
+| n = 64 | 1.7 s | 0.3 s |
+| n = 128 | 23-25 s | 3.3 s |
+| n = 200 | -- | 20 s |
+
+It also raises the page's CFTP limit from 250 to 400, with progress shown and
+a stop button. The server is still used for the sequential method (n ≤ 14),
+general domains and the stochastic model, and for everything if the browser
+cannot load the module.
+
+The browser build has its own sweep driver, `wasm/lazy.c`. A sweep has one
+random number per site but only a site that can flip uses its own, and an LCG
+can jump to any position in one multiplication, so only the numbers needed are
+computed. That is 2.4x at n = 128 there, and no gain on a CPU with AVX-512.
+
+After editing any of the C, run `wasm/build.sh` (clang and wasm-ld) and raise
+`LOCAL_VERSION` in `static/draw.js`. A test fails if the build is stale.
 
 **`GET /api/config`** — authoritative client-facing constants.
 ```json

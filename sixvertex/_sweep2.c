@@ -318,20 +318,21 @@ static void ss_pcg_seed(const uint64_t *w4, u128 *state, u128 *inc) {
     *state = *state * PCG_MULT + *inc;
 }
 
-/* Fill the driver's schedule for k = T, T-1, ..., 1.
+/* Fill the driver's schedule for `count` sweeps k = k_from, k_from-1, ... The
+ * browser build runs an attempt in pieces; everyone else takes k = T, ..., 1.
  *
  * ms_words is the master seed already coerced to little-endian uint32 words
  * the way numpy coerces an integer (at least one word, so zero contributes
  * one). k's own words are appended here, which is what makes the entropy
  * SeedSequence([master_seed, k]). out holds four uint64 per sweep: state
  * high, state low, increment high, increment low. */
-void sixvertex_fill_schedule(const uint32_t *ms_words, int n_ms, i64 T,
-                             uint64_t *out) {
+static void fill_schedule_from(const uint32_t *ms_words, int n_ms, i64 k_from,
+                               i64 count, uint64_t *out) {
     uint32_t ent[20];
     if (n_ms > 16) n_ms = 16;            /* far beyond any real seed */
     for (int i = 0; i < n_ms; ++i) ent[i] = ms_words[i];
-    for (i64 t = 0; t < T; ++t) {
-        const uint64_t k = (uint64_t)(T - t);
+    for (i64 t = 0; t < count; ++t) {
+        const uint64_t k = (uint64_t)(k_from - t);
         int n = n_ms;
         ent[n++] = (uint32_t)k;                      /* k >= 1, so never 0 */
         if (k >> 32) ent[n++] = (uint32_t)(k >> 32);
@@ -346,6 +347,11 @@ void sixvertex_fill_schedule(const uint32_t *ms_words, int n_ms, i64 T,
         out[4 * t + 2] = (uint64_t)(inc >> 64);
         out[4 * t + 3] = (uint64_t)inc;
     }
+}
+
+void sixvertex_fill_schedule(const uint32_t *ms_words, int n_ms, i64 T,
+                             uint64_t *out) {
+    fill_schedule_from(ms_words, n_ms, T, T, out);
 }
 
 /* ------------------------------------------------ flat reference scan */

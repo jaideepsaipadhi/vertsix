@@ -79,7 +79,7 @@
           <span>drag: pan</span>
           <span>double-click: reset view</span>
         </div>
-        <div class="hud-footer">live sampling runs in your browser &middot; exact sampling runs server-side</div>
+        <div class="hud-footer">live sampling runs in your browser &middot; large exact samples too</div>
       </div>
 
       <div class="panel">
@@ -162,6 +162,7 @@
 
           <div class="stack">
             <button id="btn-exact" class="exact">exact sample</button>
+            <button id="btn-stop" style="display:none">stop</button>
             <button id="btn-fluct" class="exact" title="Draw two independent exact samples, subtract their height functions and divide by sqrt(2). That normalisation preserves the variance of a single height function, so what you see is the fluctuation field.">height fluctuations</button>
           </div>
           <div class="field">
@@ -356,6 +357,6 @@
   });
 </script>
 <script src="sixvertex.js?v=3"></script>
-<script src="draw.js?v=71"></script>
+<script src="draw.js?v=72"></script>
 </body>
 </html>
