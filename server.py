@@ -3,6 +3,7 @@ import base64
 import math
 from collections import OrderedDict
 import os
+import secrets
 import threading
 import time
 import uuid
@@ -166,6 +167,8 @@ def _run_exact_job(job_id, n, a1, a2, b1, b2, c1, c2, seed):
             _jobs[job_id]["last_T"] = T
             _jobs[job_id]["attempts"] = attempts
 
+    if seed is None:
+        seed = _fresh_seed()
     try:
         w = {"a1": a1, "a2": a2, "b1": b1, "b2": b2, "c1": c1, "c2": c2}
 
@@ -213,6 +216,7 @@ def _run_exact_job(job_id, n, a1, a2, b1, b2, c1, c2, seed):
                 f"dominant."
             )
 
+        info = dict(info, seed=seed)
         s = SixVertexSampler(n=n, c_up=c1, c_down=c2, a1=a1, a2=a2, b1=b1, b2=b2)
         if s.use_torch:
             import torch
@@ -280,6 +284,16 @@ def index():
 
 class BadRequest(Exception):
     """Client sent something we can't act on. Turned into a 400."""
+
+
+def _fresh_seed():
+    """A seed for a request that gave none, so that it can be reported.
+
+    Leaving the choice to the sampler lost it: a figure drawn with the seed
+    box blank could not be drawn again. Below 2^31, so it survives the trip
+    through JavaScript and can be typed back in.
+    """
+    return secrets.randbelow(1 << 31)
 
 
 def _normalise_seed(raw):
@@ -408,6 +422,9 @@ def api_stochastic():
     except BadRequest as e:
         return jsonify({"ok": False, "error": str(e)}), 400
 
+    given = data.get("seed")
+    if seed is None:
+        seed = given = _fresh_seed()
     h, v = _stochastic.sample(n, b1, b2, seed=seed)
     # Rows reversed so that math row 0 (the bottom, where no arrows enter) is
     # sent as the LAST row and therefore drawn at the bottom of the canvas.
@@ -441,7 +458,7 @@ def api_stochastic():
             "delta": float(_stochastic.delta(b1, b2)),
             # Echo the seed the CALLER gave, not the normalised one, so the
             # page shows what to type to get this sample again.
-            "b1": b1, "b2": b2, "seed": data.get("seed", seed),
+            "b1": b1, "b2": b2, "seed": given,
         },
     })
 
@@ -680,9 +697,12 @@ def _parse_domain(data, n):
 
 
 def _run_domain_job(job_id, mask, w, seed):
+    if seed is None:
+        seed = _fresh_seed()
     try:
         H, info = _domains.cftp_sample(mask, w, master_seed=seed,
                                        max_T=1 << 20)
+        info = dict(info, seed=seed)
         n = mask.shape[0]
         Hn = np.asarray(H, dtype=np.int16)
         cm = _domains.corner_mask(mask)

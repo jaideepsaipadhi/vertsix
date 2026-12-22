@@ -120,6 +120,7 @@
 
   let sampler = null;
   let lastFrame = null;
+  let shown = null;           // what lastFrame is; see describeShown
   let playing = false;
   let totalSweeps = 0;
   let busy = false;
@@ -239,6 +240,12 @@
     return null;
   }
 
+  function methodName(info) {
+    return { "exact-sequential": "sequential transfer-matrix method",
+             "aztec-shuffling": "domino shuffling on the Aztec diamond",
+           }[info.method] || "coupling from the past";
+  }
+
   function isExactSafe(w, n) { return exactMethod(w, n) !== null; }
 
   // Seconds-long jobs do not need a poll every 100 ms, but most samples finish
@@ -320,6 +327,7 @@
     orderedRegimeNote.style.display = Math.abs(delta) > 1 ? "block" : "none";
 
     const n = parseInt(nSlider.value, 10);
+    updateShownNote();
     const method = exactMethod(w, n);
     const safe = method !== null;
     // In stochastic mode this button drives the other model; keep it off.
@@ -920,6 +928,77 @@
     document.body.removeChild(a); URL.revokeObjectURL(url);
   }
 
+  // What the picture on screen IS, recorded when it is drawn.
+  //
+  // Exports used to describe the controls instead. Draw a sample at c = 2,
+  // touch a slider, export, and the file said c = 1.2; have a general-domain
+  // request refused, and the square still on screen was exported as "general
+  // domain". So nothing below reads a slider.
+  //   model    "dwbc" | "stochastic" | "domain"
+  //   weights  the six weights, or {b1, b2} for the stochastic model
+  //   method   how an exact sample was drawn, or null for a chain state
+  //   seed     the seed that reproduces it
+  //   from, sweeps, retargeted   history of a chain state
+  function setShown(record) { shown = record; updateShownNote(); }
+
+  function describeShown() {
+    if (!shown) return ["nothing has been drawn"];
+    const w = shown.weights, out = [];
+    if (shown.model === "stochastic") {
+      out.push("model: stochastic six-vertex, step initial condition");
+      out.push(`b1 = ${w.b1}, b2 = ${w.b2}, Delta = ` +
+        `${((w.b1 + w.b2) / (2 * Math.sqrt(w.b1 * w.b2))).toFixed(6)}`);
+    } else {
+      out.push(shown.model === "domain"
+        ? "model: six-vertex on a general domain (blocks removed)"
+        : "model: six-vertex, domain wall boundary conditions");
+      out.push(`a1 = ${w.a1}, a2 = ${w.a2}, b1 = ${w.b1}, b2 = ${w.b2}, ` +
+               `c1 = ${w.c1}, c2 = ${w.c2}`);
+      if (shown.model === "domain")
+        out.push(`column cuts ${shown.xCuts.join(", ")}; row cuts ` +
+                 `${shown.yCuts.join(", ")}; blocks kept I[column][row] = ` +
+                 JSON.stringify(shown.I));
+    }
+    if (shown.method) {
+      out.push(`exact sample: ${shown.method}`);
+    } else {
+      out.push(`Markov chain state, NOT an exact sample: ${shown.sweeps} ` +
+               `sweeps from ${shown.from}`);
+      if (shown.retargeted)
+        out.push("the weights were changed during the run; those above are " +
+                 "the last ones used");
+    }
+    out.push(`seed: ${shown.seed}`);
+    if (shown.seed2 !== undefined)
+      out.push(`second sample for the fluctuation field: seed ${shown.seed2}`);
+    return out;
+  }
+
+  function sameWeights(u, v) {
+    return Object.keys(u).every(k => u[k] === v[k]);
+  }
+
+  function updateShownNote() {
+    const el = document.getElementById("shown-info");
+    if (!el || !shown) return;
+    const w = shown.weights, t = weightText;
+    const params = shown.model === "stochastic"
+      ? `b\u2081=${w.b1}, b\u2082=${w.b2}`
+      : (w.a1 === w.a2 && w.b1 === w.b2 && w.c1 === w.c2)
+        ? `a=${t(w.a1)}, b=${t(w.b1)}, c=${t(w.c1)}`
+        : `a=${t(w.a1)}/${t(w.a2)}, b=${t(w.b1)}/${t(w.b2)}, ` +
+          `c=${t(w.c1)}/${t(w.c2)}`;
+    let text = `picture: n=${lastFrame ? lastFrame.n : "?"}, ${params}, ` +
+               `seed ${shown.seed}` +
+               (shown.method ? ", exact" : ", Markov chain");
+    // A running chain picks new weights up on its next step; a still picture
+    // does not, and must not look as though it had.
+    if (shown.model === "dwbc" && !playing && !isStochastic() && !isDomain() &&
+        !sameWeights(w, currentWeights()))
+      text += ". The sliders have moved since it was drawn.";
+    el.textContent = text;
+  }
+
   function exportHeader(frame, what) {
     // Self-describing exports.
     //
@@ -938,34 +1017,16 @@
     const n = frame.n;
     const lines = [];
     lines.push(`vertsix ${what} export, n = ${n}`);
-    if (isStochastic()) {
-      const sb1 = document.getElementById("sb1");
-      const sb2 = document.getElementById("sb2");
-      lines.push("model: stochastic six-vertex, step initial condition");
-      if (sb1 && sb2) {
-        const p1 = parseFloat(sb1.value), p2 = parseFloat(sb2.value);
-        lines.push(`b1 = ${p1}, b2 = ${p2}, ` +
-                   `Delta = ${((p1 + p2) / (2 * Math.sqrt(p1 * p2))).toFixed(6)}`);
-      }
-    } else {
-      const w = currentWeights();
-      lines.push(isDomain()
-        ? "model: six-vertex on a general domain (blocks removed)"
-        : "model: six-vertex, domain wall boundary conditions");
-      lines.push(`a1 = ${w.a1}, a2 = ${w.a2}, b1 = ${w.b1}, b2 = ${w.b2}, ` +
-                 `c1 = ${w.c1}, c2 = ${w.c2}`);
-    }
-    const sd = currentSeed();
-    lines.push(`seed: ${sd === null ? "not set (random)" : sd}`);
+    lines.push(...describeShown());
     if (what === "height function") {
       lines.push(`layout: ${n + 1} x ${n + 1} integers, row i from the TOP of ` +
                  "the picture, tab separated");
-      lines.push(isStochastic()
+      lines.push(shown.model === "stochastic"
         ? "convention: neighbouring values differ by 0 or -1 (stochastic)"
         : "convention: neighbouring values differ by +1 or -1 (DWBC)");
       lines.push("note: the two models use DIFFERENT height conventions; " +
                  "the face rule for one does not apply to the other");
-      if (isDomain()) {
+      if (shown.model === "domain") {
         lines.push("blank = lattice corner outside the domain (not a height); " +
                    "numpy.loadtxt will not read a table with blanks -- use " +
                    "genfromtxt, which gives nan there");
@@ -1224,7 +1285,12 @@
       sweepCount.textContent = totalSweeps;
       hudDevice.textContent = "in-browser (JS)";
       hudStatus.textContent = "ready";
+      sampler.seed = localSeed;
+      exactInfo.textContent = "";       // described the previous picture
       renderFrame(frameFromSampler(sampler));
+      setShown({ model: "dwbc", weights: w, method: null, seed: localSeed,
+                 sweeps: 0, retargeted: false,
+                 from: "a deterministic starting state" });
       updateDeltaDisplay();
     } catch (err) {
       dlog(`LOCALINIT ERROR: ${err.message}`);
@@ -1368,7 +1434,22 @@
     totalSweeps += sweeps;
     sweepCount.textContent = totalSweeps;
     if (shadow) shadow.step(sweeps);
+    const now = currentWeights();       // what sampler.w was set to
+    const rec = shown.method
+      ? { model: "dwbc", weights: shown.weights, method: null, sweeps: 0,
+          retargeted: false, seed: sampler.seed,
+          from: `the exact sample with seed ${shown.seed} (${shown.method})` }
+      : { ...shown };
+    if (!sameWeights(rec.weights, now)) {
+      // moved before the first step: the chain simply ran at the new weights
+      rec.retargeted = rec.retargeted || rec.sweeps > 0 || !!shown.method;
+      rec.weights = now;
+    }
+    rec.sweeps += sweeps;
     lastFrame = frameFromSampler(sampler);
+    setShown(rec);
+    if (exactInfo.textContent.startsWith("exact sample"))
+      exactInfo.textContent = "";       // no longer what is on screen
     draw();
     updateMixingBadge();
   }
@@ -1441,7 +1522,11 @@
       }
       if (!st.ok) throw new Error(st.error || "status check failed");
       if (st.status === "error") throw new Error(st.error || "sampling failed");
-      if (st.status === "done") return frameFromServerData(st.frame);
+      if (st.status === "done") {
+        const frame = frameFromServerData(st.frame);
+        frame.info = st.info;
+        return frame;
+      }
     }
     throw new Error("gave up waiting for the server");
   }
@@ -1483,6 +1568,9 @@
       setFluctAvailable(true);
       lastFrame = A;
       sampler = null;
+      arrowFrame = null;
+      setShown({ model: "dwbc", weights: w, method: methodName(A.info),
+                 seed: A.info.seed, seed2: B.info.seed });
       viewMode.value = "fluct";
       const legend = document.getElementById("vertex6-legend");
       if (legend) legend.style.display = "none";
@@ -1684,6 +1772,7 @@
     // result that lands after the domain or the weights moved is discarded
     // rather than drawn under controls it does not belong to.
     const requestedGen = paramGen;
+    const blocks = DOMAIN_I.map(r => [...r]);
     if (btn) btn.disabled = true;
     msg.textContent = "sampling\u2026";
     hudStatus.textContent = "exact sampling";
@@ -1727,9 +1816,12 @@
           return;
         }
         const f = frameFromServerData(st.frame);
-        sampler = null;
-        renderFrame(f);
         const inf = st.info || {};
+        sampler = null;
+        arrowFrame = null;
+        renderFrame(f);
+        setShown({ model: "domain", weights: w, method: methodName(inf),
+                   seed: inf.seed, xCuts: xc, yCuts: yc, I: blocks });
         msg.textContent = `exact sample (CFTP, coupling window ${inf.T})`;
         return;
       }
@@ -1785,6 +1877,8 @@
       viewMode.value = "paths";
       fitCamera(); draw();
       const inf = data.info;
+      setShown({ model: "stochastic", weights: { b1: inf.b1, b2: inf.b2 },
+                 method: "one sequential sweep", seed: inf.seed });
       exactInfo.textContent =
         `exact stochastic sample (one sweep, no Markov chain) - ` +
         `b1=${inf.b1}, b2=${inf.b2}, \u0394=${inf.delta.toFixed(3)}` +
@@ -1948,15 +2042,18 @@
           const exactFrame = frameFromServerData(statusData.frame);
           const en = exactFrame.n;
           const esize = en + 1;
-          sampler = new SixVertexJS(
-            en, w, currentSeed() === null
-              ? (Date.now() & 0xffffffff) : (currentSeed() >>> 0));
+          const chainSeed = inf.seed >>> 0;
+          sampler = new SixVertexJS(en, w, chainSeed);
+          sampler.seed = chainSeed;
+          arrowFrame = null;
           for (let i = 0; i < esize; i++) {
             for (let j = 0; j < esize; j++) {
               sampler.H[i * esize + j] = exactFrame.get(i, j);
             }
           }
           renderFrame(frameFromSampler(sampler));
+          setShown({ model: "dwbc", weights: w, seed: inf.seed,
+                     method: methodName(inf) });
           hudDevice.textContent = "in-browser (JS), seeded from exact sample";
           hudStatus.textContent = "exact sample";
           finished = true;
@@ -2088,7 +2185,11 @@
         }
       }
     }
-    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}">${rects}</svg>`;
+    // Travels inside the file, so a figure can always be traced and redrawn.
+    const about = [`vertsix.com, n = ${n}, view: ${viewMode.value}`,
+                   ...describeShown()].join("\n")
+      .replace(/&/g, "&amp;").replace(/</g, "&lt;");
+    const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}"><desc>${about}</desc>${rects}</svg>`;
     const blob = new Blob([svg], { type: "image/svg+xml" });
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");

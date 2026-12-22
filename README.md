@@ -375,7 +375,9 @@ past a watchdog threshold are reaped and reported as `error`.
 Every sampling endpoint accepts an optional integer `seed`. Fixing it makes a
 sample reproducible: the same seed, `n` and weights give the same
 configuration, which is what lets someone else regenerate a figure. The UI has
-a seed box; leaving it blank draws a random one.
+a seed box; leaving it blank draws a random one, which the server reports as
+`info.seed`. The page shows it, and every text and SVG export records it with
+the weights and method of the picture itself, not of the sliders.
 
 ### Out-of-range values are rejected, not clamped
 

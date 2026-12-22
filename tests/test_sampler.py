@@ -6244,22 +6244,16 @@ def test_the_two_models_export_different_height_conventions_and_say_so():
     root = pathlib.Path(__file__).resolve().parent.parent
     src = (root / "static" / "draw.js").read_text()
     body = _js_function_body(src, "function exportHeader(")
+    describe = _js_function_body(src, "function describeShown(")
 
     # minimal stubs for the few things the header reads
     driver = """
-    const MODEL = {value: "__MODEL__"};
-    const SLIDERS = {sb1: {value: "0.8"}, sb2: {value: "0.2"}, seed: {value: "77"}};
-    const document = {getElementById: (id) => id === "model" ? MODEL
-                                               : (SLIDERS[id] || null)};
-    function isStochastic() { return MODEL.value === "stochastic"; }
-    function isDomain() { return MODEL.value === "domain"; }
-    function currentWeights() {
-      return {a1: 0.7, a2: 1.3, b1: 0.5, b2: 1.6, c1: 1.1, c2: 2.3};
-    }
-    function currentSeed() {
-      const v = SLIDERS.seed.value.trim();
-      return v === "" ? null : parseInt(v, 10);
-    }
+    const shown = "__MODEL__" === "stochastic"
+      ? {model: "stochastic", weights: {b1: 0.8, b2: 0.2}, seed: 77,
+         method: "one sequential sweep"}
+      : {model: "dwbc", seed: 77, method: "coupling from the past",
+         weights: {a1: 0.7, a2: 1.3, b1: 0.5, b2: 1.6, c1: 1.1, c2: 2.3}};
+    function describeShown() __DESCRIBE__
     function exportHeader(frame, what) __BODY__
     const frame = {n: 12};
     console.log(JSON.stringify({
@@ -6270,6 +6264,7 @@ def test_the_two_models_export_different_height_conventions_and_say_so():
     out = {}
     for model in ("dwbc", "stochastic"):
         script = (driver.replace("__BODY__", body)
+                        .replace("__DESCRIBE__", describe)
                         .replace("__MODEL__", model))
         r = subprocess.run([node, "-e", script], capture_output=True,
                            text=True, timeout=120)
@@ -6440,7 +6435,7 @@ def test_a_negative_seed_is_accepted_everywhere_and_nothing_returns_a_500():
     assert server._normalise_seed(-(2 ** 63)) < 2 ** 53
     assert server._normalise_seed(7) == 7 and server._normalise_seed(0) == 0
     assert server._normalise_seed(None) is None
-    for seed in (-5, 7, None):
+    for seed in (-5, 7):
         info = c.post("/api/stochastic",
                       json={"n": 8, "b1": 0.3, "b2": 0.7,
                             "seed": seed}).get_json()["info"]
@@ -6448,6 +6443,17 @@ def test_a_negative_seed_is_accepted_everywhere_and_nothing_returns_a_500():
             f"the server echoed {info.get('seed')!r} for a request with "
             f"seed={seed!r}; the page would report a seed that does not "
             f"reproduce the sample")
+
+    # A blank seed is chosen by the server and reported, and sending it back
+    # gives the same sample; two blank requests must not share one.
+    def blank(**kw):
+        return c.post("/api/stochastic",
+                      json={"n": 8, "b1": 0.3, "b2": 0.7, **kw}).get_json()
+    first = blank()
+    chosen = first["info"]["seed"]
+    assert isinstance(chosen, int) and 0 <= chosen < 2 ** 31
+    assert blank(seed=chosen) == first
+    assert blank()["info"]["seed"] != chosen
 
     # non-finite n is a 400, not a 500
     for v in (float("inf"), float("nan"), -float("inf")):
