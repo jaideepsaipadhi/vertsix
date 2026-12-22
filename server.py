@@ -265,6 +265,14 @@ def _run_exact_job(job_id, n, a1, a2, b1, b2, c1, c2, seed):
                                 "result; no sample was produced")
 
 
+# Size limits of the public endpoints. The page reads them from /api/config
+# rather than keeping copies: it used to offer CFTP up to the slider's 400
+# while the server refused anything above 250.
+MAX_CFTP_N = 250
+MAX_FREE_FERMION_N = 512
+MAX_STOCHASTIC_N = 512
+
+
 @app.route("/")
 def index():
     return send_from_directory(app.static_folder, "index.html")
@@ -382,8 +390,9 @@ def api_stochastic():
     except (TypeError, ValueError, OverflowError):
         return jsonify({"ok": False,
                         "error": f"n must be a finite integer, got {n_raw!r}"}), 400
-    if not 4 <= n <= 400:
-        return jsonify({"ok": False, "error": "n must be between 4 and 400"}), 400
+    if not 4 <= n <= MAX_STOCHASTIC_N:
+        return jsonify({"ok": False, "error":
+                        f"n must be between 4 and {MAX_STOCHASTIC_N}"}), 400
     try:
         b1 = float(data.get("b1", 0.3))
         b2 = float(data.get("b2", 0.7))
@@ -441,7 +450,14 @@ def api_stochastic():
 def api_config():
     """Authoritative client-facing constants, so the browser never has to
     keep its own copy of a rule the server enforces."""
-    return jsonify({"ok": True, "max_exact_n": MAX_EXACT_N})
+    return jsonify({
+        "ok": True,
+        "max_exact_n": MAX_EXACT_N,
+        "max_cftp_n": MAX_CFTP_N,
+        # 0 when the shuffler did not build here, so the page never offers a
+        # method this host cannot run.
+        "max_free_fermion_n": MAX_FREE_FERMION_N if _aztec.available() else 0,
+    })
 
 
 @app.route("/api/init", methods=["POST"])
@@ -560,7 +576,8 @@ def api_exact_start():
         probe = _parse_request(data, n_min=None, n_max=None)
         fast = is_free_fermion(probe[1]) and _aztec.available()
         n, w, seed = _parse_request(data, n_min=4,
-                                    n_max=512 if fast else 250)
+                                    n_max=(MAX_FREE_FERMION_N if fast
+                                           else MAX_CFTP_N))
     except BadRequest as e:
         return jsonify({"ok": False, "error": str(e)}), 400
     a1, a2 = w["a1"], w["a2"]

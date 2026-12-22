@@ -198,9 +198,13 @@
   // client has not called since the chain moved into the browser -- it and
   // /api/step are now reached only by their own tests.)
   let MAX_EXACT_N = 14;
+  // Also server-supplied. 0 means "not available": until /api/config answers,
+  // do not promise the shuffling route.
+  let MAX_CFTP_N = 250;
+  let MAX_FREE_FERMION_N = 0;
 
   // Above this n, CFTP is still exact but the wait becomes noticeable
-  // (~18 s per sample at n = 128 on the reference machine, growing like n^4).
+  // (0.7 s at n = 128, 3 s at n = 200, 8 s at n = 250 on two cores).
   const CFTP_SLOW_N = 128;
 
   // And below this Delta the coalescence time climbs steeply whatever n is:
@@ -208,7 +212,10 @@
   // n = 16: 256 sweeps at Delta = -3, 16384 at -15, past 2^16 by -25).
   const CFTP_SLOW_DELTA = -5;
 
-  function isExactSafe(w, n) {
+  function exactMethod(w, n) {
+    // Which exact sampler the server will use, or null if none applies.
+    // Same order as _run_exact_job.
+    //
     // Small n: the sequential transfer-matrix sampler handles any weights.
     // Large n: CFTP, which is monotone exactly on c1c2 >= a1a2 and
     // c1c2 >= b1b2 -- a region, not just the uniform point. Outside it no
@@ -219,12 +226,35 @@
     // it must agree with in_monotone_region() on the server exactly -- a
     // disagreement either offers a button the server then refuses, or hides
     // one it would have honoured.
-    if (n <= MAX_EXACT_N) return true;
+    if (n <= MAX_EXACT_N) return "sequential";
     const A = w.a1 * w.a2, B = w.b1 * w.b2, C = w.c1 * w.c2;
     const scale = Math.max(A, B, C);
-    if (!(scale > 0)) return false;
+    if (!(scale > 0)) return null;
     const eps = 1e-12 * scale;
-    return C >= A - eps && C >= B - eps;
+    // Delta = 0: domino shuffling, no Markov chain. The shuffler needs all six
+    // weights positive, which the sliders guarantee.
+    if (MAX_FREE_FERMION_N > 0 && Math.abs(A + B - C) <= eps)
+      return n <= MAX_FREE_FERMION_N ? "aztec" : null;
+    if (n <= MAX_CFTP_N && C >= A - eps && C >= B - eps) return "cftp";
+    return null;
+  }
+
+  function isExactSafe(w, n) { return exactMethod(w, n) !== null; }
+
+  // Seconds-long jobs do not need a poll every 100 ms, but most samples finish
+  // in well under a second, and a flat 1 s first poll made every one of them
+  // take at least that. `waited` is in seconds.
+  function pollInterval(waited) {
+    return waited < 0.5 ? 100 : waited < 2 ? 250
+         : waited < 30 ? 1000 : waited < 120 ? 2000 : 5000;
+  }
+
+  // Four decimals when a value is off the sliders' 0.02 grid (the Delta = 0
+  // button sets c exactly); 1.41 would misreport what is being sampled.
+  function weightText(v) {
+    const x = parseFloat(v);
+    return Math.abs(x * 100 - Math.round(x * 100)) < 1e-9
+      ? x.toFixed(2) : x.toFixed(4);
   }
 
   function pairedSlider(sliderA, outA, sliderB, outB) {
@@ -233,12 +263,15 @@
       outA.textContent = parseFloat(sliderA.value).toFixed(2);
       if (symmetricCheck.checked) {
         sliderB.value = sliderA.value;
-        bumpParams();
-      outB.textContent = parseFloat(sliderB.value).toFixed(2);
+        outB.textContent = parseFloat(sliderB.value).toFixed(2);
       }
       updateDeltaDisplay();
     });
     sliderB.addEventListener("input", () => {
+      // This call used to sit inside the handler above instead, twice over,
+      // so moving a2, b2 or c2 while a sample was being drawn did not discard
+      // it: a configuration drawn at the old weights appeared under the new.
+      bumpParams();
       outB.textContent = parseFloat(sliderB.value).toFixed(2);
       if (symmetricCheck.checked) {
         sliderA.value = sliderB.value;
@@ -280,12 +313,15 @@
     else if (Math.abs(delta + 1) <= EPS) regime = "boundary (Δ = −1)";
     else regime = "disordered";
     if (w.a1 === 1 && w.a2 === 1 && w.b1 === 1 && w.b2 === 1 && w.c1 === 1 && w.c2 === 1) regime += " (uniform weights)";
-    deltaDisplay.textContent = `${delta.toFixed(2)} \u00b7 ${regime}`;
+    // Rounding error at Delta = 0 is often negative; do not print "-0.00".
+    const shown = Math.abs(delta) < 0.005 ? "0.00" : delta.toFixed(2);
+    deltaDisplay.textContent = `${shown} \u00b7 ${regime}`;
 
     orderedRegimeNote.style.display = Math.abs(delta) > 1 ? "block" : "none";
 
     const n = parseInt(nSlider.value, 10);
-    const safe = isExactSafe(w, n);
+    const method = exactMethod(w, n);
+    const safe = method !== null;
     // In stochastic mode this button drives the other model; keep it off.
     // Without this check, moving any slider re-enabled it.
     //
@@ -333,7 +369,7 @@
     if (slowNote) {
       const bigN = n > CFTP_SLOW_N;
       const deepDelta = dlt < CFTP_SLOW_DELTA;
-      const risky = safe && (bigN || deepDelta);
+      const risky = method === "cftp" && (bigN || deepDelta);
       slowNote.style.display = risky ? "block" : "none";
       if (risky) {
         const why = deepDelta && bigN
@@ -350,7 +386,7 @@
           `Exact sampling is valid here but slow: ${why}. The sweeps needed ` +
           `for the two chains to meet grow about like n\u00b2 while \u0394 ` +
           `stays above about \u22125, and each sweep is another n\u00b2 ` +
-          `(~6 s per sample at n = 96, minutes by n = 200); below ` +
+          `(about 1 s at n = 128 and 8 s at n = 250 on two cores); below ` +
           `\u0394 \u2248 \u22125 they climb steeply on top of that \u2014 ` +
           `at n = 16 the count goes 256, 1024, 2048, 16384 at ` +
           `\u0394 = \u22123, \u22126, \u221210, \u221215. ${advice}`;
@@ -359,7 +395,16 @@
     btnExact.style.opacity = safe ? "1" : "0.4";
     btnExact.style.cursor = safe ? "pointer" : "not-allowed";
     exactGateNote.style.display = safe ? "none" : "block";
-    if (!safe) {
+    const inRegion = C >= A * (1 - 1e-12) && C >= B * (1 - 1e-12);
+    if (!safe && inRegion) {
+      // The weights are fine; only the size is over the server's limit.
+      exactGateNote.innerHTML =
+        `Exact sampling at these weights is limited to n &le; ${MAX_CFTP_N} ` +
+        `here, because the time grows like n<sup>4</sup>. Reduce n` +
+        (MAX_FREE_FERMION_N >= n
+          ? `, or use the &Delta; = 0 button, where a faster method reaches ` +
+            `n = ${MAX_FREE_FERMION_N}.` : `.`);
+    } else if (!safe) {
       exactGateNote.innerHTML =
         `Exact sampling for non-uniform weights uses an exact sequential ` +
         `(transfer-matrix) method whose cost grows exponentially with n, so ` +
@@ -405,14 +450,44 @@
       localInit();
     }, 200);
   });
+  // Delta = 0 needs c1c2 = a1a2 + b1b2 exactly, and the sliders move in steps
+  // of 0.02: at a = b = 1 the nearest c is 1.42, which misses it. So offer the
+  // point directly. step="any" lets a range input hold the exact value; the
+  // capture listener puts the grid back as soon as the user drags the slider.
+  const btnDelta0 = document.getElementById("btn-delta0");
+  if (btnDelta0) btnDelta0.addEventListener("click", () => {
+    const w = currentWeights();
+    const k = Math.sqrt((w.a1 * w.a2 + w.b1 * w.b2) / (w.c1 * w.c2));
+    const c1 = w.c1 * k, c2 = w.c2 * k;       // keeps the ratio c1 : c2
+    const lo = parseFloat(c1Slider.min), hi = parseFloat(c1Slider.max);
+    if (Math.max(c1, c2) > hi || Math.min(c1, c2) < lo) {
+      exactInfo.textContent =
+        `\u0394 = 0 would need c\u2081 = ${c1.toFixed(3)}, ` +
+        `c\u2082 = ${c2.toFixed(3)}, outside the sliders' range ` +
+        `${lo} to ${hi}; rescale a and b first.`;
+      return;
+    }
+    bumpParams();
+    c1Slider.step = c2Slider.step = "any";
+    c1Slider.value = String(c1); c2Slider.value = String(c2);
+    c1Out.textContent = weightText(c1); c2Out.textContent = weightText(c2);
+    updateDeltaDisplay();
+  });
+  [c1Slider, c2Slider].forEach(s => s.addEventListener("input", () => {
+    s.step = "0.02";
+    if (symmetricCheck.checked) c1Slider.step = c2Slider.step = "0.02";
+  }, true));
+
   pairedSlider(a1Slider, a1Out, a2Slider, a2Out);
   pairedSlider(b1Slider, b1Out, b2Slider, b2Out);
   pairedSlider(c1Slider, c1Out, c2Slider, c2Out);
   symmetricCheck.addEventListener("change", () => {
     if (symmetricCheck.checked) {
-      a2Slider.value = a1Slider.value; a2Out.textContent = parseFloat(a2Slider.value).toFixed(2);
-      b2Slider.value = b1Slider.value; b2Out.textContent = parseFloat(b2Slider.value).toFixed(2);
-      c2Slider.value = c1Slider.value; c2Out.textContent = parseFloat(c2Slider.value).toFixed(2);
+      bumpParams();                   // this changes weights too
+      c2Slider.step = c1Slider.step;  // c1 may hold an off-grid exact value
+      a2Slider.value = a1Slider.value; a2Out.textContent = weightText(a2Slider.value);
+      b2Slider.value = b1Slider.value; b2Out.textContent = weightText(b2Slider.value);
+      c2Slider.value = c1Slider.value; c2Out.textContent = weightText(c2Slider.value);
       updateDeltaDisplay();
     }
   });
@@ -1351,7 +1426,7 @@
 
     let waited = 0, fails = 0;
     while (waited < 45 * 60) {
-      const interval = waited < 30 ? 1000 : waited < 120 ? 2000 : 5000;
+      const interval = pollInterval(waited);
       await new Promise(r => setTimeout(r, interval));
       waited += interval / 1000;
       let st;
@@ -1626,8 +1701,10 @@
       });
       const sd = await start.json();
       if (!sd.ok) { msg.textContent = sd.error; return; }
-      for (let waited = 0; waited < 45 * 60; waited++) {
-        await new Promise(r => setTimeout(r, 1000));
+      for (let waited = 0; waited < 45 * 60;) {
+        const interval = pollInterval(waited);
+        await new Promise(r => setTimeout(r, interval));
+        waited += interval / 1000;
         const st = await (await fetch(`/api/exact/status/${sd.job_id}`)).json();
         if (!st.ok) { msg.textContent = `status check failed: ${st.error}`; return; }
         if (st.status === "running") {
@@ -1791,8 +1868,7 @@
       // So: tolerate isolated failures, and back the interval off as the job
       // ages so a long run does not hammer the server it is waiting on.
       while (!finished) {
-        const interval = elapsedPolling < 30 ? 1000
-                       : elapsedPolling < 120 ? 2000 : 5000;
+        const interval = pollInterval(elapsedPolling);
         await new Promise(resolve => setTimeout(resolve, interval));
         elapsedPolling += interval / 1000;
         if (elapsedPolling > POLL_LIMIT_SECONDS) {
@@ -1840,6 +1916,10 @@
           if (inf.method === "exact-sequential") {
             exactInfo.textContent =
               `exact sample (sequential transfer-matrix method \u2014 valid for all weights)`;
+          } else if (inf.method === "aztec-shuffling") {
+            exactInfo.textContent =
+              `exact sample (domino shuffling on the Aztec diamond \u2014 ` +
+              `\u0394 = 0, no Markov chain)`;
           } else {
             // the sweep count is reported as `sweeps` by cftp_exact.py and as
             // `half_sweeps` by the legacy module; accept either.
@@ -2025,6 +2105,9 @@
     .then(cfg => {
       if (cfg && typeof cfg.max_exact_n === "number") {
         MAX_EXACT_N = cfg.max_exact_n;
+        if (typeof cfg.max_cftp_n === "number") MAX_CFTP_N = cfg.max_cftp_n;
+        if (typeof cfg.max_free_fermion_n === "number")
+          MAX_FREE_FERMION_N = cfg.max_free_fermion_n;
         updateDeltaDisplay();
       }
     })

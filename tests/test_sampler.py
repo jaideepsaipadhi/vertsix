@@ -739,7 +739,8 @@ def test_run_is_not_dead_after_exact_sample():
     src = open(os.path.join(here, "..", "static", "draw.js")).read()
 
     start = src.index('statusData.status === "done"')
-    block = src[start:start + 2000]
+    # to the next status branch, not a character count that edits outgrow
+    block = src[start:src.index('statusData.status === "error"', start)]
     # Strip comment lines: the fix documents the old bug in prose, and a raw
     # substring search would match that description instead of live code.
     code = "\n".join(ln for ln in block.splitlines()
@@ -1835,7 +1836,7 @@ def test_poll_loop_tolerates_transient_failures():
 
     # anchor on the main handler: fetchExactSample also declares a jobId
     start = code.index("btnExact.addEventListener")
-    loop = code[start:start + 4000]
+    loop = code[start:]
 
     assert "MAX_CONSECUTIVE_FAILURES" in loop, (
         "poll loop has no tolerance for transient status-check failures")
@@ -1845,8 +1846,13 @@ def test_poll_loop_tolerates_transient_failures():
     assert loop.index("try {") < loop.index("await fetch(`/api/exact/status`" if False else "await fetch(`/api/exact/status"), (
         "the status fetch is not inside its own try block")
     # and the interval must back off rather than hammering for 45 minutes
-    assert "elapsedPolling < 30" in loop and "5000" in loop, (
-        "poll interval does not back off as the job ages")
+    assert "pollInterval(elapsedPolling)" in loop
+    import re
+    body = re.search(r"function pollInterval\(waited\) \{(.*?)\n  \}", src,
+                     re.S).group(1)
+    steps = [int(x) for x in re.findall(r"[?:]\s*(\d+)", body)]
+    assert steps == sorted(steps) and steps[0] <= 250 and steps[-1] >= 5000, (
+        f"poll interval does not back off as the job ages: {steps}")
 
 
 def test_every_sweep_backend_matches_numpy_exactly():
@@ -4836,21 +4842,29 @@ def test_the_monotone_gate_is_scale_invariant_and_agrees_across_languages():
 
     src = (pathlib.Path(__file__).resolve().parent.parent
            / "static" / "draw.js").read_text()
-    start = src.index("function isExactSafe")
+    start = src.index("function exactMethod")
     end = src.index("\n  }", start) + 4
-    body = src[start:end].replace("MAX_EXACT_N", "14")
+    body = ("const MAX_EXACT_N = 14, MAX_CFTP_N = 250, "
+            "MAX_FREE_FERMION_N = 512;\n" + src[start:end])
+    # exact Delta = 0 points, which the random battery essentially never hits
+    for _ in range(60):
+        w = {k: 10.0 ** rng.uniform(-3, 3) for k in ("a1", "a2", "b1", "b2", "c1")}
+        w["c2"] = (w["a1"] * w["a2"] + w["b1"] * w["b2"]) / w["c1"]
+        cases.append(w)
     script = (body + "\nconst cases = " + json.dumps(cases) + ";\n"
               "console.log(JSON.stringify("
-              "cases.map(w => isExactSafe(w, 64))));\n")
+              "cases.map(w => exactMethod(w, 64))));\n")
     out = subprocess.run([node, "-e", script], capture_output=True,
                          text=True, timeout=120)
     assert out.returncode == 0, out.stderr
     js = json.loads(out.stdout)
 
     for w, got in zip(cases, js):
-        assert got == in_monotone_region(w), (
-            f"draw.js isExactSafe disagrees with in_monotone_region at {w}: "
-            f"js={got} python={in_monotone_region(w)}")
+        want = ("aztec" if sixvertex.is_free_fermion(w)
+                else "cftp" if in_monotone_region(w) else None)
+        assert got == want, (
+            f"draw.js offers {got} at {w}, the server would use {want}")
+    assert "aztec" in js and "cftp" in js and None in js
 
 
 def test_cftp_matches_brute_force_at_six_distinct_weights():
@@ -6622,7 +6636,7 @@ def test_the_documented_size_limits_are_the_enforced_ones():
 
     The README says out-of-range values "return 400 rather than being
     silently adjusted", and quotes 250 for /api/exact/start. The other two
-    limits differ (4..400 for the stochastic sampler, 6..160 for general
+    limits differ (4..512 for the stochastic sampler, 6..160 for general
     domains) and the domain one was not written down anywhere, so a caller
     could only discover it by being refused.
 
@@ -6650,7 +6664,9 @@ def test_the_documented_size_limits_are_the_enforced_ones():
     cases = [
         ("/api/exact/start", {"a1": 1, "a2": 1, "b1": 1, "b2": 1,
                               "c_up": 1, "c_down": 1}, 4, 250),
-        ("/api/stochastic", {"b1": 0.3, "b2": 0.7}, 4, 400),
+        ("/api/exact/start", {"a1": 1, "a2": 1, "b1": 1, "b2": 1,
+                              "c_up": 2 ** 0.5, "c_down": 2 ** 0.5}, 4, 512),
+        ("/api/stochastic", {"b1": 0.3, "b2": 0.7}, 4, 512),
         ("/api/domain/start", {"a1": 1, "a2": 1, "b1": 1, "b2": 1,
                                "c_up": 2, "c_down": 2,
                                "I": [[1, 1, 1], [0, 1, 1], [0, 0, 1]]}, 6, 160),
@@ -6683,7 +6699,7 @@ def test_the_documented_size_limits_are_the_enforced_ones():
     import pathlib
     readme = (pathlib.Path(__file__).resolve().parent.parent
               / "README.md").read_text()
-    for value in ("250", "400", "160"):
+    for value in ("250", "512", "160"):
         assert value in readme, f"the limit {value} is not documented"
 
 

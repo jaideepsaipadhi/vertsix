@@ -238,11 +238,13 @@ CFTP's center-height statistics against long-run MCMC), not a cited
 theorem. If you know of a formal proof (or counterexample) for this
 specific case, please open an issue.
 
-`/api/exact/start` limits n to 250 for interactive use, with
+`/api/exact/start` limits n to 250 for interactive use (512 at Δ = 0, where
+it uses domino shuffling instead of CFTP), with
 up to 2^21 half-sweeps allowed per coalescence attempt (raised from an
 earlier, smaller cap after finding it could cut off large-n runs in the
 antiferroelectric regime before they finished). At n=80, uniform weights,
-this typically takes 15-25 seconds; in the deep antiferroelectric regime
+this takes well under a second with the compiled kernel (n=250 at Δ=-1:
+about 8 s on two cores); in the deep antiferroelectric regime
 it can take substantially longer at large n. The UI shows live elapsed
 time and an expectation-setting note past 5 seconds so this isn't mistaken
 for the tool being broken.
@@ -305,7 +307,7 @@ scripting.
 
 **`GET /api/config`** — authoritative client-facing constants.
 ```json
-{"ok": true, "max_exact_n": 14}
+{"ok": true, "max_exact_n": 14, "max_cftp_n": 250, "max_free_fermion_n": 512}
 ```
 
 **`POST /api/init`** — build a sampler and open a session.
@@ -350,7 +352,8 @@ to the region.
 
 `n` must lie in `6..160` here (CFTP on a general domain is the `~n^4` path,
 and the mask makes each sweep dearer than on the square); `/api/exact/start`
-allows `4..250` and `/api/stochastic` `4..400`.
+allows `4..250` (`4..512` on `c1c2 = a1a2 + b1b2`) and `/api/stochastic`
+`4..512`.
 
 Fixed at `k = l = 3`, which is where Gorin suggested starting: the awkward
 part for general `k` and `l` is the interface, not the algorithm. Rejections

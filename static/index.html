@@ -186,7 +186,7 @@
           <div class="section-title">parameters</div>
           <div class="field">
             <label for="n">size n</label>
-            <input type="range" id="n" min="8" max="400" step="1" value="80" />
+            <input type="range" id="n" min="8" max="512" step="1" value="80" />
             <output id="n-out">80</output>
           </div>
 
@@ -229,15 +229,15 @@
           <div class="field">
             <label>&Delta; = (a<sub>1</sub>a<sub>2</sub>+b<sub>1</sub>b<sub>2</sub>&minus;c<sub>1</sub>c<sub>2</sub>) / (2&radic;(a<sub>1</sub>a<sub>2</sub>b<sub>1</sub>b<sub>2</sub>))</label>
             <output id="delta-display" style="font-size:1.05em;font-weight:700;">0.50 &middot; disordered (uniform weights)</output>
+            <button id="btn-delta0" style="margin-top:0.4em;" title="Rescale c1 and c2 so that c1c2 = a1a2 + b1b2 exactly. The sliders move in steps of 0.02 and usually cannot land on this. At &Delta; = 0 (free fermions) exact samples come from domino shuffling, which is much faster than CFTP and reaches larger n.">set &Delta; = 0 exactly</button>
           </div>
           <p class="note" id="ordered-regime-note" style="display:none;color:#e8a05c;">
             |&Delta;|&gt;1 (ferroelectric/antiferroelectric): local Monte Carlo dynamics genuinely mix very slowly
             here (this is known physics, not a bug) -- <strong>Run</strong> will likely look visually
             "stuck", and successive frames stay correlated for a long time.
-            <strong>Exact Sample</strong> sidesteps mixing entirely and is correct in this regime, but
-            only up to the size limit noted below: reaching |&Delta;|&gt;1 requires non-uniform weights,
-            where the exact method's cost grows exponentially with n. Above that limit no exact method
-            is available and the button is disabled.
+            <strong>Exact sample</strong> sidesteps mixing entirely. For &Delta;&lt;&minus;1 it works up
+            to the CFTP size limit noted below. For &Delta;&gt;1 CFTP does not apply, so it is limited to
+            small n; above that the button is disabled.
           </p>
 
           <div class="field">
@@ -266,8 +266,9 @@
         </div>
 
         <p class="note">
-          a<sub>1</sub>=a<sub>2</sub>=1 fixed (WLOG by gauge freedom -- the
-          model only depends on 2 independent ratios). &Delta;&gt;1:
+          Under domain walls the measure depends on the weights only through
+          the ratios of a<sub>1</sub>a<sub>2</sub>, b<sub>1</sub>b<sub>2</sub>
+          and c<sub>1</sub>c<sub>2</sub>. &Delta;&gt;1:
           ferroelectric. &minus;1&le;&Delta;&lt;1: disordered. &Delta;&lt;&minus;1:
           antiferroelectric. <strong>Exact sample</strong> is a mathematically
           exact draw: the sequential transfer-matrix sampler for
@@ -275,7 +276,9 @@
           (n&nbsp;&le;&nbsp;250) wherever c<sub>1</sub>c<sub>2</sub> dominates
           a<sub>1</sub>a<sub>2</sub> and b<sub>1</sub>b<sub>2</sub>. That
           region contains the whole antiferroelectric phase &Delta;&lt;&minus;1,
-          so &Delta;=&minus;3 is exactly samplable.
+          so &Delta;=&minus;3 is exactly samplable. At &Delta;=0 exactly,
+          samples come from domino shuffling on the Aztec diamond instead,
+          up to n&nbsp;=&nbsp;512.
         </p>
         <p class="note">
           <strong>How long CFTP runs.</strong> The stopping time
@@ -352,6 +355,6 @@
   });
 </script>
 <script src="sixvertex.js?v=3"></script>
-<script src="draw.js?v=69"></script>
+<script src="draw.js?v=70"></script>
 </body>
 </html>
