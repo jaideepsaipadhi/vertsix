@@ -338,6 +338,20 @@ A stopped run is discarded rather than averaged as far as it got, because CFTP
 is slower for some samples than others. On two cores, 200 samples at n = 64,
 a = b = c took 46 s, and 300 at n = 200, Δ = 0 took 15 s.
 
+**Checked against the Izergin-Korepin determinant.** With a = b = 1 the exact
+mean and variance of the number of c vertices are derivatives of log Z in c,
+so samples can be tested at sizes no enumeration reaches.
+`experiments/ik_c_count.py`, n = 64, 400 samples a row:
+
+| Δ | exact mean | sampled | exact sd | sampled |
+|---|---|---|---|---|
+| 0.5 | 895.73 | 895.91 ± 1.25 | 24.75 | 24.98 |
+| 0 | 1121.20 | 1120.59 ± 1.34 | 26.16 | 26.76 |
+| -0.5 | 1263.04 | 1264.25 ± 1.33 | 26.70 | 26.67 |
+| -1 | 1366.59 | 1365.14 ± 1.35 | 26.94 | 27.08 |
+| -2 | 1514.09 | 1515.24 ± 1.33 | 26.89 | 26.64 |
+| -3 | 1615.51 | 1617.08 ± 1.38 | 26.03 | 27.68 |
+
 The browser build has its own sweep driver, `wasm/lazy.c`. A sweep has one
 random number per site but only a site that can flip uses its own, and an LCG
 can jump to any position in one multiplication, so only the numbers needed are

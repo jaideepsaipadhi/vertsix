@@ -52,7 +52,7 @@ dev = [
     "scipy>=1.10",
     "mpmath>=1.3",
     "matplotlib>=3.7",
-    "playwright>=1.40",   # tests/test_page.py; also needs Chrome or Chromium
+    "playwright>=1.40",  # tests/test_page.py; also needs Chrome or Chromium
 ]
 
 [project.urls]
