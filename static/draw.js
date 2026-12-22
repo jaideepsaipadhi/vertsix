@@ -35,6 +35,9 @@
   const btnSave = document.getElementById("btn-save");
   const btnSaveSvg = document.getElementById("btn-save-svg");
   const btnExact = document.getElementById("btn-exact");
+  const btnAverage = document.getElementById("btn-average");
+  const averageCount = document.getElementById("average-count");
+  const btnStop = document.getElementById("btn-stop");
   const viewMode = document.getElementById("viewmode");
   const sweepCount = document.getElementById("sweep-count");
   const exactInfo = document.getElementById("exact-info");
@@ -81,7 +84,7 @@
   // while the visitor's own machine sat idle. exact.wasm is the same C, and a
   // seed gives the same sample in either place. The server remains for the
   // sequential method, and for browsers that cannot run this.
-  const LOCAL_VERSION = "1";            // bump with exact.wasm or the worker
+  const LOCAL_VERSION = "2";            // bump with exact.wasm or the worker
   const LOCAL_MAX_CFTP_N = 400, LOCAL_MAX_AZTEC_N = 512;
   let localModule = null;
   const localJobs = new Set();
@@ -132,6 +135,46 @@
     });
   }
 
+  // Many samples at once, one worker per spare core. onSample(k, H, info) is
+  // called for each, in whatever order they finish.
+  function drawMany(n, w, seeds, method, onSample) {
+    const cores = navigator.hardwareConcurrency || 2;
+    const pool = Math.max(1, Math.min(8, cores - 1, seeds.length));
+    return new Promise((resolve, reject) => {
+      const workers = [];
+      const job = { end(settle, value) {
+        workers.forEach(x => x.terminate());
+        localJobs.delete(job);
+        settle(value);
+      }, reject };
+      localJobs.add(job);
+      let next = 0, finished = 0;
+      for (let p = 0; p < pool; p++) {
+        const worker = new Worker(`exact-worker.js?v=${LOCAL_VERSION}`);
+        workers.push(worker);
+        let k = -1;
+        const give = () => {
+          if (next >= seeds.length) return;
+          k = next++;
+          worker.postMessage({ module: localModule, n, w, method,
+                               seed: seeds[k] });
+        };
+        worker.onmessage = ({ data }) => {
+          if (data.error) return job.end(reject, new Error(data.error));
+          if (!data.done) return;
+          onSample(k, data.done.H, data.done.info);
+          if (++finished === seeds.length) return job.end(resolve);
+          give();
+        };
+        worker.onerror = (e) => {
+          e.preventDefault();
+          job.end(reject, new Error(e.message || "the sampler did not start"));
+        };
+        give();
+      }
+    });
+  }
+
   function stopLocal(why) {
     for (const job of [...localJobs]) {
       const err = new Error(why);
@@ -169,6 +212,43 @@
   // fluctuation of one sample about its mean. Rendered on a diverging scale
   // (red positive, blue negative, white near zero).
   let fluctFrame = null;
+
+  // Averages over many exact samples, or null:
+  //   n, count, method, seeds
+  //   mean, variance   of the height, at the (n+1)^2 lattice corners
+  //   cDensity         chance of a c vertex, at the n^2 faces
+  //   samples          per sample: [a1, a2, b1, b2, c1, c2, centre height]
+  let averages = null;
+  const AVERAGE_VIEWS = { "avg-mean": "mean", "avg-var": "variance",
+                          "avg-c": "cDensity" };
+
+  function setAverages(a) {
+    averages = a;
+    for (const v of Object.keys(AVERAGE_VIEWS)) {
+      const opt = document.querySelector(`#viewmode option[value="${v}"]`);
+      if (opt) opt.disabled = opt.hidden = a === null;
+    }
+    const box = document.getElementById("average-results");
+    if (box) box.style.display = a ? "" : "none";
+    if (!a && viewMode.value in AVERAGE_VIEWS) viewMode.value = "height";
+  }
+
+  // Colour of a face in one of the average views. The mean runs over its own
+  // range; variance and density from zero to their largest value.
+  function averageColours(view) {
+    const { n } = averages, field = averages[AVERAGE_VIEWS[view]];
+    const at = view === "avg-c" ? (i, j) => field[i * n + j]
+      : (i, j) => { const k = i * (n + 1) + j;
+          return (field[k] + field[k + 1] + field[k + n + 1] +
+                  field[k + n + 2]) / 4; };
+    let lo = view === "avg-mean" ? Infinity : 0, hi = -Infinity;
+    for (let i = 0; i < n; i++)
+      for (let j = 0; j < n; j++) {
+        const v = at(i, j); lo = Math.min(lo, v); hi = Math.max(hi, v);
+      }
+    const span = hi - lo || 1;
+    return (i, j) => colorFor((at(i, j) - lo) / span).map(Math.round);
+  }
   let arrowFrame = null;      // stochastic model: the arrow configuration
 
   // Paths are drawn black on white, matching the figures in the literature.
@@ -408,6 +488,7 @@
     // updateModelUI disables it on switching models, but this function runs
     // on every slider move and would undo that.
     btnExact.disabled = !safe || exactInFlight || isStochastic() || isDomain();
+    updateAverageButton();
 
     // Warn when CFTP is valid but likely to be impractically slow.
     //
@@ -772,7 +853,16 @@
     off.height = n;
     const img = offCtx.createImageData(n, n);
 
-    if (mode === "active") {
+    if (mode in AVERAGE_VIEWS) {
+      if (!averages || averages.n !== n) {       // never a stale average
+        viewMode.value = "height";
+        return buildOffscreen(frame, "height");
+      }
+      const colour = averageColours(mode);
+      for (let i = 0; i < n; i++)
+        for (let j = 0; j < n; j++)
+          img.data.set([...colour(i, j), 255], (i * n + j) * 4);
+    } else if (mode === "active") {
       for (let i = 0; i < n; i++) {
         for (let j = 0; j < n; j++) {
           if (!faceInDomain(frame, i, j)) {
@@ -1010,7 +1100,12 @@
   //   method   how an exact sample was drawn, or null for a chain state
   //   seed     the seed that reproduces it
   //   from, sweeps, retargeted   history of a chain state
-  function setShown(record) { shown = record; updateShownNote(); }
+  function setShown(record) {
+    shown = record;
+    // Any other picture replaces the averages along with it.
+    if (!record.average) setAverages(null);
+    updateShownNote();
+  }
 
   function describeShown() {
     if (!shown) return ["nothing has been drawn"];
@@ -1042,6 +1137,9 @@
     out.push(`seed: ${shown.seed}`);
     if (shown.seed2 !== undefined)
       out.push(`second sample for the fluctuation field: seed ${shown.seed2}`);
+    if (shown.average)
+      out.push(`averages: over ${shown.average} independent exact samples, ` +
+               "of which the seed above names the first");
     return out;
   }
 
@@ -1061,7 +1159,8 @@
           `c=${t(w.c1)}/${t(w.c2)}`;
     let text = `picture: n=${lastFrame ? lastFrame.n : "?"}, ${params}, ` +
                `seed ${shown.seed}` +
-               (shown.method ? ", exact" : ", Markov chain");
+               (shown.average ? `, ${shown.average} exact samples`
+                : shown.method ? ", exact" : ", Markov chain");
     // A running chain picks new weights up on its next step; a still picture
     // does not, and must not look as though it had.
     if (shown.model === "dwbc" && !playing && !isStochastic() && !isDomain() &&
@@ -1738,7 +1837,7 @@
     // invite a silent mismatch, but hiding them makes the tool look like it
     // lost features. Disabled with a reason is the honest middle.
     for (const id of ["btn-init", "btn-play", "btn-step",
-                      "btn-exact", "btn-fluct"]) {
+                      "btn-exact", "btn-fluct", "btn-average"]) {
       const el = document.getElementById(id);
       if (!el) continue;
       el.style.display = "";
@@ -1762,7 +1861,8 @@
                    "Use \u201csample (exact)\u201d in the domain panel.";
       } else {
         el.title = "";
-        if (id !== "btn-exact" && id !== "btn-fluct") el.disabled = false;
+        if (!["btn-exact", "btn-fluct", "btn-average"].includes(id))
+          el.disabled = false;
       }
     }
     if (!stoch) {
@@ -2023,7 +2123,143 @@
     hudStatus.textContent = "exact sample";
   }
 
-  const btnStop = document.getElementById("btn-stop");
+  // --- averages over many exact samples -----------------------------------
+
+  // The sequential method is server-only, so small n uses CFTP or shuffling
+  // here, wherever they are valid.
+  function averageMethod(w, n) {
+    return localModule === null ? null
+      : exactMethod(w, Math.max(n, MAX_EXACT_N + 1));
+  }
+
+  function updateAverageButton() {
+    const ok = averageMethod(currentWeights(), parseInt(nSlider.value, 10));
+    btnAverage.disabled = !ok || exactInFlight || isStochastic() || isDomain();
+  }
+
+  btnAverage.addEventListener("click", async () => {
+    if (exactInFlight) return;
+    const w = currentWeights(), n = parseInt(nSlider.value, 10);
+    const method = averageMethod(w, n);
+    if (!method) return;
+    const count = Number(averageCount.value);
+    if (!Number.isInteger(count) || count < 2 || count > 10000) {
+      exactInfo.textContent = "the number of samples must be from 2 to 10000";
+      return;
+    }
+    cancelPendingRebuild();
+    exactInFlight = busy = true;
+    playing = false;
+    btnPlay.classList.remove("active");
+    btnPlay.textContent = "run";
+    btnExact.disabled = btnFluct.disabled = btnAverage.disabled = true;
+    btnStop.style.display = "";
+    hudStatus.textContent = "averaging (this browser)...";
+    const requestedGen = paramGen, startTime = Date.now();
+    const size = n + 1, N = size * size;
+    // Sums of integers, so exact, and the same whatever order samples finish.
+    const sum = new Float64Array(N), sumSq = new Float64Array(N);
+    const cAt = new Float64Array(n * n), samples = [];
+    const centre = (n >> 1) * size + (n >> 1);
+    let first = null, done = 0;
+    try {
+      const seed = currentSeed() !== null ? currentSeed()
+        : crypto.getRandomValues(new Uint32Array(1))[0] >>> 1;
+      const seeds = runSeeds(seed, count);
+      await drawMany(n, w, seeds, method, (k, H, info) => {
+        for (let i = 0; i < N; i++) { sum[i] += H[i]; sumSq[i] += H[i] * H[i]; }
+        samples[k] = [...countTypes(H, n, cAt), H[centre]];
+        if (k === 0) first = { H, info };
+        done++;
+        const left = (Date.now() - startTime) / done * (count - done) / 1000;
+        btnAverage.textContent = `averaging... ${done} of ${count}`;
+        exactInfo.textContent = `still running in this browser: ${done} of ` +
+          `${count} samples, about ${left < 90 ? Math.ceil(left) + " s"
+            : Math.ceil(left / 60) + " min"} left`;
+      });
+      if (paramGen !== requestedGen) {
+        exactInfo.textContent =
+          "discarded: the chain was reset or its parameters changed";
+        return;
+      }
+      const frame = new SixVertexJS(n, w, first.info.seed >>> 0);
+      frame.H.set(first.H);
+      const shownFrame = frameFromSampler(frame);
+      shownFrame.info = first.info;
+      acceptExact(shownFrame, w, requestedGen, "this browser");
+      setAverages({
+        n, count, seeds, samples,
+        mean: sum.map(x => x / count),
+        variance: sumSq.map((x, i) =>
+          (x - sum[i] * sum[i] / count) / (count - 1)),
+        cDensity: cAt.map(x => x / count),
+      });
+      setShown({ ...shown, average: count });
+      viewMode.value = "avg-c";
+      vertex6Legend.style.display = "none";
+      draw();
+      const c = samples.map(s => s[4] + s[5]);
+      const m = c.reduce((a, b) => a + b) / count;
+      const v = c.reduce((a, b) => a + (b - m) ** 2, 0) / (count - 1);
+      exactInfo.textContent =
+        `${count} independent exact samples. c vertices per sample: ` +
+        `${m.toFixed(2)} \u00b1 ${Math.sqrt(v / count).toFixed(2)} ` +
+        `(standard error), out of ${n * n} vertices`;
+      hudStatus.textContent = `average of ${count} exact samples`;
+    } catch (err) {
+      // A stopped run is thrown away, not averaged over what had finished:
+      // CFTP takes longer for some samples than others, so the ones that
+      // finish first are not a fair selection.
+      exactInfo.textContent = err.stopped ? `averaging ${err.message}`
+        : `averaging failed: ${err.message}`;
+      hudStatus.textContent = "ready";
+    } finally {
+      btnAverage.textContent = "average over samples";
+      btnStop.style.display = "none";
+      exactInFlight = busy = false;
+      btnFluct.disabled = false;
+      updateDeltaDisplay();
+    }
+  });
+
+  function averageTable(what) {
+    const { n, seeds, samples } = averages;
+    const lines = [`vertsix ${what}, n = ${n}`, ...describeShown()];
+    let rows;
+    if (what === "per-sample statistics") {
+      lines.push(
+        "columns: a1 a2 b1 b2 c1 c2 (numbers of vertices), " +
+        `height at corner (${n >> 1}, ${n >> 1})`,
+        "row k is the sample with the k-th seed below; the Python package " +
+        "draws the same one with that master_seed",
+        `seeds: ${seeds.join(" ")}`);
+      rows = samples;
+    } else {
+      const field = averages[{ "mean height": "mean",
+        "height variance": "variance", "c-vertex density": "cDensity" }[what]];
+      const side = what === "c-vertex density" ? n : n + 1;
+      lines.push(`layout: ${side} x ${side}, row i from the TOP of the picture` +
+                 (side === n ? ", one value per vertex"
+                             : ", one value per height") + ", tab separated");
+      if (what === "height variance")
+        lines.push("unbiased: divided by the number of samples minus one");
+      rows = Array.from({ length: side }, (_, i) =>
+        Array.from(field.subarray(i * side, (i + 1) * side)));
+    }
+    return lines.map(l => `# ${l}\n`).join("") +
+           rows.map(x => x.join("\t")).join("\n") + "\n";
+  }
+  for (const [id, what, name] of [
+    ["btn-avg-mean", "mean height", "mean_height"],
+    ["btn-avg-var", "height variance", "height_variance"],
+    ["btn-avg-c", "c-vertex density", "c_density"],
+    ["btn-avg-samples", "per-sample statistics", "per_sample"]])
+    document.getElementById(id).addEventListener("click", () => {
+      if (averages) downloadText(
+        `vertsix_${name}_n${averages.n}_N${averages.count}.txt`,
+        averageTable(what));
+    });
+
   btnStop.addEventListener("click", () => stopLocal("stopped"));
 
   btnExact.addEventListener("click", async () => {
@@ -2194,7 +2430,13 @@
     const cell = 4;
     const size = n * cell;
     let rects = "";
-    if (viewMode.value === "active") {
+    if (viewMode.value in AVERAGE_VIEWS) {
+      const colour = averageColours(viewMode.value);
+      for (let i = 0; i < n; i++)
+        for (let j = 0; j < n; j++)
+          rects += `<rect x="${j * cell}" y="${i * cell}" width="${cell}" ` +
+                   `height="${cell}" fill="rgb(${colour(i, j)})"/>`;
+    } else if (viewMode.value === "active") {
       for (let i = 0; i < n; i++) {
         for (let j = 0; j < n; j++) {
           if (!faceInDomain(lastFrame, i, j)) continue;

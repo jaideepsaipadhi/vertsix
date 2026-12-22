@@ -4466,8 +4466,13 @@ def test_svg_export_handles_every_view_mode():
     js = open("static/draw.js").read()
     export = js[js.index('btnSaveSvg.addEventListener'):]
     export = export[:export.index('link.download = "six-vertex-sample.svg"')]
+    # the averages go through one table; tests/test_page.py compares what
+    # each of them exports with the canvas
+    table = re.search(r"const AVERAGE_VIEWS = \{(.*?)\};", js, re.S).group(1)
+    averages = re.findall(r'"([^"]+)":', table)
+    assert "viewMode.value in AVERAGE_VIEWS" in export
     for v in views:
-        if v == "height":
+        if v == "height" or v in averages:
             continue          # the fall-through default, correctly
         assert f'"{v}"' in export, (
             f'the SVG export never mentions the "{v}" view, so it falls '

@@ -122,3 +122,117 @@ def test_the_committed_build_is_current():
         h.update((ROOT / f).read_bytes())
     assert (ROOT / "wasm/sources.sha256").read_text().strip() == h.hexdigest(), (
         "run wasm/build.sh, then raise LOCAL_VERSION in static/draw.js")
+
+
+RUN_DRIVER = r"""
+const fs = require("fs"), vm = require("vm");
+const [root, job] = [process.argv[1], JSON.parse(fs.readFileSync(0, "utf8"))];
+vm.runInThisContext(fs.readFileSync(root + "/static/exact-worker.js", "utf8"));
+WebAssembly.instantiate(fs.readFileSync(root + "/static/exact.wasm"), {})
+  .then(({instance}) => {
+    const {n, w, method, count} = job, tally = {};
+    const seeds = runSeeds(BigInt(job.seed), count);
+    const types = [];
+    for (const seed of seeds) {
+      const {H} = draw(instance.exports, {n, w, seed, method});
+      const key = Array.from(H).join(" ");
+      tally[key] = (tally[key] || 0) + 1;
+      if (types.length < 20) types.push([H.join(" "), countTypes(H, n)]);
+    }
+    console.log(JSON.stringify({tally, types,
+                                seeds: seeds.slice(0, 20).map(String)}));
+  }).catch(e => { console.error(e); process.exit(1); });
+"""
+
+
+def run_of(**job):
+    r = subprocess.run([NODE, "-e", RUN_DRIVER, str(ROOT)],
+                       input=json.dumps({**job, "seed": str(job["seed"])}),
+                       capture_output=True, text=True, timeout=300)
+    assert r.returncode == 0, r.stderr
+    return json.loads(r.stdout)
+
+
+def exact_law(n, w):
+    """Every configuration of the n x n model, by filling the grid corner by
+    corner, with its probability. Independent of all the samplers."""
+    from sixvertex import faces
+    H = {}
+    for k in range(n + 1):
+        H[0, k] = H[k, 0] = k
+        H[n, k] = H[k, n] = n - k
+    free = [(i, j) for i in range(1, n) for j in range(1, n)]
+    law = {}
+
+    def fill(at):
+        if at == len(free):
+            p = 1.0
+            for i in range(n):
+                for j in range(n):
+                    c = [H[i, j], H[i, j + 1], H[i + 1, j], H[i + 1, j + 1]]
+                    p *= w[faces.FACE[(int(c[2] > c[0]), int(c[1] > c[0]),
+                                       int(c[3] > c[2]), int(c[3] > c[1]))]]
+            law[" ".join(str(H[i, j]) for i in range(n + 1)
+                         for j in range(n + 1))] = p
+            return
+        i, j = free[at]
+        for v in (H[i - 1, j] - 1, H[i - 1, j] + 1):
+            if abs(v - H[i, j - 1]) != 1:
+                continue
+            if i == n - 1 and abs(v - H[n, j]) != 1:
+                continue
+            if j == n - 1 and abs(v - H[i, n]) != 1:
+                continue
+            H[i, j] = v
+            fill(at + 1)
+            del H[i, j]
+
+    fill(0)
+    total = sum(law.values())
+    return {k: p / total for k, p in law.items()}
+
+
+@needs_node
+@pytest.mark.parametrize("method,w", [
+    ("aztec", weights(1, 1, 1, 1, 2 ** .5, 2 ** .5)),
+    ("aztec", weights(.6, .6, .8, .8, 1, 1)),
+    ("cftp", weights(1, 1, 1, 1, 2, 2)),
+    ("cftp", weights(.7, 1.3, .5, 1.6, 1.1, 2.3))])
+@pytest.mark.parametrize("seed", [1, 2, 12345])
+def test_a_run_of_samples_follows_the_exact_law(method, w, seed):
+    """The samples of one averaging run, together. Each being a valid draw is
+    not enough: consecutive seeds give the shuffling sampler related streams
+    and a grossly wrong tally, which is why runSeeds exists."""
+    count = 20000
+    law = exact_law(4, w)
+    assert len(law) == 42
+    got = run_of(n=4, w=w, method=method, seed=seed, count=count)
+    assert set(got["tally"]) <= set(law)
+    chi2 = sum((got["tally"].get(k, 0) - count * p) ** 2 / (count * p)
+               for k, p in law.items())
+    assert chi2 < 85, chi2            # 41 degrees of freedom: p = 7e-5
+
+
+@needs_node
+def test_run_seeds_and_vertex_counts():
+    from sixvertex import faces, free_fermion_sample
+    w = weights(1, 1, 1, 1, 2 ** .5, 2 ** .5)
+    a = run_of(n=20, w=w, method="aztec", seed=7, count=20)
+    b = run_of(n=20, w=w, method="aztec", seed=8, count=20)
+    assert a["seeds"][0] == "7" and b["seeds"][0] == "8"
+    assert len(set(a["seeds"] + b["seeds"])) == 40, "two runs share samples"
+    order = ["a1", "a2", "b1", "b2", "c1", "c2"]
+    for seed, (H, counts) in zip(a["seeds"], a["types"]):
+        # what the export promises: Python draws the same sample
+        mine = free_fermion_sample(20, w, 1, master_seed=int(seed))[0]
+        assert H == " ".join(map(str, mine.ravel()))
+        mine = mine.astype(int)
+        expected = dict.fromkeys(order, 0)
+        for i in range(20):
+            for j in range(20):
+                tl, tr, bl, br = (mine[i, j], mine[i, j + 1], mine[i + 1, j],
+                                  mine[i + 1, j + 1])
+                expected[faces.FACE[(int(bl > tl), int(tr > tl), int(br > bl),
+                                     int(br > tr))]] += 1
+        assert counts == [expected[t] for t in order]
+        assert counts[4] - counts[5] in (20, -20)      # one more per row

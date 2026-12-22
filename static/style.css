@@ -354,6 +354,7 @@ main {
 
 /* Text inputs (the seed box) should read like the rest of the panel rather
    than like a default browser control. */
+.field input[type="number"],
 .field input[type="text"] {
   width: 100%;
   box-sizing: border-box;
@@ -365,6 +366,7 @@ main {
   font-family: inherit;
   font-size: 0.9em;
 }
+.field input[type="number"]:focus,
 .field input[type="text"]:focus {
   outline: none;
   border-color: var(--accent);

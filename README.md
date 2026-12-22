@@ -327,6 +327,17 @@ a stop button. The server is still used for the sequential method (n ≤ 14),
 general domains and the stochastic model, and for everything if the browser
 cannot load the module.
 
+**Averages.** "average over samples" draws 2 to 10000 independent exact
+samples in the browser, one worker per spare core, and shows the density of c
+vertices, the mean height and its variance. Each saves as a table, along with
+the vertex counts and centre height of every sample and its seed, so any one
+can be redrawn in Python. The seeds are 128-bit and derived from the one in
+the box: consecutive seeds bias the shuffling sampler, and a chi-squared test
+against all 42 configurations at n = 4 fails with them and passes with these.
+A stopped run is discarded rather than averaged as far as it got, because CFTP
+is slower for some samples than others. On two cores, 200 samples at n = 64,
+a = b = c took 46 s, and 300 at n = 200, Δ = 0 took 15 s.
+
 The browser build has its own sweep driver, `wasm/lazy.c`. A sweep has one
 random number per site but only a site that can flip uses its own, and an LCG
 can jump to any position in one multiplication, so only the numbers needed are

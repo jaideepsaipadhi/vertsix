@@ -9,7 +9,7 @@
 <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32x32.png" />
 <link rel="icon" type="image/png" sizes="16x16" href="icons/favicon-16x16.png" />
 <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png" />
-<link rel="stylesheet" href="style.css?v=34" />
+<link rel="stylesheet" href="style.css?v=35" />
 </head>
 <body>
   <noscript>
@@ -93,6 +93,9 @@
               <option value="vertex6">6 vertex types (colored)</option>
               <option value="paths">lattice paths</option>
               <option value="fluct" id="opt-fluct" disabled>height fluctuations (needs two samples)</option>
+              <option value="avg-c" disabled hidden>average: c-vertex density</option>
+              <option value="avg-mean" disabled hidden>average: mean height</option>
+              <option value="avg-var" disabled hidden>average: height variance</option>
             </select>
           </div>
           <div id="vertex6-legend" style="display:none;font-family:var(--mono);font-size:0.78em;line-height:2.1;margin-top:0.4em;">
@@ -164,6 +167,19 @@
             <button id="btn-exact" class="exact">exact sample</button>
             <button id="btn-stop" style="display:none">stop</button>
             <button id="btn-fluct" class="exact" title="Draw two independent exact samples, subtract their height functions and divide by sqrt(2). That normalisation preserves the variance of a single height function, so what you see is the fluctuation field.">height fluctuations</button>
+          </div>
+          <div class="field">
+            <label for="average-count">samples to average</label>
+            <input type="number" id="average-count" min="2" max="10000" step="1" value="200" />
+          </div>
+          <div class="stack">
+            <button id="btn-average" class="exact" title="Draw many independent exact samples in this browser and show the density of c vertices, the mean height and its variance. Stopping discards the run: CFTP is slower for some samples than for others, so the ones that finish first are not a fair selection.">average over samples</button>
+          </div>
+          <div id="average-results" class="stack" style="display:none;margin-top:0.5em">
+            <button id="btn-avg-c">save c density (.txt)</button>
+            <button id="btn-avg-mean">save mean height (.txt)</button>
+            <button id="btn-avg-var">save variance (.txt)</button>
+            <button id="btn-avg-samples" title="One row per sample: the number of vertices of each type and the height at the centre, with every seed.">save per-sample data (.txt)</button>
           </div>
           <div class="field">
             <label for="seed">seed <span class="hint">(blank = random)</span></label>
@@ -357,6 +373,7 @@
   });
 </script>
 <script src="sixvertex.js?v=3"></script>
-<script src="draw.js?v=72"></script>
+<script src="exact-worker.js?v=2"></script>
+  <script src="draw.js?v=73"></script>
 </body>
 </html>

@@ -106,10 +106,51 @@ function draw(x, { n, w, seed, method }, progress) {
   return got;
 }
 
+// Seeds for a run of many samples. The first is the seed itself, so sample 0
+// is the one the page draws for that seed.
+//
+// Not seed + 1, seed + 2, ...: the shuffling sampler puts the seed straight
+// into the generator's state, and samples drawn from consecutive seeds were
+// measured to be biased (see sixvertex/_aztec.py). And a run from seed 7 must
+// not share samples with a run from seed 8. So: 128 bits of splitmix64.
+function runSeeds(seed, count) {
+  const mix = (z) => {
+    z = ((z ^ (z >> 30n)) * 0xbf58476d1ce4e5b9n) & MASK64;
+    z = ((z ^ (z >> 27n)) * 0x94d049bb133111ebn) & MASK64;
+    return z ^ (z >> 31n);
+  };
+  const s = normaliseSeed(seed), GOLDEN = 0x9e3779b97f4a7c15n;
+  let at = mix((s ^ (s >> 64n)) & MASK64);
+  const next = () => mix(at = (at + GOLDEN) & MASK64);
+  const out = [s];
+  while (out.length < count) out.push((next() << 64n) | next());
+  return out;
+}
+
+// Vertex counts of one DWBC sample, [a1, a2, b1, b2, c1, c2], and, if cAt is
+// given, a tally of where the c vertices are.
+function countTypes(H, n, cAt) {
+  const size = n + 1, tally = new Int32Array(16);
+  for (let i = 0; i < n; i++) {
+    for (let j = 0; j < n; j++) {
+      const k = i * size + j;
+      const tl = H[k], tr = H[k + 1], bl = H[k + size], br = H[k + size + 1];
+      const f = (bl > tl ? 8 : 0) | (tr > tl ? 4 : 0) |
+                (br > bl ? 2 : 0) | (br > tr ? 1 : 0);
+      tally[f]++;
+      if (cAt && (f === 3 || f === 12)) cAt[i * n + j]++;
+    }
+  }
+  return ["a1", "a2", "b1", "b2", "c1", "c2"]
+    .map(t => tally[FACE_ORDER.indexOf(t)]);
+}
+
 if (typeof self !== "undefined" && typeof window === "undefined") {
+  let ready = null;                   // kept, so one worker can draw many
   self.onmessage = async (e) => {
     try {
-      const { exports } = await WebAssembly.instantiate(e.data.module, {});
+      if (!ready) ready = WebAssembly.instantiate(e.data.module, {});
+      const { exports } = await ready;
       const got = draw(exports, e.data, p => self.postMessage({ progress: p }));
       self.postMessage({ done: got }, [got.H.buffer]);
     } catch (err) {

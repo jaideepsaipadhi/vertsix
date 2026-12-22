@@ -506,3 +506,126 @@ def test_run_continues_from_an_exact_sample(page):
     time.sleep(0.4)
     page.click("btn-play")
     assert int(page.text("sweep-count")) > 0
+
+
+# --- averages over many exact samples ----------------------------------------
+
+def average(p, count, n=20, c=2, seed=7):
+    p.set("c1-weight", c)
+    p.set("seed", seed)
+    p.size(n)
+    p.set("average-count", count)
+    p.click("btn-average")
+    p.wait_text("exact-info", "independent exact samples", timeout=60)
+
+
+def test_averages_are_the_averages(local_page):
+    """Recomputed in Python from the seeds in the export."""
+    from sixvertex.cftp_exact import cftp_sample
+    p = local_page
+    average(p, 30)
+    assert p.page.evaluate(
+        "document.getElementById('viewmode').value") == "avg-c"
+    stats = p.download("btn-avg-samples")
+    seeds = [int(x) for x in
+             re.search(r"^# seeds: (.*)$", stats, re.M).group(1).split()]
+    assert len(set(seeds)) == 30 and seeds[0] == 7
+    w = dict(a1=1, a2=1, b1=1, b2=1, c1=2, c2=2)
+    H = np.array([cftp_sample(20, w, master_seed=s)[0] for s in seeds]
+                 ).astype(int)
+    T = np.array([types_of(h) for h in H])
+    assert np.allclose(table(p.download("btn-avg-mean")), H.mean(0), atol=1e-12)
+    assert np.allclose(table(p.download("btn-avg-var")), H.var(0, ddof=1),
+                       atol=1e-9)
+    assert np.allclose(table(p.download("btn-avg-c")), (T >= 5).mean(0),
+                       atol=1e-12)
+    rows = table(stats)
+    assert (rows[:, :6] == [[(t == k).sum() for k in range(1, 7)]
+                            for t in T]).all()
+    assert (rows[:, 6] == H[:, 10, 10]).all()
+    c = rows[:, 4] + rows[:, 5]
+    assert (f"{c.mean():.2f} \u00b1 {c.std(ddof=1) / 30 ** .5:.2f}"
+            in p.text("exact-info"))
+    for text in (stats, p.download("btn-avg-c"), p.download("btn-save-svg")):
+        assert "over 30 independent exact samples" in text
+
+
+@pytest.mark.parametrize("n,c,name", [(10, 2, "coupling"), (24, 2 ** .5, "")])
+def test_averages_repeat_for_the_same_seed(local_page, n, c, name):
+    p = local_page
+    texts = []
+    for _ in range(2):
+        average(p, 12, n=n, c=c)
+        texts.append(p.download("btn-avg-samples"))
+    assert texts[0] == texts[1] and name in texts[0]
+
+
+@pytest.mark.parametrize("then", ["btn-exact", "btn-init", "btn-step",
+                                  "btn-fluct"])
+def test_another_picture_takes_the_averages_away(local_page, then):
+    """Left behind, they would be exported under the next picture's weights."""
+    p = local_page
+    average(p, 5)
+    p.click(then)
+    time.sleep(1)
+    state = p.page.evaluate("""() => [
+      document.getElementById('viewmode').value,
+      document.getElementById('average-results').style.display,
+      document.querySelector('option[value="avg-c"]').disabled]""")
+    assert not state[0].startswith("avg") and state[1:] == ["none", True]
+    assert "independent exact samples" not in p.download("btn-save-heights")
+
+
+def test_a_stopped_average_is_discarded(local_page):
+    p = local_page
+    p.set("c1-weight", 2)
+    p.size(60)
+    p.set("average-count", 10000)
+    before = p.text("shown-info")
+    p.click("btn-average")
+    p.wait_text("exact-info", "samples, about")
+    p.click("btn-stop")
+    p.wait_text("exact-info", "averaging stopped", timeout=2)
+    assert p.text("shown-info") == before
+    assert not p.disabled("btn-average") and not p.disabled("btn-exact")
+
+
+@pytest.mark.parametrize("bad", ["", "1", "2.5", "10001"])
+def test_a_bad_sample_count_is_refused(local_page, bad):
+    local_page.set("average-count", bad)
+    local_page.click("btn-average")
+    assert "from 2 to 10000" in local_page.text("exact-info")
+
+
+def test_averaging_is_off_where_it_cannot_work(server_page, browser, base_url):
+    assert server_page.disabled("btn-average")
+    p = next(_open(browser, base_url, True))
+    assert not p.disabled("btn-average")
+    p.set("a1-weight", 3)                      # outside the monotone region
+    assert p.disabled("btn-average")
+    p.set("a1-weight", 1)
+    p.page.select_option("#model", "stochastic")
+    assert p.disabled("btn-average")
+    p.page.close()
+
+
+def test_each_average_exports_as_the_picture_on_screen(local_page):
+    p = local_page
+    average(p, 10)
+    bodies = set()
+    for view in ("avg-c", "avg-mean", "avg-var"):
+        p.page.select_option("#viewmode", view)
+        fills = re.findall(r'fill="rgb\((\d+),(\d+),(\d+)\)"',
+                           p.download("btn-save-svg"))
+        assert len(fills) == 400
+        bodies.add(tuple(fills))
+        shown = p.page.evaluate("""() => {
+          const c = document.querySelector('canvas'), g = c.getContext('2d');
+          const s = Math.min(c.width, c.height) / 20;
+          const x0 = (c.width - 20 * s) / 2, y0 = (c.height - 20 * s) / 2;
+          return Array.from({length: 400}, (_, k) => Array.from(g.getImageData(
+            x0 + (k % 20 + .5) * s, y0 + (Math.floor(k / 20) + .5) * s,
+            1, 1).data.slice(0, 3))); }""")
+        off = np.abs(np.array(shown) - np.array(fills).astype(int)).max(1)
+        assert (off <= 2).mean() > 0.95, (view, np.sort(off)[-30:])
+    assert len(bodies) == 3
