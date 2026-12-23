@@ -323,9 +323,17 @@ a tenth of a CPU, so this is what makes the page usable:
 | n = 200 | -- | 20 s |
 
 It also raises the page's CFTP limit from 250 to 400, with progress shown and
-a stop button. The server is still used for the sequential method (n ≤ 14)
-and the stochastic model, and for everything but custom boundaries and
-averages if the browser cannot load the module.
+a stop button. The sequential method and the stochastic model run in the browser as well, so
+with the module loaded the page asks a server for nothing but its files, and a
+test drives every model from plain files. The API remains for scripts, and for
+browsers that cannot load the module.
+
+**Any weights, up to n = 20.** Outside the region where CFTP applies, the
+sequential method is the only exact one. In Python it goes through pairs of
+rows and stops at n = 14, which takes about 30 s; the page replaces a row one
+vertex at a time and draws n = 20 in under 2 s, for any fixed boundary. Up to
+n = 14 its samples are those of `sixvertex/exact.py`. Past that they are
+checked against the determinant's mean at n = 16, Delta = 0.875.
 
 **Links.** "copy link to this picture" gives an address that draws the same
 picture again: model, size, weights, boundary or domain, seed, and whether it

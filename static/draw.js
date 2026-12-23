@@ -82,9 +82,10 @@
   //
   // The server runs on a tenth of a CPU, so n = 128 took it about 25 seconds
   // while the visitor's own machine sat idle. exact.wasm is the same C, and a
-  // seed gives the same sample in either place. The server remains for the
-  // sequential method, and for browsers that cannot run this.
-  const LOCAL_VERSION = "5";            // bump with exact.wasm or the worker
+  // seed gives the same sample in either place. The server remains for
+  // browsers that cannot run this; with one that can, the page needs no server
+  // at all, only its files.
+  const LOCAL_VERSION = "6";            // bump with exact.wasm or the worker
   const LOCAL_MAX_CFTP_N = 400, LOCAL_MAX_AZTEC_N = 512;
   let localModule = null;
   const localJobs = new Set();
@@ -125,7 +126,7 @@
 
   function runsHere(w, n) {
     const m = methodFor(w, n);
-    return localModule !== null && (m === "cftp" || m === "aztec");
+    return localModule !== null && m !== null;
   }
 
   // region: a general domain from domainRegion, or nothing for the square.
@@ -146,6 +147,7 @@
         else {
           const frame = frameFromHeights(n, w, data.done.H, region);
           frame.info = data.done.info;
+          frame.arrows = data.done;       // h and v, for the stochastic model
           job.end(resolve, frame);
         }
       };
@@ -153,7 +155,8 @@
         e.preventDefault();
         job.end(reject, new Error(e.message || "the sampler did not start"));
       };
-      const method = region ? "cftp" : methodFor(w, n);
+      const method = region ? "cftp"
+        : isStochastic() ? "stochastic" : methodFor(w, n);
       const count = method === "cftp" ? threadCount(n, jobs) : 1;
       worker.postMessage({ module: localModule, n, w, seed, method,
                            threads: count > 1
@@ -410,6 +413,10 @@
   // client has not called since the chain moved into the browser -- it and
   // /api/step are now reached only by their own tests.)
   let MAX_EXACT_N = 14;
+  // The browser's own sequential sampler goes further. It is used past
+  // MAX_EXACT_N only where nothing else applies, so that a seed keeps meaning
+  // the sample it always has.
+  let MAX_ANY_WEIGHTS_N = 14;
   // Also server-supplied. 0 means "not available": until /api/config answers,
   // do not promise the shuffling route.
   let MAX_CFTP_N = 250;
@@ -448,6 +455,7 @@
     if (MAX_FREE_FERMION_N > 0 && Math.abs(A + B - C) <= eps)
       return n <= MAX_FREE_FERMION_N ? "aztec" : null;
     if (n <= MAX_CFTP_N && C >= A - eps && C >= B - eps) return "cftp";
+    if (n <= MAX_ANY_WEIGHTS_N) return "sequential";
     return null;
   }
 
@@ -457,13 +465,14 @@
            }[info.method] || "coupling from the past";
   }
 
-  // exactMethod is about domain wall. Any other boundary is CFTP at every n
-  // and Delta: the other two methods are built on the domain wall one. The
-  // server does not offer it.
+  // exactMethod is about domain wall. Any other boundary is CFTP wherever CFTP
+  // applies, Delta = 0 included, since shuffling only knows domain wall; and
+  // the sequential method elsewhere. The server does not offer it.
   function methodFor(w, n) {
     if (!isBoundary()) return exactMethod(w, n);
     if (localModule === null || boundary.error || n > MAX_CFTP_N) return null;
-    return exactMethod(w, Math.max(n, MAX_EXACT_N + 1)) ? "cftp" : null;
+    const m = exactMethod(w, Math.max(n, MAX_EXACT_N + 1));
+    return m === "aztec" ? "cftp" : m;
   }
 
   function isExactSafe(w, n) { return methodFor(w, n) !== null; }
@@ -648,11 +657,11 @@
       exactGateNote.innerHTML =
         `Exact sampling for non-uniform weights uses an exact sequential ` +
         `(transfer-matrix) method whose cost grows exponentially with n, so ` +
-        `it is limited to n &le; ${MAX_EXACT_N}. Beyond that, the only exact ` +
+        `it is limited to n &le; ${MAX_ANY_WEIGHTS_N}. Beyond that, the only exact ` +
         `method available (CFTP) requires c1c2 &ge; a1a2 and c1c2 &ge; b1b2, ` +
         `which these weights miss (a1a2 = ${A.toPrecision(4)}, ` +
         `b1b2 = ${B.toPrecision(4)}, c1c2 = ${C.toPrecision(4)}). Reduce n ` +
-        `to ${MAX_EXACT_N} or below, or raise c1c2 until it is the largest ` +
+        `to ${MAX_ANY_WEIGHTS_N} or below, or raise c1c2 until it is the largest ` +
         `of the three &mdash; the whole region qualifies, not only the ` +
         `uniform point.`;
     }
@@ -2425,6 +2434,16 @@
     busy = true; btnStoch.disabled = true;
     hudStatus.textContent = "sampling (stochastic)...";
     try {
+      if (localModule !== null) {
+        const n = parseInt(nSlider.value, 10), requestedGen = paramGen;
+        const b1 = parseFloat(sb1.value), b2 = parseFloat(sb2.value);
+        const frame = await drawHere(n, { b1, b2 }, currentSeed());
+        if (paramGen !== requestedGen) return;
+        frame.getActive = () => false;        // no chain, so nothing can flip
+        showStochastic(frame, frame.arrows, { b1, b2, seed: frame.info.seed,
+          delta: (b1 + b2) / (2 * Math.sqrt(b1 * b2)) }, "in this browser");
+        return;
+      }
       const res = await fetch("/api/stochastic", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
@@ -2435,22 +2454,33 @@
       });
       const data = await res.json();
       if (!data.ok) { exactInfo.textContent = data.error; return; }
-      lastFrame = frameFromServerData(data.frame);
+      const bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+      showStochastic(frameFromServerData(data.frame),
+                     { h: bytes(data.frame.h_b64), v: bytes(data.frame.v_b64) },
+                     data.info, "server");
+    } catch (err) {
+      exactInfo.textContent = err.stopped ? `stochastic sample ${err.message}`
+        : `stochastic sampling failed: ${err.message}`;
+      hudStatus.textContent = "ready";
+    } finally {
+      busy = false; btnStoch.disabled = false;
+    }
+  });
+
+  function showStochastic(frame, { h, v }, inf, where) {
+      lastFrame = frame;
       // The stochastic model's height function steps by 0 or 1, not +-1, so
       // the DWBC face classifier cannot read it. Keep the arrows and draw the
       // paths from those instead.
-      const f = data.frame, N = f.n;
-      const hb = Uint8Array.from(atob(f.h_b64), c => c.charCodeAt(0));
-      const vb = Uint8Array.from(atob(f.v_b64), c => c.charCodeAt(0));
+      const N = frame.n;
       arrowFrame = {
         n: N,
-        h: (i, j) => hb[i * (N + 1) + j],     // enters (i,j) from the left
-        v: (i, j) => vb[i * N + j],           // enters (i,j) from below
+        h: (i, j) => h[i * (N + 1) + j],     // enters (i,j) from the left
+        v: (i, j) => v[i * N + j],           // enters (i,j) from below
       };
       sampler = null;
       viewMode.value = "paths";
       fitCamera(); draw();
-      const inf = data.info;
       setShown({ model: "stochastic", weights: { b1: inf.b1, b2: inf.b2 },
                  method: "one sequential sweep", seed: inf.seed });
       exactInfo.textContent =
@@ -2458,14 +2488,8 @@
         `b1=${inf.b1}, b2=${inf.b2}, \u0394=${inf.delta.toFixed(3)}` +
         (inf.seed !== null && inf.seed !== undefined ? `, seed ${inf.seed}` : "");
       hudStatus.textContent = "stochastic sample";
-      hudDevice.textContent = "server (sequential, exact)";
-    } catch (err) {
-      exactInfo.textContent = `stochastic sampling failed: ${err.message}`;
-      hudStatus.textContent = "ready";
-    } finally {
-      busy = false; btnStoch.disabled = false;
-    }
-  });
+      hudDevice.textContent = `${where} (sequential, exact)`;
+  }
 
   // Put a finished exact sample on screen, unless the page has moved on.
   function acceptExact(frame, w, requestedGen, where, average) {
@@ -2520,8 +2544,9 @@
 
   // --- averages over many exact samples -----------------------------------
 
-  // The sequential method is server-only, so small n uses CFTP or shuffling
-  // here, wherever they are valid.
+  // Small n uses CFTP or shuffling here wherever they are valid, as it did
+  // when the sequential method was the server's alone: links to averages
+  // depend on it.
   function averageMethod(w, n) {
     if (isDomain())
       return localModule !== null && n <= LOCAL_MAX_CFTP_N &&
@@ -2639,8 +2664,9 @@
       lines.push(
         "columns: a1 a2 b1 b2 c1 c2 (numbers of vertices), " +
         `height at corner (${n >> 1}, ${n >> 1})`,
-        "row k is the sample with the k-th seed below; the Python package " +
-        "draws the same one with that master_seed",
+        "row k is the sample with the k-th seed below" +
+        (shown.method.startsWith("sequential") && n > MAX_EXACT_N ? ""
+          : "; the Python package draws the same one with that seed"),
         `seeds: ${seeds.join(" ")}`);
       rows = samples.map(r => r.map(v => (Number.isNaN(v) ? "nan" : v)));
     } else {
@@ -2990,6 +3016,7 @@
   Promise.all([configured, localReady, threadsReady]).then(() => {
     if (localModule === null) return;
     MAX_CFTP_N = Math.max(MAX_CFTP_N, LOCAL_MAX_CFTP_N);
+    MAX_ANY_WEIGHTS_N = MAX_SEQUENTIAL_N;       // from exact-worker.js
     MAX_FREE_FERMION_N = Math.max(MAX_FREE_FERMION_N, LOCAL_MAX_AZTEC_N);
     updateDeltaDisplay();
     document.documentElement.dataset.exact = "browser";

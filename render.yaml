@@ -1,0 +1,24 @@
+# The page as a static site: nothing to start, so nothing to wait for.
+#
+# On a free web service the first visitor after a quiet spell gets the host's
+# "application loading" page with status 503. The page computes everything in
+# the browser, so its files are all it needs. (server.py remains for the API.)
+#
+# This describes a NEW service and changes no existing one. Keep the name
+# different from any service already in the account: a Blueprint is applied to
+# an existing service of the same name.
+#
+# The two headers let the page share memory between threads; see server.py.
+services:
+  - type: web
+    name: vertsix-page
+    runtime: static
+    buildCommand: "true"
+    staticPublishPath: ./static
+    headers:
+      - path: /*
+        name: Cross-Origin-Opener-Policy
+        value: same-origin
+      - path: /*
+        name: Cross-Origin-Embedder-Policy
+        value: require-corp

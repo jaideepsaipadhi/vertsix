@@ -441,12 +441,78 @@ def test_the_browser_and_the_server_draw_the_same_sample(
     remote.page.close()
 
 
-def test_small_n_still_goes_to_the_server(local_page):
-    """The sequential method, valid for all weights, exists only there."""
-    local_page.set("a1-weight", 2)
-    local_page.size(10)
-    assert "sequential" in local_page.sample()
-    assert any("/api/exact" in u for u in local_page.posts)
+def test_small_n_is_the_sequential_method_with_the_old_samples(local_page):
+    from sixvertex.exact import exact_sample
+    p = local_page
+    p.set("a1-weight", 2)
+    p.set("seed", 7)
+    p.size(10)
+    assert "sequential" in p.sample()
+    H = exact_sample(10, a1=2, a2=2, seed=7)[0]
+    assert (table(p.download("btn-save-heights")) == H).all()
+
+
+def test_any_weights_up_to_twenty(local_page):
+    """a1 a2 > c1 c2: no CFTP, and the server stops at 14."""
+    p = local_page
+    p.set("a1-weight", 2)
+    p.set("seed", 7)
+    p.size(21)
+    assert p.disabled() and "20" in p.text("exact-gate-note")
+    p.size(20)
+    assert not p.disabled()
+    assert "sequential" in p.sample()
+    p.set("average-count", 6)
+    p.click("btn-average")
+    p.wait_text("exact-info", "independent exact samples", timeout=60)
+    with_boundary(p, "steps", n=18, c=1)
+    assert "sequential" in p.sample()
+    text = p.download("btn-save-heights")
+    assert "fixed boundary" in text
+
+
+@pytest.fixture(scope="module")
+def files_only():
+    """The page as plain files, with no server behind it."""
+    import functools
+    from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+    class Quiet(SimpleHTTPRequestHandler):
+        def log_message(self, *a):
+            pass
+
+    root = os.path.join(os.path.dirname(__file__), "..", "static")
+    httpd = ThreadingHTTPServer(
+        ("127.0.0.1", 0), functools.partial(Quiet, directory=root))
+    threading.Thread(target=httpd.serve_forever, daemon=True).start()
+    yield f"http://127.0.0.1:{httpd.server_port}/"
+    httpd.shutdown()
+
+
+def test_every_model_works_without_a_server(files_only, browser, local_page):
+    """Same pictures from plain files, so the site can be hosted as files:
+    a server that sleeps shows its visitors an error page first."""
+    tab = browser.new_page()
+    errors = []
+    tab.on("pageerror", lambda e: errors.append(str(e)))
+    tab.goto(files_only, wait_until="domcontentloaded")
+    tab.wait_for_function("document.documentElement.dataset.exact")
+    p = Page(tab)
+    strip = lambda text: re.sub(r"^# link: .*$", "", text, flags=re.M)
+    for kind in ("exact", "delta0", "small", "boundary", "domain",
+                 "stochastic"):
+        q = local_page
+        for page in (p, q):
+            page.page.reload(wait_until="domcontentloaded")
+            page.page.wait_for_function(
+                "document.documentElement.dataset.exact")
+            time.sleep(0.2)
+            draw_a(page, kind)
+        a, b = (strip(x.download("btn-save-types")) for x in (p, q))
+        assert a == b, kind
+    assert not local_page.posts, "something still asked the server to compute"
+    assert not errors, errors
+    tab.close()
 
 
 @pytest.mark.parametrize("button", ["btn-exact", "btn-fluct"])
@@ -1005,7 +1071,7 @@ GOOD = ("v=1&model=dwbc&n=20&a1=1&a2=1&b1=1&b2=1&c1=2&c2=2&seed=7")
     (("c1=2", "c1=abc"), "not a number"), (("seed=7", "seed=x"), "seed"),
     (("v=1", "v=2"), "newer version"), (("dwbc", "other"), "model is unknown"),
     (("seed=7", "seed=7&average=1"), "from 2 to 10000"),
-    (("c1=2", "c1=0.2"), "cannot draw it"),
+    (("n=20&a1=1&a2=1", "n=24&a1=3&a2=2"), "cannot draw it"),
     (("model=dwbc", "model=boundary&top=0,1&right=1,0&bottom=1,0&left=0,2"),
      "disagree"),
     (("model=dwbc", "model=domain&x=6,12&y=6,12&blocks=11"), "malformed"),

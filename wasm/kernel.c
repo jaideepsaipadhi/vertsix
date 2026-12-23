@@ -102,6 +102,21 @@ EXPORT(vt_sweeps) int vt_sweeps(double *lo, double *hi, const double *pu,
 #include "threads.c"
 #endif
 
+/* The first `count` doubles of numpy's default_rng(seed).random(). */
+EXPORT(vt_uniforms) void vt_uniforms(const uint32_t *seed, int seed_words,
+                                     int count, double *out) {
+    uint32_t pool[4];
+    uint64_t w4[4];
+    u128 st, inc;
+    ss_mix_entropy(pool, seed, seed_words);
+    ss_state4(pool, w4);
+    ss_pcg_seed(w4, &st, &inc);
+    for (int k = 0; k < count; ++k) {
+        st = st * PCG_MULT + inc;
+        out[k] = (double)(pcg_out(st) >> 11) * (1.0 / 9007199254740992.0);
+    }
+}
+
 /* One sample at Delta = 0. out holds (n+1)^2 int64 heights. */
 EXPORT(vt_aztec) int vt_aztec(int n, uint64_t seed, uint64_t seed_top,
                               double p_h, int64_t *out) {

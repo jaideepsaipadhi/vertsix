@@ -4850,7 +4850,7 @@ def test_the_monotone_gate_is_scale_invariant_and_agrees_across_languages():
            / "static" / "draw.js").read_text()
     start = src.index("function exactMethod")
     end = src.index("\n  }", start) + 4
-    body = ("const MAX_EXACT_N = 14, MAX_CFTP_N = 250, "
+    body = ("const MAX_EXACT_N = 14, MAX_ANY_WEIGHTS_N = 20, MAX_CFTP_N = 250, "
             "MAX_FREE_FERMION_N = 512;\n" + src[start:end])
     # exact Delta = 0 points, which the random battery essentially never hits
     for _ in range(60):
