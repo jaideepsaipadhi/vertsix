@@ -2743,10 +2743,10 @@ def test_all_views_read_the_arrows_for_the_stochastic_model():
     # A RENDERING branch is one that unpacks a colour to paint with; the
     # colour-picker code also mentions VERTEX6_COLORS but paints nothing, and
     # keying on the name alone picked it up as a false positive.
+    # The SVG export no longer has a branch of its own: it copies the raster,
+    # and tests/test_page.py compares its colours with the canvas.
     rendering = [k for k in sites if "const [r, g, b] =" in code[k:k + 900]]
-    assert len(rendering) >= 2, (
-        f"expected at least two rendering branches (screen and SVG export), "
-        f"found {len(rendering)}")
+    assert rendering and max(rendering) - min(rendering) < 20   # one branch
     for k in rendering:
         branch = code[k:k + 900]
         assert "faceBits(" in branch, (
@@ -2762,7 +2762,8 @@ def test_all_views_read_the_arrows_for_the_stochastic_model():
         "differ by exactly +-1, which the stochastic model violates")
 
     # and the path view must use the same helper rather than its own copy
-    j = code.index("function drawPaths")
+    assert "pathSegments(frame" in code[code.index("function drawPaths"):][:900]
+    j = code.index("function pathSegments")
     paths = code[j:j + 1600]
     assert "faceBits(frame, i, j)" in paths, (
         "the path view has its own bit extraction again; the two will diverge")
@@ -3840,7 +3841,7 @@ def test_every_renderer_respects_the_domain_mask():
 
     # every consumer of faceBits must handle the null
     uses = [m.start() for m in re.finditer(r"= faceBits\(", code)]
-    assert len(uses) >= 4, f"expected >=4 faceBits consumers, found {len(uses)}"
+    assert len(uses) == 3, f"expected 3 faceBits consumers, found {len(uses)}"
     for k in uses:
         window = code[k:k + 420]
         assert "=== null" in window, (
@@ -4470,14 +4471,12 @@ def test_svg_export_handles_every_view_mode():
     # each of them exports with the canvas
     table = re.search(r"const AVERAGE_VIEWS = \{(.*?)\};", js, re.S).group(1)
     averages = re.findall(r'"([^"]+)":', table)
-    assert "viewMode.value in AVERAGE_VIEWS" in export
-    for v in views:
-        if v == "height" or v in averages:
-            continue          # the fall-through default, correctly
-        assert f'"{v}"' in export, (
-            f'the SVG export never mentions the "{v}" view, so it falls '
-            f'through to the height colour map and exports a different '
-            f'picture than the one on screen')
+    # Every view but the paths is copied from the raster the screen shows, so
+    # a new one is exported right without being named here.
+    assert averages
+    assert 'viewMode.value === "paths"' in export
+    assert "buildOffscreen(lastFrame, viewMode.value)" in export
+    assert "getImageData" in export and "pathSegments(lastFrame" in export
     # the paths export must draw strokes, not a grid of filled cells
     assert "stroke" in export and "<path d=" in export
 

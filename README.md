@@ -466,6 +466,12 @@ On the page, two cores, including the drawing:
 | sequential, n = 20, average of 200 | 6.2 s | 0.13 s |
 | live chain at n = 400, sweeps per second | 185 | 1200 |
 
+**Exact values.** The numbers beside the sliders can be typed over: weights
+from 0.01 to 20, and n up to 2048, which shuffling draws in under a second;
+coupling from the past is offered up to 1024. "set Δ" scales c1 and c2 together
+to any Δ the other weights allow. An SVG of a raster view is made from the
+raster on the screen, as rectangles up to n = 512 and as an image above.
+
 After editing any of the C, run `wasm/build.sh` (clang and wasm-ld) and raise
 `LOCAL_VERSION` in `static/draw.js`. A test fails if the build is stale.
 

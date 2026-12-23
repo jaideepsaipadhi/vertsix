@@ -9,7 +9,7 @@
 <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32x32.png" />
 <link rel="icon" type="image/png" sizes="16x16" href="icons/favicon-16x16.png" />
 <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png" />
-<link rel="stylesheet" href="style.css?v=38" />
+<link rel="stylesheet" href="style.css?v=39" />
 </head>
 <body>
   <noscript>
@@ -172,10 +172,10 @@
           <div class="field" id="stoch-params" style="display:none;">
             <label for="sb1">b&#8321; (turn probability)</label>
             <input type="range" id="sb1" min="0.02" max="0.98" step="0.02" value="0.80" />
-            <output id="sb1-out">0.80</output>
+            <output id="sb1-out" data-for="sb1" data-name="b1">0.80</output>
             <label for="sb2">b&#8322;</label>
             <input type="range" id="sb2" min="0.02" max="0.98" step="0.02" value="0.20" />
-            <output id="sb2-out">0.20</output>
+            <output id="sb2-out" data-for="sb2" data-name="b2">0.20</output>
             <output id="stoch-delta" style="display:block;margin-top:0.4em;"></output>
             <button id="btn-stoch" class="exact" style="margin-top:0.5em;">sample (exact)</button>
           </div>
@@ -236,7 +236,7 @@
           <div class="field">
             <label for="n">size n</label>
             <input type="range" id="n" min="8" max="512" step="1" value="80" />
-            <output id="n-out">80</output>
+            <output id="n-out" data-for="n" data-name="n">80</output>
           </div>
 
           <div class="field" style="display:flex;align-items:center;gap:0.5em;margin-bottom:0.3em;">
@@ -247,38 +247,42 @@
           <div class="field">
             <label for="a1-weight">a<sub>1</sub> weight</label>
             <input type="range" id="a1-weight" min="0.1" max="3" step="0.02" value="1" />
-            <output id="a1-weight-out">1.00</output>
+            <output id="a1-weight-out" data-for="a1-weight" data-name="a1">1.00</output>
           </div>
           <div class="field">
             <label for="a2-weight">a<sub>2</sub> weight</label>
             <input type="range" id="a2-weight" min="0.1" max="3" step="0.02" value="1" />
-            <output id="a2-weight-out">1.00</output>
+            <output id="a2-weight-out" data-for="a2-weight" data-name="a2">1.00</output>
           </div>
           <div class="field">
             <label for="b1-weight">b<sub>1</sub> weight</label>
             <input type="range" id="b1-weight" min="0.1" max="3" step="0.02" value="1" />
-            <output id="b1-weight-out">1.00</output>
+            <output id="b1-weight-out" data-for="b1-weight" data-name="b1">1.00</output>
           </div>
           <div class="field">
             <label for="b2-weight">b<sub>2</sub> weight</label>
             <input type="range" id="b2-weight" min="0.1" max="3" step="0.02" value="1" />
-            <output id="b2-weight-out">1.00</output>
+            <output id="b2-weight-out" data-for="b2-weight" data-name="b2">1.00</output>
           </div>
           <div class="field">
             <label for="c1-weight">c<sub>1</sub> weight</label>
             <input type="range" id="c1-weight" min="0.1" max="3" step="0.02" value="1" />
-            <output id="c1-weight-out">1.00</output>
+            <output id="c1-weight-out" data-for="c1-weight" data-name="c1">1.00</output>
           </div>
           <div class="field">
             <label for="c2-weight">c<sub>2</sub> weight</label>
             <input type="range" id="c2-weight" min="0.1" max="3" step="0.02" value="1" />
-            <output id="c2-weight-out">1.00</output>
+            <output id="c2-weight-out" data-for="c2-weight" data-name="c2">1.00</output>
           </div>
 
           <div class="field">
             <label>&Delta; = (a<sub>1</sub>a<sub>2</sub>+b<sub>1</sub>b<sub>2</sub>&minus;c<sub>1</sub>c<sub>2</sub>) / (2&radic;(a<sub>1</sub>a<sub>2</sub>b<sub>1</sub>b<sub>2</sub>))</label>
             <output id="delta-display" style="font-size:1.05em;font-weight:700;">0.50 &middot; disordered (uniform weights)</output>
-            <button id="btn-delta0" style="margin-top:0.4em;" title="Rescale c1 and c2 so that c1c2 = a1a2 + b1b2 exactly. The sliders move in steps of 0.02 and usually cannot land on this. At &Delta; = 0 (free fermions) exact samples come from domino shuffling, which is much faster than CFTP and reaches larger n.">set &Delta; = 0 exactly</button>
+            <div class="row" style="margin-top:0.4em;flex-wrap:nowrap;">
+              <input type="text" id="delta-value" inputmode="decimal" placeholder="&Delta;, e.g. -1" aria-label="value for Delta" style="min-width:0;flex:1;" />
+              <button id="btn-delta" title="Scales c1 and c2 together so that &Delta; is exactly this.">set &Delta;</button>
+            </div>
+            <button id="btn-delta0" style="margin-top:0.4em;" title="Scales c1 and c2 so that c1c2 = a1a2 + b1b2 exactly. At &Delta; = 0 (free fermions) exact samples come from domino shuffling, which is much faster than CFTP and reaches n = 2048.">set &Delta; = 0 exactly</button>
           </div>
           <p class="note" id="ordered-regime-note" style="display:none;color:#e8a05c;">
             |&Delta;|&gt;1 (ferroelectric/antiferroelectric): local Monte Carlo dynamics genuinely mix very slowly
@@ -327,12 +331,12 @@
           antiferroelectric. <strong>Exact sample</strong> is a mathematically
           exact draw: the sequential transfer-matrix sampler for
           n&nbsp;&le;&nbsp;20 at any weights, and Coupling From The Past
-          (n&nbsp;&le;&nbsp;512) wherever c<sub>1</sub>c<sub>2</sub> dominates
+          (n&nbsp;&le;&nbsp;1024) wherever c<sub>1</sub>c<sub>2</sub> dominates
           a<sub>1</sub>a<sub>2</sub> and b<sub>1</sub>b<sub>2</sub>. That
           region contains the whole antiferroelectric phase &Delta;&lt;&minus;1,
           so &Delta;=&minus;3 is exactly samplable. At &Delta;=0 exactly,
           samples come from domino shuffling on the Aztec diamond instead,
-          up to n&nbsp;=&nbsp;512.
+          up to n&nbsp;=&nbsp;2048.
         </p>
         <p class="note">
           <strong>How long CFTP runs.</strong> The stopping time
@@ -411,6 +415,6 @@
 <script src="sixvertex.js?v=4"></script>
 <script src="arctic.js?v=1"></script>
 <script src="exact-worker.js?v=8"></script>
-  <script src="draw.js?v=83"></script>
+  <script src="draw.js?v=84"></script>
 </body>
 </html>

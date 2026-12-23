@@ -86,7 +86,7 @@
   // browsers that cannot run this; with one that can, the page needs no server
   // at all, only its files.
   const LOCAL_VERSION = "8";            // bump with exact.wasm or the worker
-  const LOCAL_MAX_CFTP_N = 512, LOCAL_MAX_AZTEC_N = 512;
+  const LOCAL_MAX_CFTP_N = 1024, LOCAL_MAX_AZTEC_N = 2048;
   let localModule = null;
   const localJobs = new Set();
 
@@ -496,10 +496,10 @@
   function pairedSlider(sliderA, outA, sliderB, outB) {
     sliderA.addEventListener("input", () => {
       bumpParams();
-      outA.textContent = parseFloat(sliderA.value).toFixed(2);
+      outA.textContent = weightText(sliderA.value);
       if (symmetricCheck.checked) {
-        sliderB.value = sliderA.value;
-        outB.textContent = parseFloat(sliderB.value).toFixed(2);
+        setSlider(sliderB, Number(sliderA.value));
+        outB.textContent = weightText(sliderB.value);
       }
       updateDeltaDisplay();
     });
@@ -508,10 +508,10 @@
       // so moving a2, b2 or c2 while a sample was being drawn did not discard
       // it: a configuration drawn at the old weights appeared under the new.
       bumpParams();
-      outB.textContent = parseFloat(sliderB.value).toFixed(2);
+      outB.textContent = weightText(sliderB.value);
       if (symmetricCheck.checked) {
-        sliderA.value = sliderB.value;
-        outA.textContent = parseFloat(sliderA.value).toFixed(2);
+        setSlider(sliderA, Number(sliderB.value));
+        outA.textContent = weightText(sliderA.value);
       }
       updateDeltaDisplay();
     });
@@ -624,8 +624,8 @@
           `Exact sampling is valid here but slow: ${why}. The sweeps needed ` +
           `for the two chains to meet grow about like n\u00b2 while \u0394 ` +
           `stays above about \u22125, and each sweep is another n\u00b2 ` +
-          `(about 2 s at n = 256, 15 s at n = 400 and 35 s at n = 512 on an ` +
-          `ordinary machine, and a fifth of that at a = b = c); below ` +
+          `(about 2 s at n = 256, 35 s at n = 512 and ten minutes at n = 1024 on ` +
+          `an ordinary machine, and a fifth of that at a = b = c); below ` +
           `\u0394 \u2248 \u22125 they climb steeply on top of that \u2014 ` +
           `at n = 16 the count goes 256, 1024, 2048, 16384 at ` +
           `\u0394 = \u22123, \u22126, \u221210, \u221215. ${advice}`;
@@ -699,33 +699,108 @@
       localInit();
     }, 200);
   });
-  // Delta = 0 needs c1c2 = a1a2 + b1b2 exactly, and the sliders move in steps
-  // of 0.02: at a = b = 1 the nearest c is 1.42, which misses it. So offer the
-  // point directly. step="any" lets a range input hold the exact value; the
-  // capture listener puts the grid back as soon as the user drags the slider.
-  const btnDelta0 = document.getElementById("btn-delta0");
-  if (btnDelta0) btnDelta0.addEventListener("click", () => {
-    const w = currentWeights();
-    const k = Math.sqrt((w.a1 * w.a2 + w.b1 * w.b2) / (w.c1 * w.c2));
-    const c1 = w.c1 * k, c2 = w.c2 * k;       // keeps the ratio c1 : c2
-    const lo = parseFloat(c1Slider.min), hi = parseFloat(c1Slider.max);
-    if (Math.max(c1, c2) > hi || Math.min(c1, c2) < lo) {
+  // Every number beside a slider can be typed over, for values between the
+  // slider's steps and beyond its ends, up to these.
+  const SLIDER_LIMITS = { n: [8, 2048], sb1: [0.001, 0.999], sb2: [0.001, 0.999] };
+  const WEIGHT_LIMITS = [0.01, 20];
+  const limitsOf = (slider) => SLIDER_LIMITS[slider.id] || WEIGHT_LIMITS;
+
+  // Give a slider any value its limits allow. Returns whether it took it.
+  function setSlider(slider, value) {
+    const [lo, hi] = limitsOf(slider), whole = slider.id === "n";
+    if (!(value >= lo && value <= hi) || (whole && value % 1)) return false;
+    if (value > Number(slider.max)) slider.max = whole ? hi : Math.ceil(value);
+    if (value < Number(slider.min)) slider.min = lo;
+    slider.value = value;
+    if (Number(slider.value) !== value) {
+      slider.step = "any";
+      slider.value = value;
+    }
+    // It may keep one digit fewer than a double has.
+    return Math.abs(slider.value - value) < 1e-12;
+  }
+
+  // Dragging puts a slider back on its grid.
+  for (const s of [a1Slider, a2Slider, b1Slider, b2Slider, c1Slider, c2Slider,
+                   document.getElementById("sb1"), document.getElementById("sb2")])
+    for (const kind of ["pointerdown", "keydown"])
+      s.addEventListener(kind, () => { s.step = "0.02"; }, true);
+
+  for (const out of document.querySelectorAll("output[data-for]")) {
+    const slider = document.getElementById(out.dataset.for);
+    const name = out.dataset.name;
+    let before = "";
+    out.contentEditable = "true";
+    out.spellcheck = false;
+    out.tabIndex = 0;
+    out.setAttribute("role", "textbox");
+    out.setAttribute("aria-label", `${name}, type a value`);
+    out.inputMode = "decimal";
+    out.title = `click to type a value, from ${limitsOf(slider)[0]} to ` +
+                `${limitsOf(slider)[1]}`;
+    out.addEventListener("focus", () => {
+      before = out.textContent;
+      getSelection().selectAllChildren(out);
+    });
+    out.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") out.textContent = before;
+      if (e.key === "Enter" || e.key === "Escape") { e.preventDefault(); out.blur(); }
+    });
+    out.addEventListener("blur", () => {
+      const text = out.textContent.trim().replace(",", ".");
+      out.textContent = before;
+      if (text === before.trim()) return;
+      const value = text === "" ? NaN : Number(text);
+      if (!setSlider(slider, value)) {
+        const [lo, hi] = limitsOf(slider);
+        exactInfo.textContent = `${name} must be a ` +
+          `${slider.id === "n" ? "whole number" : "number"} from ${lo} to ${hi}`;
+        return;
+      }
+      slider.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+  }
+
+  // Set Delta by scaling c1 and c2 together. The sliders move in steps of
+  // 0.02 and miss most values: at a = b = 1 the nearest c to Delta = 0 is
+  // 1.42.
+  function setDelta(delta) {
+    const w = currentWeights(), A = w.a1 * w.a2, B = w.b1 * w.b2;
+    const C = A + B - 2 * delta * Math.sqrt(A * B);
+    if (!(C > 0)) {
+      const most = (A + B) / (2 * Math.sqrt(A * B));
       exactInfo.textContent =
-        `\u0394 = 0 would need c\u2081 = ${c1.toFixed(3)}, ` +
-        `c\u2082 = ${c2.toFixed(3)}, outside the sliders' range ` +
-        `${lo} to ${hi}; rescale a and b first.`;
+        `at these a and b, \u0394 must be below ${+most.toFixed(4)}`;
+      return;
+    }
+    const k = Math.sqrt(C / (w.c1 * w.c2));   // keeps the ratio c1 : c2
+    const c1 = w.c1 * k, c2 = w.c2 * k;
+    const [lo, hi] = WEIGHT_LIMITS;
+    if (Math.max(c1, c2) > hi || Math.min(c1, c2) < lo) {
+      exactInfo.textContent = `\u0394 = ${delta} would need ` +
+        `c\u2081 = ${c1.toFixed(3)}, c\u2082 = ${c2.toFixed(3)}, outside ` +
+        `the range ${lo} to ${hi}; rescale a and b first.`;
       return;
     }
     bumpParams();
-    c1Slider.step = c2Slider.step = "any";
-    c1Slider.value = String(c1); c2Slider.value = String(c2);
+    setSlider(c1Slider, c1);
+    setSlider(c2Slider, c2);
     c1Out.textContent = weightText(c1); c2Out.textContent = weightText(c2);
     updateDeltaDisplay();
+  }
+  document.getElementById("btn-delta0")
+    .addEventListener("click", () => setDelta(0));
+  const deltaValue = document.getElementById("delta-value");
+  function typedDelta() {
+    const text = deltaValue.value.trim().replace(",", ".").replace("\u2212", "-");
+    if (text === "" || !Number.isFinite(Number(text)))
+      exactInfo.textContent = "type a number for \u0394, such as -1";
+    else setDelta(Number(text));
+  }
+  document.getElementById("btn-delta").addEventListener("click", typedDelta);
+  deltaValue.addEventListener("keydown", (e) => {
+    if (e.key === "Enter") typedDelta();
   });
-  [c1Slider, c2Slider].forEach(s => s.addEventListener("input", () => {
-    s.step = "0.02";
-    if (symmetricCheck.checked) c1Slider.step = c2Slider.step = "0.02";
-  }, true));
 
   pairedSlider(a1Slider, a1Out, a2Slider, a2Out);
   pairedSlider(b1Slider, b1Out, b2Slider, b2Out);
@@ -733,10 +808,9 @@
   symmetricCheck.addEventListener("change", () => {
     if (symmetricCheck.checked) {
       bumpParams();                   // this changes weights too
-      c2Slider.step = c1Slider.step;  // c1 may hold an off-grid exact value
-      a2Slider.value = a1Slider.value; a2Out.textContent = weightText(a2Slider.value);
-      b2Slider.value = b1Slider.value; b2Out.textContent = weightText(b2Slider.value);
-      c2Slider.value = c1Slider.value; c2Out.textContent = weightText(c2Slider.value);
+      setSlider(a2Slider, Number(a1Slider.value)); a2Out.textContent = weightText(a2Slider.value);
+      setSlider(b2Slider, Number(b1Slider.value)); b2Out.textContent = weightText(b2Slider.value);
+      setSlider(c2Slider, Number(c1Slider.value)); c2Out.textContent = weightText(c2Slider.value);
       updateDeltaDisplay();
     }
   });
@@ -1189,6 +1263,43 @@
     ctx.restore();
   }
 
+  // The lattice paths as lines, a straight stretch as one: the same ink as a
+  // stub from every vertex to each of its edges, in far fewer pieces.
+  function pathSegments(frame, line) {
+    const n = frame.n;
+    const start = new Float64Array(n).fill(-1);       // open vertical, by column
+    const end = new Float64Array(n);
+    const vertical = (j) => {
+      if (start[j] < 0) return;
+      line(j + 0.5, start[j], j + 0.5, end[j]);
+      start[j] = -1;
+    };
+    for (let i = 0; i < n; i++) {
+      let from = -1, to = -1;                         // open horizontal
+      const horizontal = () => {
+        if (from < 0) return;
+        line(from, i + 0.5, to, i + 0.5);
+        from = -1;
+      };
+      for (let j = 0; j < n; j++) {
+        const fb = faceBits(frame, i, j);
+        if (fb === null) { horizontal(); vertical(j); continue; }  // outside
+        if (fb.l || fb.r) {
+          const x0 = fb.l ? j : j + 0.5, x1 = fb.r ? j + 1 : j + 0.5;
+          if (from < 0 || to !== x0) { horizontal(); from = x0; }
+          to = x1;
+        }
+        if (fb.t || fb.b) {
+          const y0 = fb.t ? i : i + 0.5, y1 = fb.b ? i + 1 : i + 0.5;
+          if (start[j] < 0 || end[j] !== y0) { vertical(j); start[j] = y0; }
+          end[j] = y1;
+        }
+      }
+      horizontal();
+    }
+    for (let j = 0; j < n; j++) vertical(j);
+  }
+
   function drawPaths(frame, scale) {
     // Standard six-vertex path convention (Gorin-Kenyon, arXiv:2408.14446,
     // Figure 1): paths run along lattice edges through each vertex --
@@ -1221,40 +1332,10 @@
     ctx.lineJoin = "round";
     ctx.beginPath();
 
-    // Straight stretches are drawn as one line each, which is the same ink.
-    const start = new Float64Array(n).fill(-1);       // open vertical, by column
-    const end = new Float64Array(n);
-    const vertical = (j) => {
-      if (start[j] < 0) return;
-      ctx.moveTo(j + 0.5, start[j]);
-      ctx.lineTo(j + 0.5, end[j]);
-      start[j] = -1;
-    };
-    for (let i = 0; i < n; i++) {
-      let from = -1, to = -1;                         // open horizontal
-      const horizontal = () => {
-        if (from < 0) return;
-        ctx.moveTo(from, i + 0.5);
-        ctx.lineTo(to, i + 0.5);
-        from = -1;
-      };
-      for (let j = 0; j < n; j++) {
-        const fb = faceBits(frame, i, j);
-        if (fb === null) { horizontal(); vertical(j); continue; }  // outside
-        if (fb.l || fb.r) {
-          const x0 = fb.l ? j : j + 0.5, x1 = fb.r ? j + 1 : j + 0.5;
-          if (from < 0 || to !== x0) { horizontal(); from = x0; }
-          to = x1;
-        }
-        if (fb.t || fb.b) {
-          const y0 = fb.t ? i : i + 0.5, y1 = fb.b ? i + 1 : i + 0.5;
-          if (start[j] < 0 || end[j] !== y0) { vertical(j); start[j] = y0; }
-          end[j] = y1;
-        }
-      }
-      horizontal();
-    }
-    for (let j = 0; j < n; j++) vertical(j);
+    pathSegments(frame, (x0, y0, x1, y1) => {
+      ctx.moveTo(x0, y0);
+      ctx.lineTo(x1, y1);
+    });
     ctx.stroke();
   }
 
@@ -1383,13 +1464,7 @@
       if (el.type === "range") {
         if (!/^[\d.]+(e-?\d+)?$/i.test(value))
           throw new Error(`${name} is not a number`);
-        // step "any" only for a value off the slider's grid
-        el.value = value;
-        if (Number(el.value) !== Number(value)) {
-          if (name !== "n") el.step = "any";
-          el.value = value;
-        }
-        if (Number(el.value) !== Number(value))
+        if (!setSlider(el, Number(value)))
           throw new Error(`${name} = ${value} is outside the range allowed here`);
       } else el.value = value;
     };
@@ -3049,107 +3124,39 @@
   btnSaveSvg.addEventListener("click", () => {
     if (!lastFrame) return;
     const n = lastFrame.n;
-    const cell = 4;
+    const cell = 4, SVG_RECTS_UP_TO = 512;
     const size = n * cell;
     let rects = "";
-    if (viewMode.value in AVERAGE_VIEWS) {
-      const colour = averageColours(viewMode.value);
-      for (let i = 0; i < n; i++)
-        for (let j = 0; j < n; j++)
-          if (faceInDomain(lastFrame, i, j))
-            rects += `<rect x="${j * cell}" y="${i * cell}" width="${cell}" ` +
-                     `height="${cell}" fill="rgb(${colour(i, j)})"/>`;
-    } else if (viewMode.value === "active") {
-      for (let i = 0; i < n; i++) {
-        for (let j = 0; j < n; j++) {
-          if (!faceInDomain(lastFrame, i, j)) continue;
-          const isActive = lastFrame.getActive(i, j) || lastFrame.getActive(i + 1, j) ||
-                            lastFrame.getActive(i, j + 1) || lastFrame.getActive(i + 1, j + 1);
-          const fill = isActive ? "#e8a05c" : "#141e2a";
-          rects += `<rect x="${j * cell}" y="${i * cell}" width="${cell}" height="${cell}" fill="${fill}"/>`;
-        }
-      }
-    } else if (viewMode.value === "vertex6") {
-      for (let i = 0; i < n; i++) {
-        for (let j = 0; j < n; j++) {
-          // Same shared edge bits as the on-screen raster and the text
-          // export. This was the last site still classifying raw corner
-          // heights: that logic assumes adjacent heights differ by exactly
-          // +-1, which is false for the stochastic model, so the SVG export
-          // misread it long after the screen was fixed. It also fell through
-          // to "a1" for anything it could not classify, which is what hid
-          // the original bug.
-          const fb = faceBits(lastFrame, i, j);
-          if (fb === null) continue;         // outside the domain: draw nothing
-          const type = classifyBits(fb.l, fb.t, fb.b, fb.r);
-          const [r, g, b] = type === "invalid" ? [255, 0, 255]
-                                               : VERTEX6_COLORS[type];
-          rects += `<rect x="${j * cell}" y="${i * cell}" width="${cell}" height="${cell}" fill="rgb(${r},${g},${b})"/>`;
-        }
-      }
-    } else if (viewMode.value === "paths") {
-      // The export must be the picture on the screen. "paths" and "fluct"
-      // used to fall through to the height colour map below, so asking for an
-      // SVG of the lattice paths silently handed back a smoothed height
-      // field instead -- a different picture of the same sample, which is the
-      // worst kind of wrong for a figure going into a paper.
-      //
-      // Same geometry as drawPaths: a stub from each face centre to every
-      // occupied edge, black on white.
+    if (viewMode.value === "paths") {
       rects += `<rect x="0" y="0" width="${size}" height="${size}" fill="#ffffff"/>`;
       const wpx = Math.max(0.4, Math.min(cell * 0.16, 10 * cell / n));
-      let d = "";
-      for (let i = 0; i < n; i++) {
-        for (let j = 0; j < n; j++) {
-          const fb = faceBits(lastFrame, i, j);
-          if (fb === null) continue;
-          const cx = (j + 0.5) * cell, cy = (i + 0.5) * cell;
-          if (fb.l) d += `M${cx} ${cy}L${j * cell} ${cy}`;
-          if (fb.r) d += `M${cx} ${cy}L${(j + 1) * cell} ${cy}`;
-          if (fb.t) d += `M${cx} ${cy}L${cx} ${i * cell}`;
-          if (fb.b) d += `M${cx} ${cy}L${cx} ${(i + 1) * cell}`;
-        }
-      }
-      rects += `<path d="${d}" stroke="${PATH_INK}" stroke-width="${wpx}" ` +
+      const d = [];
+      pathSegments(lastFrame, (x0, y0, x1, y1) =>
+        d.push(`M${x0 * cell} ${y0 * cell}L${x1 * cell} ${y1 * cell}`));
+      rects += `<path d="${d.join("")}" stroke="${PATH_INK}" stroke-width="${wpx}" ` +
                `fill="none" stroke-linecap="round" stroke-linejoin="round"/>`;
-    } else if (viewMode.value === "fluct" && fluctFrame) {
-      const F = fluctFrame;
-      // m is the POINTWISE max, which is also the range the caption reports,
-      // while each pixel below is the average over a face's four corners. A
-      // face average cannot reach the pointwise max unless all four corners
-      // sit at it, so the deepest colour drawn corresponds to somewhat less
-      // than the stated range: measured at n = 16, 32, 48, 64 the face-average
-      // max is 0.87, 0.75, 0.92 and 1.00 of the pointwise max. Normalising by
-      // the face-average max instead would saturate the scale but then the
-      // caption's +/- range would no longer be the physical one, so the
-      // pointwise max is kept and the discrepancy recorded here.
-      let m = 1e-9;
-      for (let i = 0; i <= n; i++)
-        for (let j = 0; j <= n; j++) m = Math.max(m, Math.abs(F.get(i, j)));
-      for (let i = 0; i < n; i++) {
-        for (let j = 0; j < n; j++) {
-          if (!faceInDomain(lastFrame, i, j)) continue;
-          const v = (F.get(i, j) + F.get(i + 1, j) +
-                     F.get(i, j + 1) + F.get(i + 1, j + 1)) / 4 / m;
-          const t = Math.max(-1, Math.min(1, v));
-          let r, g, b;
-          if (t >= 0) { r = 255; g = Math.round(255 * (1 - t)); b = g; }
-          else        { b = 255; r = Math.round(255 * (1 + t)); g = r; }
-          rects += `<rect x="${j * cell}" y="${i * cell}" width="${cell}" height="${cell}" fill="rgb(${r},${g},${b})"/>`;
-        }
-      }
     } else {
-      const min = lastFrame.min, max = lastFrame.max;
-      const span = Math.max(1, max - min);
-      for (let i = 0; i < n; i++) {
-        for (let j = 0; j < n; j++) {
-          if (!faceInDomain(lastFrame, i, j)) continue;
-          const avg = (lastFrame.get(i, j) + lastFrame.get(i + 1, j) + lastFrame.get(i, j + 1) + lastFrame.get(i + 1, j + 1)) / 4;
-          const t = (avg - min) / span;
-          const [r, g, b] = colorFor(t);
-          const fill = `rgb(${r | 0},${g | 0},${b | 0})`;
-          rects += `<rect x="${j * cell}" y="${i * cell}" width="${cell}" height="${cell}" fill="${fill}"/>`;
-        }
+      // Every other view is the raster on the screen, so export that: the
+      // file cannot then show anything but what the screen does.
+      buildOffscreen(lastFrame, viewMode.value);
+      if (n > SVG_RECTS_UP_TO) {
+        // Millions of rectangles are more than any program opens.
+        rects += `<image width="${size}" height="${size}" ` +
+          `style="image-rendering:pixelated" href="${off.toDataURL()}"/>`;
+      } else {
+        const px = offCtx.getImageData(0, 0, n, n).data, out = [];
+        const at = (k) => (px[4 * k] << 16) | (px[4 * k + 1] << 8) | px[4 * k + 2];
+        for (let i = 0; i < n; i++)
+          for (let j = 0; j < n;) {
+            if (!faceInDomain(lastFrame, i, j)) { j++; continue; }
+            const colour = at(i * n + j), from = j;
+            do j++; while (j < n && at(i * n + j) === colour &&
+                           faceInDomain(lastFrame, i, j));
+            out.push(`<rect x="${from * cell}" y="${i * cell}" ` +
+              `width="${(j - from) * cell}" height="${cell}" ` +
+              `fill="#${colour.toString(16).padStart(6, "0")}"/>`);
+          }
+        rects += `<g shape-rendering="crispEdges">${out.join("")}</g>`;
       }
     }
     const curve = arcticShown();

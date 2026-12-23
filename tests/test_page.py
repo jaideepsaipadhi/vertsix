@@ -216,13 +216,13 @@ def test_delta_zero_keeps_an_asymmetric_c_ratio(page):
     assert "domino shuffling" in page.sample()
 
 
-def test_delta_zero_outside_the_slider_range_says_so(page):
+def test_delta_zero_past_the_end_of_the_slider(page):
     page.set("a1-weight", 3)
     page.set("b1-weight", 3)
-    before = page.value("c1-weight")
     page.click("btn-delta0")
-    assert "outside the sliders" in page.text("exact-info")
-    assert page.value("c1-weight") == before
+    assert abs(page.value("c1-weight") - 18 ** .5) < 1e-12
+    page.size(20)
+    assert "shuffling" in page.sample()
 
 
 def test_the_page_offers_exactly_what_the_server_accepts(server_page):
@@ -680,8 +680,10 @@ def test_each_average_exports_as_the_picture_on_screen(local_page):
     bodies = set()
     for view in ("avg-c", "avg-mean", "avg-var"):
         p.page.select_option("#viewmode", view)
-        fills = re.findall(r'fill="rgb\((\d+),(\d+),(\d+)\)"',
-                           p.download("btn-save-svg"))
+        fills = [tuple(bytes.fromhex(colour)) for width, colour in re.findall(
+                     r'width="(\d+)" height="4" fill="#(\w{6})"',
+                     p.download("btn-save-svg"))
+                 for _ in range(int(width) // 4)]
         assert len(fills) == 400
         bodies.add(tuple(fills))
         shown = p.page.evaluate("""() => {
@@ -889,7 +891,13 @@ def test_averages_on_a_domain(local_page):
     assert (rows[:, 4] + rows[:, 5] == c.sum((1, 2))).all()
     assert (rows[:, :6].sum(1) == mask.sum()).all()
     # only the domain is drawn
-    assert p.download("btn-save-svg").count("<rect") == mask.sum()
+    # the rectangles cover the domain and nothing else, once
+    covered = np.zeros_like(mask, dtype=int)
+    for x, y, width in re.findall(
+            r'<rect x="(\d+)" y="(\d+)" width="(\d+)" height="4"',
+            p.download("btn-save-svg")):
+        covered[int(y) // 4, int(x) // 4:(int(x) + int(width)) // 4] += 1
+    assert (covered == mask).all()
 
 
 FILL_ALL_BUT_ONE = """[...document.querySelectorAll('#domain-grid button')]
@@ -1330,3 +1338,116 @@ def test_two_fingers_zoom_and_one_scrolls(browser, base_url):
     assert zoom() == 100
     assert not errors
     ctx.close()
+
+
+# --- typing values, and larger sizes ------------------------------------------
+
+def type_over(p, el, text, key="Enter"):
+    p.page.focus(f"#{el}")
+    p.page.keyboard.type(text)
+    p.page.keyboard.press(key)
+    time.sleep(0.4)
+
+
+def test_numbers_can_be_typed(local_page):
+    p = local_page
+    type_over(p, "n-out", "33")
+    assert p.value("n") == 33 and p.text("n-out") == "33"
+    type_over(p, "c1-weight-out", "1.2345")
+    assert p.value("c1-weight") == p.value("c2-weight") == 1.2345
+    assert p.text("c1-weight-out") == p.text("c2-weight-out") == "1.2345"
+    p.set("seed", 7)
+    p.sample()
+    text = p.download("btn-save-heights")
+    w = dict(a1=1, a2=1, b1=1, b2=1, c1=1.2345, c2=1.2345)
+    assert (table(text) == bits_sample(33, w, 7)[0]).all()
+    assert "c1 = 1.2345" in text
+    # beyond the slider's end, and the link still opens it
+    type_over(p, "c1-weight-out", "4,5")
+    assert p.value("c1-weight") == 4.5 and "-9.13" in p.text("delta-display")
+    for text, key in (("abc", "Enter"), ("0", "Enter"), ("50", "Enter"),
+                      ("", "Enter"), ("2", "Escape")):
+        type_over(p, "c1-weight-out", text, key)
+        assert p.value("c1-weight") == 4.5 and p.text("c1-weight-out") == "4.50"
+    type_over(p, "n-out", "30.5")
+    assert p.value("n") == 33 and "whole number" in p.text("exact-info")
+
+
+def test_a_typed_weight_travels_in_a_link(local_page, browser):
+    p = local_page
+    type_over(p, "n-out", "24")
+    type_over(p, "c1-weight-out", "3.75")
+    p.set("seed", 7)
+    p.sample()
+    url, text = link_of(p)
+    q = opened(browser, url)
+    wait_drawn(q, "exact sample")
+    assert link_of(q) == (url, text)
+    q.page.close()
+
+
+def test_dragging_returns_to_the_grid(local_page):
+    p = local_page
+    type_over(p, "a1-weight-out", "1.2345")
+    p.page.focus("#a1-weight")
+    p.page.keyboard.press("ArrowRight")
+    x = p.value("a1-weight")
+    assert abs((x - .1) / .02 - round((x - .1) / .02)) < 1e-6 and x != 1.2345
+
+
+def test_any_delta_can_be_set(local_page):
+    p = local_page
+    p.set("a1-weight", 1.2)
+    p.set("b1-weight", .8)
+    for d in ("-1", "0.3", "\u22123", "0"):
+        p.page.fill("#delta-value", d)
+        p.click("btn-delta")
+        w = {k: p.value(f"{k}-weight") for k in ("a1", "b1", "c1", "c2")}
+        got = ((w["a1"] ** 2 + w["b1"] ** 2 - w["c1"] * w["c2"])
+               / (2 * w["a1"] * w["b1"]))
+        assert abs(got - float(d.replace("\u2212", "-"))) < 1e-9
+    for d, says in (("2", "must be below"), ("x", "type a number"),
+                    ("-9999", "outside the range")):
+        p.page.fill("#delta-value", d)
+        p.click("btn-delta")
+        assert says in p.text("exact-info")
+        assert abs(p.value("c1-weight") ** 2 - 2.08) < 1e-9
+
+
+def test_a_large_free_fermion_sample(local_page):
+    from sixvertex import shuffle_sample
+    p = local_page
+    p.click("btn-delta0")
+    p.set("seed", 7)
+    type_over(p, "n-out", "1500")
+    p.sample()
+    c = p.value("c1-weight")
+    H = shuffle_sample(1500, dict(a1=1, a2=1, b1=1, b2=1, c1=c, c2=c), 7)[0]
+    assert (table(p.download("btn-save-heights")) == H).all()
+    svg = p.download("btn-save-svg")         # a picture, not 2 million squares
+    assert "<image" in svg and len(svg) < 2e7
+
+
+@pytest.mark.parametrize("view", ["height", "active", "vertex6"])
+def test_the_svg_has_the_colours_of_the_screen(local_page, view):
+    p = local_page
+    draw_exact(p)
+    p.page.select_option("#viewmode", view)
+    svg = p.download("btn-save-svg")
+    got = {}
+    for x, y, width, colour in re.findall(
+            r'<rect x="(\d+)" y="(\d+)" width="(\d+)" height="4" '
+            r'fill="#(\w{6})"', svg):
+        for j in range(int(x) // 4, (int(x) + int(width)) // 4):
+            assert (int(y) // 4, j) not in got
+            got[int(y) // 4, j] = colour
+    assert len(got) == 400
+    if view != "height":                     # that one is smoothed on screen
+        shot = p.page.evaluate("""() => {
+          const c = document.getElementById('canvas'), x = c.getContext('2d');
+          const m = Math.min(c.width, c.height), s = m / 20;
+          return Array.from({length: 400}, (_, k) => [...x.getImageData(
+            (c.width - m) / 2 + ((k % 20) + .5) * s,
+            (c.height - m) / 2 + (Math.floor(k / 20) + .5) * s, 1, 1).data]
+            .slice(0, 3).map(v => v.toString(16).padStart(2, '0')).join('')) }""")
+        assert shot == [got[i, j] for i in range(20) for j in range(20)]

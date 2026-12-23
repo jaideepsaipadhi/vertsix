@@ -569,3 +569,16 @@ button:disabled {
 @media (pointer: coarse) {
   .hud-right { display: none; }
 }
+
+/* the numbers that can be typed over */
+output[data-for] {
+  display: inline-block !important;
+  min-width: 3.5em;
+  padding: 0.1em 0.35em;
+  margin-left: -0.35em;
+  border-radius: 0.25em;
+  border-bottom: 1px dashed var(--accent-dim);
+  cursor: text;
+}
+output[data-for]:hover { background: rgba(232, 160, 92, 0.1); }
+output[data-for]:focus { outline: 1px solid var(--accent); background: #17120e; }
