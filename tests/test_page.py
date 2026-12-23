@@ -1451,3 +1451,128 @@ def test_the_svg_has_the_colours_of_the_screen(local_page, view):
             (c.height - m) / 2 + (Math.floor(k / 20) + .5) * s, 1, 1).data]
             .slice(0, 3).map(v => v.toString(16).padStart(2, '0')).join('')) }""")
         assert shot == [got[i, j] for i in range(20) for j in range(20)]
+
+
+# --- reading numbers off the picture ------------------------------------------
+
+def point_at(p, x, y, n):
+    """Move the pointer to (x, y) in units of the lattice."""
+    box = p.page.locator("#canvas").bounding_box()
+    s = min(box["width"], box["height"]) / n
+    p.page.mouse.move(box["x"] + (box["width"] - n * s) / 2 + x * s,
+                      box["y"] + (box["height"] - n * s) / 2 + y * s)
+    return p.text("hud-probe")
+
+
+def test_the_pointer_reads_the_exported_tables(local_page):
+    p = local_page
+    H = draw_exact(p)
+    T = table(p.download("btn-save-types")).astype(int)
+    names = ["", "a1", "a2", "b1", "b2", "c1", "c2"]
+    for i, j in ((0, 0), (3, 11), (9, 10), (19, 4)):
+        assert point_at(p, j + .2, i + .3, 20) == (
+            f"vertex [{i}, {j}] {names[T[i, j]]} \u00b7 "
+            f"height [{i}, {j}] = {H[i, j]}")
+        assert f"height [{i + 1}, {j + 1}] = {H[i + 1, j + 1]}" in point_at(
+            p, j + .8, i + .9, 20)
+    average(p, 10)
+    mean = table(p.download("btn-avg-mean"))
+    var = table(p.download("btn-avg-var"))
+    dens = table(p.download("btn-avg-c"))
+    says = point_at(p, 11.2, 9.3, 20)
+    assert f"c density {dens[9, 11]:.3f}" in says
+    assert f"s.d. {var[9, 11] ** .5:.3f}" in says
+    assert abs(float(re.search(r"mean ([-.\d]+)", says).group(1))
+               - mean[9, 11]) < .00051
+
+
+@pytest.mark.parametrize("line", ["row", "column", "down", "up"])
+def test_a_cross_section_is_that_line_of_the_table(local_page, line):
+    p = local_page
+    average(p, 10)
+    H = table(p.download("btn-save-heights"))
+    mean = table(p.download("btn-avg-mean"))
+    sd = table(p.download("btn-avg-var")) ** .5
+    p.click("section-check")
+    p.page.select_option("#section-line", line)
+    p.set("section-at", 25)
+    got = table(p.download("btn-section"))
+    t = np.arange(21)
+    i, j = {"row": (0 * t + 5, t), "column": (t, 0 * t + 5), "down": (t, t),
+            "up": (20 - t, t)}[line]
+    want = np.array([t, i, j, H[i, j], mean[i, j], sd[i, j]]).T
+    assert np.allclose(got, want, atol=1e-12)
+    drawn = p.page.evaluate(
+        "document.querySelector('#section-plot .sample').getAttribute('d')")
+    ys = np.array(re.findall(r"[ML][-.\d]+ ([-.\d]+)", drawn), float)
+    assert len(ys) == 21
+    assert abs(np.corrcoef(ys, H[i, j])[0, 1] + 1) < 1e-3   # y points down
+
+
+def test_a_cross_section_leaves_out_what_is_outside(local_page):
+    p = local_page
+    p.click("section-check")
+    on_domain(p)
+    p.click("btn-domain")
+    p.wait_text("domain-msg", "exact sample")
+    p.page.select_option("#section-line", "up")
+    H = np.genfromtxt(io.StringIO(p.download("btn-save-heights")),
+                      delimiter="\t")
+    got = table(p.download("btn-section"))
+    t = np.arange(25)
+    inside = ~np.isnan(H[24 - t, t])
+    assert 5 < inside.sum() < 25
+    assert (got[:, 0] == t[inside]).all()
+    assert (got[:, 3] == H[24 - t, t][inside]).all()
+
+
+def saved_array(p):
+    with p.page.expect_download() as d:
+        p.click("btn-avg-all")
+    return np.load(d.value.path())
+
+
+@pytest.mark.parametrize("old", [False, True])
+def test_every_sample_can_be_saved(browser, base_url, old):
+    """Also those of an old link, which the other program draws."""
+    from sixvertex.cftp_exact import cftp_sample
+    q = opened(browser, f"{base_url}#{OLD if old else GOOD}&average=5")
+    wait_drawn(q, "independent exact samples")
+    text = q.download("btn-avg-samples")
+    seeds = re.search(r"^# seeds: (.*)$", text, re.M).group(1).split()
+    A = saved_array(q)
+    assert A.shape == (5, 21, 21) and A.dtype == np.int16
+    w = dict(a1=1, a2=1, b1=1, b2=1, c1=2, c2=2)
+    for k, s in enumerate(seeds):
+        H = (cftp_sample(20, w, master_seed=int(s))[0] if old
+             else bits_sample(20, w, int(s))[0])
+        assert (A[k] == H).all()
+    assert np.allclose(A.mean(0), table(q.download("btn-avg-mean")))
+    q.page.close()
+
+
+def test_saving_too_much_is_refused(local_page):
+    p = local_page
+    p.click("btn-delta0")
+    p.set("average-count", 300)
+    type_over(p, "n-out", "1300")
+    p.click("btn-average")
+    p.wait_text("exact-info", "independent", timeout=120)
+    p.click("btn-avg-all")
+    assert "1.0 GB" in p.text("exact-info")
+
+
+def test_saving_right_after_a_size_change(local_page):
+    """The save is of the picture there was; the new size still arrives."""
+    p = local_page
+    average(p, 5)
+    before = table(p.download("btn-avg-mean"))
+    with p.page.expect_download() as d:
+        p.page.evaluate("""() => {
+          const n = document.getElementById('n'); n.value = 30;
+          n.dispatchEvent(new Event('input', {bubbles: true}));
+          document.getElementById('btn-avg-all').click(); }""")
+    assert np.allclose(np.load(d.value.path()).mean(0), before)
+    time.sleep(0.5)
+    assert table(p.download("btn-save-heights")).shape == (31, 31)
+    assert p.sample().startswith("exact sample")

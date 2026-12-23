@@ -582,3 +582,17 @@ output[data-for] {
 }
 output[data-for]:hover { background: rgba(232, 160, 92, 0.1); }
 output[data-for]:focus { outline: 1px solid var(--accent); background: #17120e; }
+
+.hud-probe { bottom: 0.8em; left: 0.9em; text-transform: none; color: var(--text); }
+
+#section-plot { display: block; width: 100%; margin: 0.4em 0; touch-action: pan-y; }
+#section-plot text { font: 9px var(--mono); fill: var(--text-dim); }
+#section-plot path { fill: none; stroke-linejoin: round; }
+#section-plot .axis { stroke: var(--text-dim); stroke-width: 0.6; opacity: 0.6; }
+#section-plot .sample { stroke: #e8a05c; stroke-width: 1; }
+#section-plot .mean { stroke: #55b8d6; stroke-width: 1.8; }
+#section-plot .band { fill: #55b8d6; opacity: 0.25; }
+
+/* Part of what it stands under, so not hidden with the notes on a low screen. */
+.caption { margin: 0.3em 0; font-size: 0.78em; line-height: 1.45; color: var(--text-dim); }
+input[type="range"]:disabled { opacity: 0.3; }

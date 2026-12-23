@@ -163,10 +163,9 @@
 
   // Many samples at once, one worker per spare core. onSample(k, H, info) is
   // called for each, in whatever order they finish.
-  function drawMany(n, w, seeds, method, onSample, region) {
-    method = program(method);
+  // method is the program itself, as program() gives it.
+  function drawMany({ n, w, method, edge, region }, seeds, onSample) {
     const cores = navigator.hardwareConcurrency || 2;
-    const edge = region ? null : boundary.edge;
     const pool = Math.max(1, Math.min(16, cores - 1, seeds.length));
     return new Promise((resolve, reject) => {
       const workers = [];
@@ -1340,7 +1339,9 @@
   }
 
   function downloadText(name, text) {
-    const blob = new Blob([text], { type: "text/plain" });
+    downloadBlob(name, new Blob([text], { type: "text/plain" }));
+  }
+  function downloadBlob(name, blob) {
     const url = URL.createObjectURL(blob);
     const a = document.createElement("a");
     a.href = url; a.download = name;
@@ -1727,6 +1728,126 @@
   }
   arcticCheck.addEventListener("change", () => draw());
 
+  // --- a cross section: the height along a line through the picture
+
+  const sectionCheck = document.getElementById("section-check");
+  const sectionLine = document.getElementById("section-line");
+  const sectionAt = document.getElementById("section-at");
+  const sectionPlot = document.getElementById("section-plot");
+  const sectionNote = document.getElementById("section-note");
+
+  // The line asked for: where point t = 0 .. n of it is, as [row, column].
+  function section() {
+    if (!sectionCheck.checked || !lastFrame) return null;
+    const n = lastFrame.n, at = Math.round(n * sectionAt.value / 100);
+    return {
+      row: { at: t => [at, t], name: `row ${at}` },
+      column: { at: t => [t, at], name: `column ${at}` },
+      down: { at: t => [t, t], name: "diagonal from top left" },
+      up: { at: t => [n - t, t], name: "diagonal from bottom left" },
+    }[sectionLine.value];
+  }
+
+  // Its values: [t, row, column, height], and after an average the mean and
+  // the standard deviation of a single sample there. null outside a domain.
+  function sectionValues(cut) {
+    const n = lastFrame.n;
+    return Array.from({ length: n + 1 }, (_, t) => {
+      const [i, j] = cut.at(t), k = i * (n + 1) + j;
+      if (!cornerInDomain(lastFrame, i, j)) return null;
+      return [t, i, j, lastFrame.get(i, j), ...(averages
+        ? [averages.mean[k], Math.sqrt(averages.variance[k])] : [])];
+    });
+  }
+
+  function plotSection(cut) {
+    document.getElementById("section-box").style.display = cut ? "" : "none";
+    if (!cut) return;
+    const n = lastFrame.n, values = sectionValues(cut);
+    sectionAt.disabled = !/row|column/.test(sectionLine.value);
+    const W = 240, H = 130, L = 30, B = 16, T = 6, Rt = 4;
+    const inside = values.filter(Boolean);
+    const all = inside.flatMap(v => averages
+      ? [v[3], v[4] - 2 * v[5], v[4] + 2 * v[5]] : [v[3]]);
+    const lo = all.reduce((a, b) => Math.min(a, b), Infinity);
+    const hi = all.reduce((a, b) => Math.max(a, b), -Infinity);
+    const x = t => (L + (W - L - Rt) * t / n).toFixed(1);
+    const y = h => (T + (H - T - B) * (hi - h) / (hi - lo || 1)).toFixed(1);
+    // One piece for each stretch inside the domain.
+    const runs = [[]];
+    for (const v of values)
+      if (v) runs[runs.length - 1].push(v); else runs.push([]);
+    const line = (f) => runs.filter(r => r.length).map(r =>
+      "M" + r.map(v => `${x(v[0])} ${y(f(v))}`).join("L")).join("");
+    const band = averages && runs.filter(r => r.length).map(r =>
+      "M" + [...r.map(v => `${x(v[0])} ${y(v[4] + 2 * v[5])}`),
+             ...r.map(v => `${x(v[0])} ${y(v[4] - 2 * v[5])}`).reverse()]
+        .join("L") + "Z").join("");
+    const text = (tx, ty, anchor, what) =>
+      `<text x="${tx}" y="${ty}" text-anchor="${anchor}">${what}</text>`;
+    const tick = h => String(+h.toFixed(1)).replace("-", "\u2212");
+    sectionPlot.innerHTML = !inside.length ? "" :
+      `<path d="M${L} ${T}V${H - B}H${W - Rt}" class="axis"/>` +
+      text(L - 4, T + 7, "end", tick(hi)) + text(L - 4, H - B, "end", tick(lo)) +
+      text(L, H - 4, "start", "0") + text(W - Rt, H - 4, "end", `n = ${n}`) +
+      (averages ? `<path d="${band}" class="band"/>` : "") +
+      `<path d="${line(v => v[3])}" class="sample"/>` +
+      (averages ? `<path d="${line(v => v[4])}" class="mean"/>` : "");
+    sectionPlot.setAttribute("aria-label", `height along ${cut.name}`);
+    sectionNote.textContent = `${cut.name}. ` + (averages
+      ? `Orange: one sample. Blue: mean of ${averages.count}, shaded two ` +
+        "standard deviations of a single sample either side."
+      : "Average over samples to see the mean and the spread.");
+  }
+
+  for (const el of [sectionCheck, sectionLine, sectionAt])
+    el.addEventListener("input", () => draw());
+  sectionPlot.addEventListener("pointermove", (e) => {
+    const cut = section();
+    if (!cut) return;
+    const box = sectionPlot.getBoundingClientRect(), n = lastFrame.n;
+    const t = Math.round(((e.clientX - box.left) / box.width * 240 - 30) / 206 * n);
+    const v = sectionValues(cut)[Math.max(0, Math.min(n, t))];
+    if (v) sectionNote.textContent = `[${v[1]}, ${v[2]}]: height ${v[3]}` +
+      (averages ? `, mean ${v[4].toFixed(3)}, s.d. ${v[5].toFixed(3)}` : "");
+  });
+  document.getElementById("btn-section").addEventListener("click", () => {
+    const cut = section();
+    if (!cut) return;
+    const lines = [`vertsix height along ${cut.name}, n = ${lastFrame.n}`,
+                   ...describeShown()];
+    if (averages) lines.push(`mean and standard deviation of one sample, ` +
+                             `from ${averages.count} exact samples`);
+    lines.push("columns: position, row, column, height" +
+               (averages ? ", mean, sd" : ""));
+    downloadText(`vertsix_section_n${lastFrame.n}.txt`,
+      lines.map(l => `# ${l}\n`).join("") +
+      sectionValues(cut).filter(Boolean).map(v => v.join("\t")).join("\n") + "\n");
+  });
+
+  // --- what is under the pointer, indexed as in the exported tables
+
+  const probe = document.getElementById("hud-probe");
+  function showProbe(e) {
+    const p = cssPos(e), f = lastFrame;
+    const X = camera.x + p.x / camera.scale, Y = camera.y + p.y / camera.scale;
+    const i = Math.floor(Y), j = Math.floor(X);
+    const fb = f && i >= 0 && j >= 0 && i < f.n && j < f.n
+      ? faceBits(f, i, j) : null;
+    if (!fb) { probe.textContent = ""; return; }
+    // the nearest corner of this face, which has a height
+    const I = Math.round(Y), J = Math.round(X), k = I * (f.n + 1) + J;
+    probe.textContent =
+      `vertex [${i}, ${j}] ${classifyBits(fb.l, fb.t, fb.b, fb.r)}` +
+      (averages ? `, c density ${averages.cDensity[i * f.n + j].toFixed(3)}` : "") +
+      ` \u00b7 height [${I}, ${J}] = ${f.get(I, J)}` +
+      (averages ? `, mean ${averages.mean[k].toFixed(3)}, s.d. ` +
+                  Math.sqrt(averages.variance[k]).toFixed(3) : "");
+  }
+  canvas.addEventListener("pointermove", showProbe);
+  canvas.addEventListener("pointerdown", showProbe);
+  canvas.addEventListener("pointerleave", () => { probe.textContent = ""; });
+
   function draw() {
     if (!lastFrame) return;
     try {
@@ -1755,7 +1876,20 @@
           ctx.stroke();
         }
       }
+      const cut = section();
+      if (cut) {
+        const [i0, j0] = cut.at(0), [i1, j1] = cut.at(n);
+        for (const [colour, width] of [["#000000", 3.5], ["#ffffff", 1.3]]) {
+          ctx.beginPath();
+          ctx.moveTo(j0, i0);
+          ctx.lineTo(j1, i1);
+          ctx.strokeStyle = colour;
+          ctx.lineWidth = width * dpr / s;
+          ctx.stroke();
+        }
+      }
       ctx.setTransform(1, 0, 0, 1, 0, 0);
+      plotSection(cut);
     } catch (err) {
       dlog(`DRAW ERROR: ${err.message}`);
     }
@@ -2856,7 +2990,9 @@
       const seed = currentSeed() !== null ? currentSeed()
         : crypto.getRandomValues(new Uint32Array(1))[0] >>> 1;
       const seeds = runSeeds(seed, count);
-      await drawMany(n, w, seeds, method, (k, H, info) => {
+      const job = { n, w, method: program(method), region,
+                    edge: region ? null : boundary.edge };
+      await drawMany(job, seeds, (k, H, info) => {
         for (let i = 0; i < N; i++) { sum[i] += H[i]; sumSq[i] += H[i] * H[i]; }
         samples[k] = [...countTypes(H, n, cAt, cells),
                       centreInside ? H[centre] : NaN];
@@ -2867,7 +3003,7 @@
         exactInfo.textContent = `still running in this browser: ${done} of ` +
           `${count} samples, about ${left < 90 ? Math.ceil(left) + " s"
             : Math.ceil(left / 60) + " min"} left`;
-      }, region);
+      });
       if (paramGen !== requestedGen) {
         exactInfo.textContent =
           "discarded: the chain was reset or its parameters changed";
@@ -2878,7 +3014,7 @@
       if (domain) acceptDomain(shownFrame, w, domain, count);
       else acceptExact(shownFrame, w, requestedGen, "this browser", count);
       setAverages({
-        n, count, seeds, samples, cells,
+        n, count, seeds, samples, cells, job,
         inside: (i, j) => cornerInDomain(shownFrame, i, j),
         mean: sum.map(x => x / count),
         variance: sumSq.map((x, i) =>
@@ -2955,6 +3091,54 @@
         `vertsix_${name}_n${averages.n}_N${averages.count}.txt`,
         averageTable(what));
     });
+
+  // Every sample of the average, drawn again from its seed, as one numpy
+  // array of 16-bit heights: numpy.load(...)[k] is sample k.
+  const MOST_BYTES = 1e9;
+  const btnAvgAll = document.getElementById("btn-avg-all");
+  btnAvgAll.addEventListener("click", async () => {
+    if (exactInFlight || !averages) return;
+    const { n, count, seeds, job } = averages, size = n + 1;
+    if (2 * count * size * size > MOST_BYTES) {
+      exactInfo.textContent = `all ${count} samples would take ` +
+        `${(2 * count * size * size / 1e9).toFixed(1)} GB; average fewer than ` +
+        `${Math.floor(MOST_BYTES / (2 * size * size)) + 1} to save them`;
+      return;
+    }
+    exactInFlight = true;
+    btnAvgAll.disabled = true;
+    btnStop.style.display = "";
+    try {
+      const all = new Array(count);
+      let done = 0;
+      await drawMany(job, seeds, (k, H) => {
+        all[k] = H;
+        btnAvgAll.textContent = `drawing again... ${++done} of ${count}`;
+      });
+      // The .npy format, version 1: magic, length of the header, and the
+      // header, padded so that the data starts at a multiple of 64.
+      const dict = "{'descr': '<i2', 'fortran_order': False, " +
+                   `'shape': (${count}, ${size}, ${size}), }`;
+      const length = Math.ceil((dict.length + 11) / 64) * 64 - 10;
+      const head = new Uint8Array(10 + length);
+      head.set([0x93, 78, 85, 77, 80, 89, 1, 0, length & 255, length >> 8]);
+      head.set(new TextEncoder().encode(dict.padEnd(length - 1) + "\n"), 10);
+      downloadBlob(`vertsix_samples_n${n}_N${count}.npy`,
+                   new Blob([head, ...all]));
+      exactInfo.textContent = `saved ${count} samples: numpy.load gives heights ` +
+        `[sample, row, column]` + (averages && averages.cells
+          ? ", 0 outside the domain" : "");
+    } catch (err) {
+      exactInfo.textContent = err.stopped ? `saving ${err.message}`
+        : `saving failed: ${err.message}`;
+    } finally {
+      exactInFlight = false;
+      btnAvgAll.disabled = false;
+      btnAvgAll.textContent = "save every sample (.npy)";
+      btnStop.style.display = "none";
+      updateDeltaDisplay();
+    }
+  });
 
   btnStop.addEventListener("click", () => stopLocal("stopped"));
 

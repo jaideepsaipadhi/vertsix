@@ -4165,6 +4165,10 @@ def test_every_server_sample_cancels_the_pending_lattice_rebuild():
         hits = [m.start() for m in re.finditer(pat, src)]
         assert hits, f"entry point {pat!r} is gone; update this test"
         for pos in hits:
+            if "btnAvgAll" in src[pos:pos + 80]:
+                # Saves samples and installs none. Cancelling would leave the
+                # old lattice on screen under a slider that says another size.
+                continue
             found += 1
             window = src[max(0, pos - 400):pos + 400]
             assert "cancelPendingRebuild()" in window, (

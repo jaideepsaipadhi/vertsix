@@ -472,6 +472,14 @@ coupling from the past is offered up to 1024. "set Δ" scales c1 and c2 together
 to any Δ the other weights allow. An SVG of a raster view is made from the
 raster on the screen, as rectangles up to n = 512 and as an image above.
 
+**Reading numbers.** The pointer shows the vertex type and nearest height, and
+after an average the c density, mean and standard deviation there, indexed as
+in the exported tables. "show a cross section" plots the height along a row, a
+column or a diagonal, with the mean and two standard deviations of a single
+sample after an average, and saves it as text. "save every sample (.npy)" gives
+all the heights of an average as one array, `numpy.load(f)[k, i, j]`, up to
+1 GB; the samples are drawn again from their seeds.
+
 After editing any of the C, run `wasm/build.sh` (clang and wasm-ld) and raise
 `LOCAL_VERSION` in `static/draw.js`. A test fails if the build is stale.
 
