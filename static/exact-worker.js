@@ -505,29 +505,23 @@ function drawSequential(x, { n, w, edge }, seed) {
 }
 
 // --- the stochastic model: one pass, vertex by vertex ----------------------
-// sixvertex/stochastic.py, restated. h[i][j] enters vertex (i, j) from the
-// left and v[i][j] from below; row 0 is the bottom. H has row 0 at the top.
+// wasm/stochastic.c, which is sixvertex/stochastic.py restated. h[i][j] enters
+// vertex (i, j) from the left and v[i][j] from below; row 0 is the bottom. H
+// has the top row of the picture first.
 function drawStochastic(x, { n, w }, seed) {
   if (!(w.b1 > 0 && w.b1 < 1 && w.b2 > 0 && w.b2 < 1))
     throw new Error("b1 and b2 must lie strictly between 0 and 1");
-  const u = uniforms(x, seed, n * n), size = n + 1;
-  const h = new Uint8Array(n * size), v = new Uint8Array(size * n);
-  let at = 0;
-  for (let i = 0; i < n; i++) {
-    h[i * size] = 1;
-    for (let j = 0; j < n; j++) {
-      const a = h[i * size + j], b = v[i * n + j];
-      let out = a;                        // both or neither: straight through
-      if (a !== b) out = u[at++] < (a ? w.b1 : w.b2) ? a : b;
-      h[i * size + j + 1] = out;
-      v[(i + 1) * n + j] = a + b - out;
-    }
-  }
-  const H = new Int16Array(size * size);
-  for (let i = 0; i < n; i++)
-    for (let j = 0; j <= n; j++)
-      H[(n - 1 - i) * size + j] = H[(n - i) * size + j] + h[i * size + j];
-  return { H, h, v, info: { method: "stochastic-sequential" } };
+  const size = n + 1, words = seedWords(seed);
+  x.vt_reset();
+  const sd = need(x.vt_alloc(4 * words.length));
+  const h = need(x.vt_alloc(n * size)), v = need(x.vt_alloc(size * n));
+  const H = need(x.vt_alloc(2 * size * size));
+  new Uint32Array(x.memory.buffer, sd, words.length).set(words);
+  x.vt_stochastic(n, w.b1, w.b2, sd, words.length, h, v, H);
+  const copy = (T, at, length) => new T(x.memory.buffer, at, length).slice();
+  return { H: copy(Int16Array, H, size * size), h: copy(Uint8Array, h, n * size),
+           v: copy(Uint8Array, v, size * n),
+           info: { method: "stochastic-sequential" } };
 }
 
 function draw(x, job, progress) {
@@ -565,6 +559,72 @@ function runSeeds(seed, count) {
 
 // Vertex counts of one DWBC sample, [a1, a2, b1, b2, c1, c2], and, if cAt is
 // given, a tally of where the c vertices are.
+// Vertices on the diagonal from the top left corner before the first that is
+// not of the corner's type: where the frozen corner ends.
+function frozenDiagonal(H, n) {
+  const size = n + 1;
+  const same = (k) => {
+    const at = k * size + k, h = H[at];
+    return H[at + 1] - h === H[1] - H[0] && H[at + size] - h === H[size] - H[0] &&
+           H[at + size + 1] - h === H[size + 1] - H[0];
+  };
+  let k = 1;
+  while (k < n && same(k)) k++;
+  return k;
+}
+
+// Samples added up as an average needs them, by wasm/tally.c. The sums live in
+// the module's memory, below what each sample uses and gives up again.
+class Tally {
+  constructor(x, job) {
+    const { n, region } = this.job = job, N = (n + 1) * (n + 1);
+    this.x = x;
+    x.vt_keep(0);
+    x.vt_reset();
+    this.sum = need(x.vt_alloc(8 * N));
+    this.sumSq = need(x.vt_alloc(8 * N));
+    this.cAt = need(x.vt_alloc(4 * n * n));
+    this.H = need(x.vt_alloc(2 * N));
+    this.types = need(x.vt_alloc(24));
+    this.cells = region ? need(x.vt_alloc(n * n)) : 0;
+    x.vt_keep(1);
+    this.view(Float64Array, this.sum, N).fill(0);
+    this.view(Float64Array, this.sumSq, N).fill(0);
+    this.view(Int32Array, this.cAt, n * n).fill(0);
+    if (region) this.view(Uint8Array, this.cells, n * n).set(region.cells);
+    const m = n >> 1;                       // is the centre in the domain?
+    this.centre = !region || [0, 1].some(a => [0, 1].some(b =>
+      region.cells[(m - a) * n + m - b]));
+  }
+  // The memory moves when it grows, so a view is good for one use.
+  view(T, at, length) { return new T(this.x.memory.buffer, at, length); }
+
+  // Returns the sample, and its row of the per-sample table: vertices of each
+  // type, height at the centre, frozen stretch, height at the far corner.
+  add(seed) {
+    const { n, method, region, edge } = this.job, size = n + 1;
+    const stochastic = method === "stochastic";
+    const got = draw(this.x, { ...this.job, seed }), H = got.H;
+    this.view(Int16Array, this.H, size * size).set(H);
+    this.x.vt_tally(this.H, n, stochastic ? 1 : 0, this.cells, this.sum,
+                    this.sumSq, this.cAt, this.types);
+    return { got, row: [
+      ...this.view(Int32Array, this.types, 6),
+      this.centre ? H[(n >> 1) * size + (n >> 1)] : NaN,
+      stochastic || region || edge ? NaN : frozenDiagonal(H, n),
+      stochastic ? H[n] : NaN] };
+  }
+
+  close() {
+    const { n } = this.job, N = (n + 1) * (n + 1);
+    const out = { sum: this.view(Float64Array, this.sum, N).slice(),
+                  sumSq: this.view(Float64Array, this.sumSq, N).slice(),
+                  cAt: this.view(Int32Array, this.cAt, n * n).slice() };
+    this.x.vt_keep(0);
+    return out;
+  }
+}
+
 function countTypes(H, n, cAt, cells, stochastic) {
   const size = n + 1, tally = new Int32Array(16);
   for (let i = 0; i < n; i++) {
@@ -589,15 +649,41 @@ function countTypes(H, n, cAt, cells, stochastic) {
 
 if (typeof self !== "undefined" && typeof window === "undefined") {
   let ready = null;                   // kept, so one worker can draw many
-  self.onmessage = async (e) => {
+  let tally = null;
+  const answer = async (e) => {
     try {
       const progress = p => self.postMessage({ progress: p });
       if (!ready) ready = WebAssembly.instantiate(e.data.module, {});
       const { exports } = await ready;
+      if (e.data.tally === "open") {
+        tally = new Tally(exports, e.data);
+        return;
+      }
+      if (e.data.tally === "add") {
+        const rows = [];
+        let first;
+        e.data.seeds.forEach((seed, k) => {
+          const { got, row } = tally.add(seed);
+          rows.push(row);
+          if (e.data.from + k === 0) first = got;
+        });
+        self.postMessage({ added: rows, first });
+        return;
+      }
+      if (e.data.tally === "close") {
+        const closed = tally.close();
+        tally = null;
+        self.postMessage({ closed }, Object.values(closed).map(a => a.buffer));
+        return;
+      }
       const got = draw(exports, e.data, progress);
       self.postMessage({ done: got }, [got.H.buffer]);
     } catch (err) {
       self.postMessage({ error: err.message });
     }
   };
+  // One at a time: the first message waits for the module, the next must not
+  // overtake it.
+  let queue = Promise.resolve();
+  self.onmessage = (e) => { queue = queue.then(() => answer(e)); };
 }

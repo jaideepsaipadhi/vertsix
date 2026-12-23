@@ -381,7 +381,10 @@ can be redrawn in Python. The seeds are 128-bit and derived from the one in
 the box: consecutive seeds bias the shuffling sampler, and a chi-squared test
 against all 42 configurations at n = 4 fails with them and passes with these.
 A stopped run is discarded rather than averaged as far as it got, because CFTP
-is slower for some samples than others. On two cores, 200 samples at n = 64,
+is slower for some samples than others. Each worker adds up its own share of
+the samples in C (`wasm/tally.c`) and the shares are added at the end; the
+sums are of integers and exact, so the result does not depend on the number of
+cores. On two cores, 200 samples at n = 64,
 a = b = c take 0.6 s and 2000 take 6 s; 200 at n = 128 take 8 s.
 
 **Checked against the Izergin-Korepin determinant.** With a = b = 1 the exact
@@ -480,9 +483,23 @@ n = 50, 100, 200, 400, with limit (sqrt(1 - b2) - sqrt(1 - b1))^2 / (b1 - b2)
 = 1/3 (Borodin, Corwin and Gorin), and its standard deviation grows with
 exponents 0.32, 0.28, 0.32 per doubling, where 1/3 is expected.
 
+**Histograms.** Under an average, the samples' own values are plotted: the
+number of c vertices, the height at the centre, the length of the frozen
+stretch along the diagonal from the top left corner, and in the stochastic
+model the height at the top right corner. The last two are drawn with a normal
+curve and the Tracy-Widom (GUE) curve, both at the samples' mean and standard
+deviation, so only the shape is compared. The curve is computed in
+`experiments/tracy_widom.py`. The limit is a theorem for the edge at Δ = 0
+(Johansson) and for the stochastic corner (Borodin, Corwin and Gorin); at
+other Δ the page draws the curve and claims nothing. Convergence is slow: with
+2000 samples the skewness is -0.204 ± 0.055 at the Δ = 0 edge, n = 200, and
+-0.134 ± 0.055 at the stochastic corner, n = 150, against -0.224 in the limit.
+Both are among the examples and take 1.3 s and 1.2 s on two cores.
+
 **Examples.** The list at the top of the panel holds ordinary links, in
 `static/index.html`; a test opens each. "copy link" also carries the view, the
-arctic curve and the cross section (`view`, `arctic`, `section`), which are not
+arctic curve, the cross section and the histogram (`view`, `arctic`,
+`section`, `histogram`), which are not
 part of the picture, so the links inside exported files leave them out.
 
 **Reading numbers.** The pointer shows the vertex type and nearest height, and

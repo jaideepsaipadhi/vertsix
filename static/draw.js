@@ -85,7 +85,7 @@
   // seed gives the same sample in either place. The server remains for
   // browsers that cannot run this; with one that can, the page needs no server
   // at all, only its files.
-  const LOCAL_VERSION = "9";            // bump with exact.wasm or the worker
+  const LOCAL_VERSION = "10";            // bump with exact.wasm or the worker
   const LOCAL_MAX_CFTP_N = 1024, LOCAL_MAX_AZTEC_N = 2048;
   let localModule = null;
   const localJobs = new Set();
@@ -189,7 +189,7 @@
         worker.onmessage = ({ data }) => {
           if (data.error) return job.end(reject, new Error(data.error));
           if (!data.done) return;
-          onSample(k, data.done.H, data.done.info, data.done);
+          onSample(k, data.done.H);
           if (++finished === seeds.length) return job.end(resolve);
           give();
         };
@@ -197,6 +197,71 @@
           e.preventDefault();
           job.end(reject, new Error(e.message || "the sampler did not start"));
         };
+        give();
+      }
+    });
+  }
+
+  // The same samples, but only what an average needs of them: every worker
+  // adds up its own share (Tally in exact-worker.js) and the shares are added
+  // here. The sums are of integers and exact, so how the seeds were shared
+  // out does not show.
+  function tallyMany(job, seeds, onSome) {
+    const { n, region } = job, N = (n + 1) * (n + 1);
+    const cores = navigator.hardwareConcurrency || 2;
+    // each worker holds sums of its own: at n = 2048, some 100 MB
+    const pool = Math.max(1, Math.min(16, cores - 1, seeds.length,
+                                      Math.floor(6e8 / (24 * N))));
+    return new Promise((resolve, reject) => {
+      const workers = [], samples = new Array(seeds.length);
+      let first = null, total = null, next = 0, closed = 0;
+      const local = { end(settle, value) {
+        workers.forEach(x => returnWorker(x, settle === resolve));
+        localJobs.delete(local);
+        settle(value);
+      }, reject };
+      localJobs.add(local);
+      for (let p = 0; p < pool; p++) {
+        const worker = takeWorker();
+        workers.push(worker);
+        let size = 1, from = 0, began = 0;
+        const give = () => {
+          if (next >= seeds.length)
+            return worker.postMessage({ module: localModule, tally: "close" });
+          // About a tenth of a second at a time, and small shares at the end,
+          // so that all finish together.
+          from = next;
+          const take = Math.min(size, Math.ceil((seeds.length - next) / (2 * pool)));
+          next += take;
+          began = performance.now();
+          worker.postMessage({ module: localModule, tally: "add", from,
+                               seeds: seeds.slice(from, next) });
+        };
+        worker.onmessage = ({ data }) => {
+          if (data.error) return local.end(reject, new Error(data.error));
+          if (data.added) {
+            data.added.forEach((r, k) => { samples[from + k] = r; });
+            if (data.first) first = data.first;
+            const ms = performance.now() - began, did = data.added.length;
+            size = Math.max(1, Math.min(4 * size, Math.round(did * 100 / ms)));
+            onSome(did);
+            return give();
+          }
+          if (data.closed) {
+            if (!total) total = data.closed;
+            else for (const key of ["sum", "sumSq", "cAt"]) {
+              const a = total[key], b = data.closed[key];
+              for (let i = 0; i < a.length; i++) a[i] += b[i];
+            }
+            if (++closed === pool)
+              local.end(resolve, { first, samples, ...total });
+          }
+        };
+        worker.onerror = (e) => {
+          e.preventDefault();
+          local.end(reject, new Error(e.message || "the sampler did not start"));
+        };
+        worker.postMessage({ module: localModule, tally: "open", ...job });
         give();
       }
     });
@@ -257,6 +322,7 @@
     }
     const box = document.getElementById("average-results");
     if (box) box.style.display = a ? "" : "none";
+    if (a) drawHistogram();
     if (!a && viewMode.value in AVERAGE_VIEWS) viewMode.value = "height";
   }
 
@@ -1469,7 +1535,7 @@
 
   // How the picture is looked at, which a copied link also carries. Not part
   // of what the picture is: the link in an exported file leaves it out.
-  const VIEW_KEYS = ["view", "arctic", "section"];
+  const VIEW_KEYS = ["view", "arctic", "section", "histogram"];
   function viewPart() {
     const q = new URLSearchParams();
     if (viewMode.value !== "height") q.set("view", viewMode.value);
@@ -1477,6 +1543,8 @@
     if (sectionCheck.checked)
       q.set("section", sectionLine.value + (sectionAt.disabled ? ""
                                             : `:${sectionAt.value}`));
+    const of = document.getElementById("histogram-of").value;
+    if (averages && of !== "c") q.set("histogram", of);
     return q.toString() ? "&" + q : "";
   }
 
@@ -1502,6 +1570,12 @@
     vertex6Legend.style.display = viewMode.value === "vertex6" ? "block" : "none";
     arcticCheck.checked = q.get("arctic") === "1";
     const [line, at] = (q.get("section") || "").split(":");
+    if (averages && q.has("histogram")) {
+      const of = document.getElementById("histogram-of");
+      of.value = [...of.options].some(o => o.value === q.get("histogram") &&
+                                           !o.disabled) ? q.get("histogram") : "c";
+      drawHistogram();
+    }
     sectionCheck.checked = [...sectionLine.options].some(o => o.value === line);
     if (sectionCheck.checked) {
       sectionLine.value = line;
@@ -3061,26 +3135,15 @@
     btnStop.style.display = "";
     hudStatus.textContent = "averaging (this browser)...";
     const requestedGen = paramGen, startTime = Date.now();
-    const size = n + 1, N = size * size;
-    // Sums of integers, so exact, and the same whatever order samples finish.
-    const sum = new Float64Array(N), sumSq = new Float64Array(N);
-    const cAt = new Float64Array(n * n), samples = [];
-    const centre = (n >> 1) * size + (n >> 1);
-    const centreInside = !cells || [0, 1].some(a => [0, 1].some(b =>
-      cells[((n >> 1) - a) * n + (n >> 1) - b]));
-    let first = null, done = 0;
+    let done = 0;
     try {
       const seed = currentSeed() !== null ? currentSeed()
         : crypto.getRandomValues(new Uint32Array(1))[0] >>> 1;
       const seeds = runSeeds(seed, count);
       const job = { n, w, method: program(method), region,
                     edge: region || stoch ? null : boundary.edge };
-      await drawMany(job, seeds, (k, H, info, whole) => {
-        for (let i = 0; i < N; i++) { sum[i] += H[i]; sumSq[i] += H[i] * H[i]; }
-        samples[k] = [...countTypes(H, n, cAt, cells, stoch),
-                      centreInside ? H[centre] : NaN];
-        if (k === 0) first = whole;
-        done++;
+      const { first, samples, sum, sumSq, cAt } = await tallyMany(job, seeds, (some) => {
+        done += some;
         const left = (Date.now() - startTime) / done * (count - done) / 1000;
         btnAverage.textContent = `averaging... ${done} of ${count}`;
         exactInfo.textContent = `still running in this browser: ${done} of ` +
@@ -3103,7 +3166,7 @@
         mean: sum.map(x => x / count),
         variance: sumSq.map((x, i) =>
           (x - sum[i] * sum[i] / count) / (count - 1)),
-        cDensity: cAt.map(x => x / count),
+        cDensity: Float64Array.from(cAt, x => x / count),
       });
       viewMode.value = "avg-c";
       vertex6Legend.style.display = "none";
@@ -3135,6 +3198,88 @@
     }
   });
 
+  // --- how a quantity is distributed over the samples of an average
+
+  const histogramOf = document.getElementById("histogram-of");
+  const histogramPlot = document.getElementById("histogram-plot");
+  const histogramNote = document.getElementById("histogram-note");
+  // Fluctuations of the last two are Tracy-Widom in the limit, long tail to
+  // the left: of the edge at Delta = 0 by Johansson, and of the corner height
+  // for b1 > b2 by Borodin, Corwin and Gorin. The edge at other Delta is not
+  // proved, so far as this page knows.
+  const QUANTITIES = {
+    c: { of: r => r[4] + r[5] },
+    centre: { of: r => r[6] },
+    edge: { of: r => r[7], tracyWidom: () => true,
+            proved: w => Math.abs(w.a1 * w.a2 + w.b1 * w.b2 - w.c1 * w.c2)
+                         < 1e-9 * w.c1 * w.c2 },
+    corner: { of: r => r[8], tracyWidom: w => w.b1 > w.b2 },
+  };
+
+  function drawHistogram() {
+    if (!averages) return;
+    const { samples, job } = averages;
+    const has = (q) => samples.every(r => !Number.isNaN(QUANTITIES[q].of(r)));
+    for (const o of histogramOf.options) o.disabled = o.hidden = !has(o.value);
+    if (!has(histogramOf.value)) histogramOf.value = "c";
+    const quantity = QUANTITIES[histogramOf.value];
+    const v = samples.map(quantity.of), N = v.length;
+    const mean = v.reduce((a, b) => a + b, 0) / N;
+    const moment = (k) => v.reduce((a, b) => a + (b - mean) ** k, 0) / N;
+    const sd = Math.sqrt(moment(2));
+    const lo = v.reduce((a, b) => Math.min(a, b)), hi = v.reduce((a, b) => Math.max(a, b));
+    if (lo === hi) {
+      histogramPlot.innerHTML = "";
+      histogramNote.textContent = `${lo} in every sample`;
+      return;
+    }
+    // One bar for each value it can take, or for a few of them if many.
+    const gcd = (a, b) => (b ? gcd(b, a % b) : a);
+    const step = v.reduce((g, x) => gcd(g, x - lo), 0);
+    const per = Math.ceil(((hi - lo) / step + 1) / 45), width = step * per;
+    const bars = new Array(Math.floor((hi - lo) / width) + 1).fill(0);
+    for (const x of v) bars[Math.floor((x - lo) / width)]++;
+    // The bar for the values lo .. lo + width - step is centred on them.
+    const left = lo - step / 2, right = left + bars.length * width;
+    const tw = quantity.tracyWidom && quantity.tracyWidom(job.w);
+    const normal = (z) => Math.exp(-z * z / 2) / Math.sqrt(2 * Math.PI);
+    const tracy = (z) => {                        // mirrored: tail to the left
+      const t = (4 - z) * 10, k = Math.floor(t);
+      return k < 0 || k >= 80 ? 0
+        : TRACY_WIDOM[k] + (t - k) * (TRACY_WIDOM[k + 1] - TRACY_WIDOM[k]);
+    };
+    const W = 240, H = 120, B = 16, T = 4;
+    const top = 1.08 * Math.max(...bars, N * width / sd * (tw ? 0.42 : 0.4));
+    const x = (a) => (4 + (W - 8) * (a - left) / (right - left)).toFixed(1);
+    const y = (c) => (T + (H - T - B) * (1 - c / top)).toFixed(1);
+    const curve = (f) => "M" + Array.from({ length: 121 }, (_, k) => {
+      const a = left + (right - left) * k / 120;
+      return `${x(a)} ${y(N * width / sd * f((a - mean) / sd))}`; }).join("L");
+    histogramPlot.innerHTML = bars.map((c, k) => {
+      const a = lo + k * width, b = a + width - step;
+      return `<rect x="${x(left + k * width)}" y="${y(c)}" ` +
+        `width="${((W - 8) / bars.length * 0.88).toFixed(2)}" ` +
+        `height="${(y(0) - y(c)).toFixed(1)}" class="bar"><title>` +
+        `${a}${b > a ? ` to ${b}` : ""}: ${c} samples</title></rect>`;
+    }).join("") + `<path d="M4 ${H - B}H${W - 4}" class="axis"/>` +
+      `<path d="${curve(normal)}" class="normal"/>` +
+      (tw ? `<path d="${curve(tracy)}" class="mean"/>` : "") +
+      `<text x="4" y="${H - 4}">${lo}</text>` +
+      `<text x="${W - 4}" y="${H - 4}" text-anchor="end">${hi}</text>`;
+    const skew = sd ** -3 * moment(3);
+    const num = (a, d) => a.toFixed(d).replace("-", "\u2212");
+    histogramNote.textContent =
+      `mean ${num(mean, 2)}, s.d. ${(sd * Math.sqrt(N / (N - 1))).toFixed(2)}, ` +
+      `skewness ${num(skew, 3)} \u00b1 ${Math.sqrt(6 / N).toFixed(3)}. ` +
+      "Dashed: normal, with the same mean and s.d." +
+      (tw ? ` Blue: Tracy\u2013Widom (GUE), skewness ` +
+            `${num(-TRACY_WIDOM_SKEWNESS, 3)}, ` +
+            (!quantity.proved || quantity.proved(job.w)
+              ? "the limit as n grows."
+              : "the proved limit at \u0394 = 0, here only for comparison.") : "");
+  }
+  histogramOf.addEventListener("input", drawHistogram);
+
   function averageTable(what) {
     const { n, seeds, samples } = averages;
     const lines = [`vertsix ${what}, n = ${n}`, ...describeShown()];
@@ -3142,7 +3287,10 @@
     if (what === "per-sample statistics") {
       lines.push(
         "columns: a1 a2 b1 b2 c1 c2 (numbers of vertices), " +
-        `height at corner (${n >> 1}, ${n >> 1})`,
+        `height at corner (${n >> 1}, ${n >> 1}), length of the frozen ` +
+        "stretch (domain wall only: how many vertices [0, 0], [1, 1], ... " +
+        "are of one type before the first that is not), height at the top " +
+        "right corner (stochastic model only)",
         "row k is the sample with the k-th seed below" +
         (shown.method.startsWith("sequential") && n > MAX_EXACT_N ? ""
           : "; the Python package draws the same one with that seed"),

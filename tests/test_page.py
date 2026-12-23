@@ -1804,3 +1804,100 @@ def test_b1_is_described_as_what_it_is(local_page):
     # the c's among those met alone from the left turned up
     shares = sorted([b1 / (b1 + c) for c in (c1, c2)], key=lambda x: abs(x - .9))
     assert abs(shares[0] - .9) < .02
+
+
+# --- distributions ------------------------------------------------------------
+
+def bars(p):
+    return [(int(a), int(b or a), int(c)) for a, b, c in p.page.evaluate("""() =>
+      [...document.querySelectorAll('#histogram-plot title')].map(t =>
+        t.textContent.match(/^(-?\\d+)(?: to (-?\\d+))?: (\\d+)/).slice(1))""")]
+
+
+def frozen(H):
+    types = types_of(H).astype(int)
+    d = np.diag(types)
+    other = np.flatnonzero(d != d[0])
+    return other[0] if len(other) else len(d)
+
+
+def test_histograms_count_the_samples(local_page):
+    from scipy import stats
+    p = local_page
+    average(p, 60)
+    A = saved_array(p).astype(int)
+    per = table(p.download("btn-avg-samples"))
+    want = {"c": per[:, 4] + per[:, 5], "centre": A[:, 10, 10],
+            "edge": np.array([frozen(H) for H in A])}
+    assert (per[:, 7] == want["edge"]).all() and np.isnan(per[:, 8]).all()
+    for name, v in want.items():
+        p.page.select_option("#histogram-of", name)
+        got = bars(p)
+        assert sum(c for *_, c in got) == 60
+        for a, b, c in got:
+            assert ((v >= a) & (v <= b)).sum() == c, name
+        note = p.text("histogram-note").replace("\u2212", "-")
+        skew = float(re.search(r"skewness ([-.\d]+)", note).group(1))
+        assert abs(skew - stats.skew(v)) < .00051
+        assert f"mean {v.mean():.2f}, s.d. {v.std(ddof=1):.2f}" in note
+        assert ("Tracy" in note) == (name == "edge")
+        assert ("only for comparison" in note) == (name == "edge")  # not Delta = 0
+    assert p.page.evaluate(
+        "document.querySelector('#histogram-of [value=corner]').disabled")
+
+
+def test_the_stochastic_corner_height(local_page):
+    p = local_page
+    average_stochastic(p, 50, b1=.8, b2=.2)
+    p.page.select_option("#histogram-of", "corner")
+    v = saved_array(p)[:, 0, 20]
+    assert (table(p.download("btn-avg-samples"))[:, 8] == v).all()
+    assert sum(c for *_, c in bars(p)) == 50
+    assert "Tracy" in p.text("histogram-note")
+    average_stochastic(p, 5, b1=.3, b2=.6)       # no fan there, no such law
+    p.page.select_option("#histogram-of", "corner")
+    assert "Tracy" not in p.text("histogram-note")
+
+
+def test_the_tracy_widom_table():
+    """The file against the determinant it comes from, and that against the
+    known mean, variance and skewness."""
+    pytest.importorskip("scipy")
+    here = pathlib.Path(__file__).parent.parent
+    sys.path.insert(0, str(here / "experiments"))
+    from tracy_widom import density
+    q = np.array(re.findall(r"\d\.\d{6}",
+                            (here / "static" / "tracy-widom.js").read_text()), float)
+    assert len(q) == 81
+    mean, sd = -1.7710868074, .8131947928 ** .5
+    for k in range(0, 81, 5):
+        assert abs(q[k] - sd * density(mean + sd * (k - 40) / 10)) < 1e-6
+    x = np.arange(-9, 6, .05)
+    f = np.array([density(t) for t in x]) * .05
+    assert abs((f * x).sum() - mean) < 1e-7
+    assert abs((f * (x - mean) ** 2).sum() - sd ** 2) < 1e-7
+    assert abs((f * (x - mean) ** 3).sum() / sd ** 3 - .2240842) < 1e-6
+
+
+def test_a_link_carries_the_histogram(browser, base_url):
+    q = opened(browser, f"{base_url}#{GOOD}&average=20&view=avg-c&histogram=edge")
+    wait_drawn(q, "independent exact samples")
+    q.page.wait_for_function(
+        "document.getElementById('histogram-of').value === 'edge'")
+    assert "Tracy" in q.text("histogram-note")
+    q.page.evaluate("""() => {
+        navigator.clipboard.writeText = () => Promise.reject(); }""")
+    q.click("btn-link")
+    time.sleep(0.2)
+    assert q.text("link-out").endswith("&view=avg-c&histogram=edge")
+    q.page.close()
+
+
+def test_the_edge_law_is_claimed_at_delta_zero_only(local_page):
+    p = local_page
+    p.page.select_option("#examples", index=9)
+    p.page.wait_for_function(
+        "/limit/.test(document.getElementById('histogram-note').textContent)",
+        timeout=90000)
+    note = p.text("histogram-note")
+    assert "the limit as n grows" in note and "comparison" not in note

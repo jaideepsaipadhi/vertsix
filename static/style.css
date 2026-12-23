@@ -321,7 +321,7 @@ main {
   font-weight: 600;
 }
 
-.field select {
+select {
   width: 100%;
   background: var(--bg);
   color: var(--accent);
@@ -484,7 +484,7 @@ button.exact:disabled {
     font-size: 0.95em;
   }
 
-  .field select {
+  select {
     min-height: 44px;
   }
 
@@ -585,12 +585,12 @@ output[data-for]:focus { outline: 1px solid var(--accent); background: #17120e; 
 
 .hud-probe { bottom: 0.8em; left: 0.9em; text-transform: none; color: var(--text); }
 
-#section-plot { display: block; width: 100%; margin: 0.4em 0; touch-action: pan-y; }
-#section-plot text { font: 9px var(--mono); fill: var(--text-dim); }
-#section-plot path { fill: none; stroke-linejoin: round; }
-#section-plot .axis { stroke: var(--text-dim); stroke-width: 0.6; opacity: 0.6; }
+#section-plot, #histogram-plot { display: block; width: 100%; margin: 0.4em 0; touch-action: pan-y; }
+#section-plot text, #histogram-plot text { font: 9px var(--mono); fill: var(--text-dim); }
+#section-plot path, #histogram-plot path { fill: none; stroke-linejoin: round; }
+#section-plot .axis, #histogram-plot .axis { stroke: var(--text-dim); stroke-width: 0.6; opacity: 0.6; }
 #section-plot .sample { stroke: #e8a05c; stroke-width: 1; }
-#section-plot .mean { stroke: #55b8d6; stroke-width: 1.8; }
+#section-plot .mean, #histogram-plot .mean { stroke: #55b8d6; stroke-width: 1.8; }
 #section-plot .band { fill: #55b8d6; opacity: 0.25; }
 
 /* Part of what it stands under, so not hidden with the notes on a low screen. */
@@ -601,3 +601,6 @@ input[type="range"]:disabled { opacity: 0.3; }
 @media (pointer: coarse) {
   output[data-for] { min-height: 40px; min-width: 5em; line-height: 38px; }
 }
+
+#histogram-plot .bar { fill: #e8a05c; opacity: 0.75; }
+#histogram-plot .normal { stroke: #cfc4b4; stroke-width: 1.2; stroke-dasharray: 4 3; }

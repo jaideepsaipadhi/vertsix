@@ -67,7 +67,7 @@ def actions(r, p):
     press = lambda i: (f"press {i}", lambda: g.evaluate(  # noqa: E731
         "i => { const e = document.getElementById(i); if (e.offsetParent) e.click(); }", i))
     n = r.choice([8, 9, 14, 15, 20, 21, 33, 40, 64, 65, 90])
-    ex = r.randrange(1, 10)
+    ex = r.randrange(1, 9)
     return [
         (f"n = {n}", lambda: p.set("n", n)),
         *[slider(f"{k}-weight", .1, 3) for k in ("a1", "b1", "c1", "c2")],

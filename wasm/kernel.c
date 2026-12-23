@@ -76,7 +76,10 @@ __int128 __multi3(__int128 a, __int128 b) {
 
 #define EXPORT(name) __attribute__((export_name(#name)))
 
-EXPORT(vt_reset) void vt_reset(void) { heap_at = 0; }
+/* What was allocated before vt_keep(1) survives vt_reset, until vt_keep(0). */
+static size_t heap_floor;
+EXPORT(vt_reset) void vt_reset(void) { heap_at = heap_floor; }
+EXPORT(vt_keep) void vt_keep(int on) { heap_floor = on ? heap_at : 0; }
 EXPORT(vt_alloc) void *vt_alloc(size_t n) { return malloc(n); }
 
 EXPORT(vt_build_pu) void vt_build_pu(const double *tbl, double *pu) {
@@ -138,6 +141,8 @@ EXPORT(vt_chain) int vt_chain(double *H, int n, double aa, double bb, double cc,
 }
 
 #include "sequential.c"
+#include "tally.c"
+#include "stochastic.c"
 
 /* The first `count` doubles of numpy's default_rng(seed).random(). */
 EXPORT(vt_uniforms) void vt_uniforms(const uint32_t *seed, int seed_words,
