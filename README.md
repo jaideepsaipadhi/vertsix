@@ -436,9 +436,35 @@ to n = 128 and one above; the older program has not been timed where it says -:
 the order of the coupling at every step taken, the law by enumeration for
 eight sets of weights and five boundaries, and the mean and variance of the
 number of c vertices against the determinant up to n = 100. It needs all
-weights positive. Several threads on one sample were tried and dropped: a pass
+weights positive. The first window is set
+by the largest gap between the two starting heights, which serves other
+boundaries and general domains as well. Several threads on one sample were tried and dropped: a pass
 over the lattice takes microseconds, less than it takes two threads to agree
 that it is over.
+
+**Shuffling, the same way.** At Δ = 0 a step of domino shuffling is a rule on
+the heights: the new height over a face is forced unless the face is a c vertex
+of one kind, and then it is a coin with probability a1a2/c1c2. In bits that is
+a handful of operations for 128 faces. The derivation is in `_bits.c`; a test
+puts the exact law through a step and gets the exact law one size up, to 1e-14.
+`sixvertex.shuffle_sample` in Python.
+
+**The live chain** runs the same kernel, for any positive weights, since a
+Markov chain does not need the order that coupling from the past does.
+`static/sixvertex.js` remains for browsers without WebAssembly.
+
+**The sequential method** has its backward pass in `wasm/sequential.c`, and
+walks only the rows that fit under the one above, a few thousand of 184756.
+
+On the page, two cores, including the drawing:
+
+| | before | now |
+|---|---|---|
+| Δ = 0, n = 512 | 0.98 s | 0.06 s |
+| Δ = 0, average of 300 at n = 200 | 17.9 s | 0.55 s |
+| sequential, n = 20, first sample | 1.4 s | 0.47 s |
+| sequential, n = 20, average of 200 | 6.2 s | 0.13 s |
+| live chain at n = 400, sweeps per second | 185 | 1200 |
 
 After editing any of the C, run `wasm/build.sh` (clang and wasm-ld) and raise
 `LOCAL_VERSION` in `static/draw.js`. A test fails if the build is stale.

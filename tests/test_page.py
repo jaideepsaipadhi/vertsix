@@ -299,7 +299,7 @@ def test_reset_and_run_withdraw_the_claim_to_be_exact(page):
     page.click("btn-step")
     assert "exact sample" not in page.text("exact-info")
     text = page.download("btn-save-heights")
-    assert "NOT an exact sample: 6 sweeps from the exact sample with seed 7" \
+    assert "NOT an exact sample: 20 sweeps from the exact sample with seed 7" \
         in text
     page.sample()
     page.click("btn-init")
@@ -1111,6 +1111,39 @@ def test_following_a_second_link_in_the_same_tab(browser, base_url):
 
 
 OLD = "v=1" + GOOD[3:]
+
+
+def test_the_live_chain_is_the_package_s(local_page):
+    """Its export names the sample it left and how far it has gone; with the
+    chain's own seed that is enough to run it again in Python."""
+    from sixvertex.bits import chain
+    p = local_page
+    H = draw_exact(p, n=30)
+    p.set("speed", 50)
+    for _ in range(3):
+        p.click("btn-step")
+    text = p.download("btn-save-heights")
+    seed = int(re.search(r"^# seed: (-?\d+)$", text, re.M).group(1))
+    w = dict(a1=1, a2=1, b1=1, b2=1, c1=2, c2=2)
+    assert "150 sweeps" in text
+    assert (table(text) == chain(H, w, seed % 2 ** 32, 0, 150)).all()
+
+
+def test_an_old_delta_zero_link(browser, base_url):
+    from sixvertex import free_fermion_sample
+    c = 1.414213562373                   # as many digits as a slider holds
+    w = dict(a1=1, a2=1, b1=1, b2=1, c1=c, c2=c)
+    q = opened(browser, f"{base_url}#v=1&model=dwbc&n=30&a1=1&a2=1&b1=1&b2=1"
+                        f"&c1={c!r}&c2={c!r}&seed=7")
+    wait_drawn(q, "domino shuffling")
+    assert (table(q.download("btn-save-heights"))
+            == free_fermion_sample(30, w, 1, master_seed=7)[0]).all()
+    q.sample()
+    from sixvertex import shuffle_sample
+    assert (table(q.download("btn-save-heights"))
+            == shuffle_sample(30, w, 7)[0]).all()
+    assert "v=2" in link_of(q)[0]
+    q.page.close()
 
 
 @pytest.mark.parametrize("local", [True, False])

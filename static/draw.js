@@ -85,10 +85,24 @@
   // seed gives the same sample in either place. The server remains for
   // browsers that cannot run this; with one that can, the page needs no server
   // at all, only its files.
-  const LOCAL_VERSION = "7";            // bump with exact.wasm or the worker
+  const LOCAL_VERSION = "8";            // bump with exact.wasm or the worker
   const LOCAL_MAX_CFTP_N = 512, LOCAL_MAX_AZTEC_N = 512;
   let localModule = null;
   const localJobs = new Set();
+
+  // Workers that have finished, for the next sample: starting one costs more
+  // than most samples do, and one keeps the tables of the sequential method.
+  const idleWorkers = [];
+  function takeWorker() {
+    return idleWorkers.pop() ||
+           new Worker(`exact-worker.js?v=${LOCAL_VERSION}`);
+  }
+  // done: whether it is at rest, or in the middle of work nobody wants
+  function returnWorker(worker, done) {
+    worker.onmessage = worker.onerror = null;
+    if (done && idleWorkers.length < 8) idleWorkers.push(worker);
+    else worker.terminate();
+  }
 
   const localReady = (async () => {
     try {
@@ -100,12 +114,13 @@
     }
   })();
 
-  // Coupling from the past comes in two programs: the bit sampler, which is a
-  // hundred times faster, and the one before it. A seed names a different
+  // Coupling from the past and shuffling each come in two programs: the bit
+  // sampler, which is a hundred times faster, and the one before it. A seed names a different
   // sample in each, so a link from before (v=1) is drawn by the older one.
-  let olderCftp = false;
+  let olderProgram = false;
   function program(method) {
-    return method === "cftp" && !olderCftp ? "cftp-bits" : method;
+    return olderProgram ? method
+      : { cftp: "cftp-bits", aztec: "shuffle-bits" }[method] || method;
   }
 
   function runsHere(w, n) {
@@ -118,9 +133,9 @@
     if (seed === null)
       seed = crypto.getRandomValues(new Uint32Array(1))[0] >>> 1;
     return new Promise((resolve, reject) => {
-      const worker = new Worker(`exact-worker.js?v=${LOCAL_VERSION}`);
+      const worker = takeWorker();
       const job = { end(settle, value) {
-        worker.terminate();
+        returnWorker(worker, settle === resolve);
         localJobs.delete(job);
         settle(value);
       }, reject };
@@ -152,18 +167,18 @@
     method = program(method);
     const cores = navigator.hardwareConcurrency || 2;
     const edge = region ? null : boundary.edge;
-    const pool = Math.max(1, Math.min(8, cores - 1, seeds.length));
+    const pool = Math.max(1, Math.min(16, cores - 1, seeds.length));
     return new Promise((resolve, reject) => {
       const workers = [];
       const job = { end(settle, value) {
-        workers.forEach(x => x.terminate());
+        workers.forEach(x => returnWorker(x, settle === resolve));
         localJobs.delete(job);
         settle(value);
       }, reject };
       localJobs.add(job);
       let next = 0, finished = 0;
       for (let p = 0; p < pool; p++) {
-        const worker = new Worker(`exact-worker.js?v=${LOCAL_VERSION}`);
+        const worker = takeWorker();
         workers.push(worker);
         let k = -1;
         const give = () => {
@@ -441,11 +456,12 @@
     return null;
   }
 
-  const BITS_NAME = "coupling from the past, bit sampler";
   function methodName(info) {
     return { "exact-sequential": "sequential transfer-matrix method",
              "aztec-shuffling": "domino shuffling on the Aztec diamond",
-             "cftp-bits": BITS_NAME,
+             "cftp-bits": "coupling from the past, bit sampler",
+             "shuffle-bits":
+               "domino shuffling on the Aztec diamond, bit sampler",
            }[info.method] || "coupling from the past";
   }
 
@@ -871,6 +887,7 @@
     chain.H.set(H);
     const frame = frameFromSampler(chain);
     if (region) {
+      frame.H = frame.active = null;
       frame.inDomain = (i, j) => region.cells[i * n + j] === 1;
       frame.getActive = () => false;
       frame.min = Infinity; frame.max = -Infinity;
@@ -891,6 +908,7 @@
     const active = s.activeMask();
     return {
       n: s.n,
+      H: s.H, active,                    // for drawing: every face is in use
       get: (i, j) => s.H[i * size + j],
       getActive: (i, j) => active[i * size + j] === 1,
       inDomain: () => true,
@@ -941,13 +959,53 @@
     };
   }
 
+  // The three common views of a whole square, a word a pixel from a table: the
+  // colours of buildOffscreen below, which draws everything else.
+  const word = (r, g, b) =>
+    new Uint32Array(new Uint8ClampedArray([r, g, b, 255]).buffer)[0];
+
+  function heightPixels({ n, H, min, max }, out) {
+    const size = n + 1, span = Math.max(1, max - min);
+    const table = Uint32Array.from({ length: 4 * (max - min) + 1 },
+      (_, k) => word(...colorFor(k / 4 / span)));
+    for (let i = 0, p = 0; i < n; i++)
+      for (let k = i * size, end = k + n; k < end; k++)
+        out[p++] = table[H[k] + H[k + 1] + H[k + size] + H[k + size + 1] - 4 * min];
+  }
+
+  function activePixels({ n, active }, out) {
+    const size = n + 1, on = word(232, 160, 92), no = word(20, 30, 42);
+    for (let i = 0, p = 0; i < n; i++)
+      for (let k = i * size, end = k + n; k < end; k++)
+        out[p++] = active[k] | active[k + 1] | active[k + size] |
+                   active[k + size + 1] ? on : no;
+  }
+
+  function typePixels({ n, H }, out) {
+    const size = n + 1;
+    const table = Uint32Array.from({ length: 16 }, (_, f) => {
+      const t = classifyBits(!!(f & 8), !!(f & 4), !!(f & 2), !!(f & 1));
+      return t === "invalid" ? word(255, 0, 255) : word(...VERTEX6_COLORS[t]);
+    });
+    for (let i = 0, p = 0; i < n; i++)
+      for (let k = i * size, end = k + n; k < end; k++) {
+        const tl = H[k], tr = H[k + 1], bl = H[k + size], br = H[k + size + 1];
+        out[p++] = table[(bl - tl === 1 ? 8 : 0) | (tr - tl === 1 ? 4 : 0) |
+                         (br - bl === 1 ? 2 : 0) | (br - tr === 1 ? 1 : 0)];
+      }
+  }
+
   function buildOffscreen(frame, mode) {
     const n = frame.n;
     off.width = n;
     off.height = n;
     const img = offCtx.createImageData(n, n);
 
-    if (mode in AVERAGE_VIEWS) {
+    const quick = !frame.H || arrowFrame ? null : {
+      height: heightPixels, active: activePixels, vertex6: typePixels }[mode];
+    if (quick) {
+      quick(frame, new Uint32Array(img.data.buffer));
+    } else if (mode in AVERAGE_VIEWS) {
       if (!averages || averages.n !== n) {       // never a stale average
         viewMode.value = "height";
         return buildOffscreen(frame, "height");
@@ -1163,18 +1221,40 @@
     ctx.lineJoin = "round";
     ctx.beginPath();
 
+    // Straight stretches are drawn as one line each, which is the same ink.
+    const start = new Float64Array(n).fill(-1);       // open vertical, by column
+    const end = new Float64Array(n);
+    const vertical = (j) => {
+      if (start[j] < 0) return;
+      ctx.moveTo(j + 0.5, start[j]);
+      ctx.lineTo(j + 0.5, end[j]);
+      start[j] = -1;
+    };
     for (let i = 0; i < n; i++) {
+      let from = -1, to = -1;                         // open horizontal
+      const horizontal = () => {
+        if (from < 0) return;
+        ctx.moveTo(from, i + 0.5);
+        ctx.lineTo(to, i + 0.5);
+        from = -1;
+      };
       for (let j = 0; j < n; j++) {
         const fb = faceBits(frame, i, j);
-        if (fb === null) continue;          // outside the domain
-        const l = fb.l, t = fb.t, b = fb.b, r = fb.r;
-        const cx = j + 0.5, cy = i + 0.5;
-        if (l) { ctx.moveTo(cx, cy); ctx.lineTo(j, cy); }
-        if (r) { ctx.moveTo(cx, cy); ctx.lineTo(j + 1, cy); }
-        if (t) { ctx.moveTo(cx, cy); ctx.lineTo(cx, i); }
-        if (b) { ctx.moveTo(cx, cy); ctx.lineTo(cx, i + 1); }
+        if (fb === null) { horizontal(); vertical(j); continue; }  // outside
+        if (fb.l || fb.r) {
+          const x0 = fb.l ? j : j + 0.5, x1 = fb.r ? j + 1 : j + 0.5;
+          if (from < 0 || to !== x0) { horizontal(); from = x0; }
+          to = x1;
+        }
+        if (fb.t || fb.b) {
+          const y0 = fb.t ? i : i + 0.5, y1 = fb.b ? i + 1 : i + 0.5;
+          if (start[j] < 0 || end[j] !== y0) { vertical(j); start[j] = y0; }
+          end[j] = y1;
+        }
       }
+      horizontal();
     }
+    for (let j = 0; j < n; j++) vertical(j);
     ctx.stroke();
   }
 
@@ -1268,7 +1348,7 @@
   function pictureHash() {
     if (!shown || !shown.method || !lastFrame) return null;
     const w = shown.weights, q = new URLSearchParams();
-    q.set("v", shown.method === BITS_NAME ? "2" : "1");
+    q.set("v", shown.method.endsWith("bit sampler") ? "2" : "1");
     q.set("model", shown.model);
     q.set("n", lastFrame.n);
     for (const [k, x] of Object.entries(w)) q.set(k, x);
@@ -1386,14 +1466,14 @@
       if (boundary.error) throw new Error(boundary.error);
       const el = document.getElementById(button);
       if (el.disabled) throw new Error("this browser cannot draw it here");
-      olderCftp = location.hash.startsWith("#v=1&");
+      olderProgram = location.hash.startsWith("#v=1&");
       el.click();
-      if (olderCftp) (async () => {       // for this picture only
+      if (olderProgram) (async () => {       // for this picture only
         while (exactInFlight) await new Promise(r => setTimeout(r, 5));
-        olderCftp = false;
+        olderProgram = false;
       })();
     } catch (e) {
-      olderCftp = false;
+      olderProgram = false;
       failed = e.message;
       localInit();
     }
@@ -1757,8 +1837,8 @@
   const isTouchOnly = "ontouchstart" in window && !window.matchMedia("(pointer: fine)").matches;
   if (isTouchOnly) {
     nSlider.value = "40"; nOut.textContent = "40";
-    speedSlider.value = "3"; speedOut.textContent = "3";
-    dinfo("mobile/touch device detected: reduced default n=40, sweeps=3 for performance");
+    speedSlider.value = "10"; speedOut.textContent = "10";
+    dinfo("mobile/touch device detected: reduced default n=40, sweeps=10 for performance");
   }
 
   function localInit() {
@@ -1955,14 +2035,41 @@
     }
   }
 
+  // The live chain is the same heat bath run by exact.wasm, some thirty times
+  // faster than sixvertex.js, which remains for browsers without it. A chain
+  // keeps the program it first moved with, so that its seed and the number of
+  // sweeps still name its state.
+  let chainModule = null;
+  localReady.then(async () => {
+    if (localModule)
+      chainModule = (await WebAssembly.instantiate(localModule, {})).exports;
+  }).catch(() => {});
+
+  function advance(chain, sweeps) {
+    if (chain.fast === undefined)
+      chain.fast = chainModule !== null && Object.values(chain.w).every(x => x > 0);
+    if (!chain.fast) return chain.step(sweeps);
+    const x = chainModule, w = chain.w, len = chain.H.length;
+    x.vt_reset();
+    const H = x.vt_alloc(8 * len), seed = x.vt_alloc(4);
+    if (!H || !seed) throw new Error("out of memory for the live chain");
+    new Float64Array(x.memory.buffer, H, len).set(chain.H);
+    new Uint32Array(x.memory.buffer, seed, 1)[0] = chain._rngState;
+    if (x.vt_chain(H, chain.n, w.a1 * w.a2, w.b1 * w.b2, w.c1 * w.c2, seed,
+                   chain.made || 0, sweeps))
+      throw new Error("the live chain could not run");
+    chain.H.set(new Float64Array(x.memory.buffer, H, len));
+    chain.made = (chain.made || 0) + sweeps;
+  }
+
   function localStep() {
     if (busy || !sampler) return;
     const sweeps = parseInt(speedSlider.value, 10);
     hudStatus.textContent = playing ? "running" : "ready";
-    sampler.step(sweeps);
+    advance(sampler, sweeps);
     totalSweeps += sweeps;
     sweepCount.textContent = totalSweeps;
-    if (shadow) shadow.step(sweeps);
+    if (shadow) advance(shadow, sweeps);
     const now = currentWeights();       // what sampler.w was set to
     const rec = shown.method
       ? { ...squareModel(), weights: shown.weights, method: null, sweeps: 0,
@@ -2031,7 +2138,7 @@
         n, a1: w.a1, a2: w.a2, b1: w.b1, b2: w.b2,
         c_up: w.c1, c_down: w.c2,
         seed: seedOverride === undefined ? currentSeed() : seedOverride,
-        program: olderCftp ? 1 : 2 }),
+        program: olderProgram ? 1 : 2 }),
     });
     const startData = await startRes.json();
     if (!startData.ok) throw new Error(startData.error || "failed to start");
@@ -2410,7 +2517,7 @@
           x_cuts: xc, y_cuts: yc, I: DOMAIN_I,
           // same omission as the DWBC button: the server has always accepted
           // a seed on this endpoint, the client just never sent one
-          seed: currentSeed(), program: olderCftp ? 1 : 2,
+          seed: currentSeed(), program: olderProgram ? 1 : 2,
         }),
       });
       const sd = await start.json();
@@ -2581,7 +2688,7 @@
     if (inf.method === "exact-sequential") {
       exactInfo.textContent =
         `exact sample (sequential transfer-matrix method \u2014 valid for all weights)`;
-    } else if (inf.method === "aztec-shuffling") {
+    } else if (/shuffl/.test(inf.method)) {
       exactInfo.textContent =
         `exact sample (domino shuffling on the Aztec diamond \u2014 ` +
         `\u0394 = 0, no Markov chain)`;
@@ -2832,7 +2939,7 @@
         body: JSON.stringify({ n, c_up: w.c1, c_down: w.c2, a1: w.a1,
                                a2: w.a2, b1: w.b1, b2: w.b2,
                                seed: currentSeed(),
-                               program: olderCftp ? 1 : 2 }),
+                               program: olderProgram ? 1 : 2 }),
       });
       const startData = await startRes.json();
       if (!startData.ok) {

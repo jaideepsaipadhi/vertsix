@@ -15,6 +15,6 @@ build() {
 }
 build exact.wasm
 # Lets tests/test_wasm.py notice a source edited without a rebuild.
-cat kernel.c lazy.c ../sixvertex/_sweep2.c ../sixvertex/_aztec.c \
+cat kernel.c lazy.c sequential.c ../sixvertex/_sweep2.c ../sixvertex/_aztec.c \
   ../sixvertex/_bits.c ../sixvertex/_seed.h \
   | sha256sum | cut -d' ' -f1 > sources.sha256

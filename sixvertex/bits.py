@@ -36,6 +36,11 @@ def _configure(lib):
     lib.sixvertex_bits_sweeps.restype = ctypes.c_int
     lib.sixvertex_bits_sweeps.argtypes = [
         D, D, ll, d, d, d, D, U, ctypes.c_int, ll, ctypes.c_int]
+    lib.sixvertex_shuffle_sample.restype = ctypes.c_int
+    lib.sixvertex_shuffle_sample.argtypes = [ll, d, U, ctypes.c_int, D]
+    lib.sixvertex_bits_chain.restype = ctypes.c_int
+    lib.sixvertex_bits_chain.argtypes = [
+        D, ll, d, d, d, D, U, ctypes.c_int, ll, ll]
 
 
 def _load():
@@ -59,18 +64,21 @@ def handles(w) -> bool:
     return in_monotone_region(w) and min(w.values()) > 0
 
 
-def first_window(n, w) -> int:
+def first_window(gap, w, share=1.0) -> int:
     """How many blocks to go back at first. Does not affect the sample.
 
-    Fitted to the smallest number of sweeps that works, measured at Delta from
-    0.5 to -3.5 and n from 32 to 192: about n^2 of them, a little more for
-    each doubling of n, more near Delta = 1/2 and more below -2.
+    ``gap`` is the largest difference between the two starting heights, n for
+    domain walls. Fitted to the smallest number of sweeps that works, measured
+    at Delta from 0.5 to -3.5 and n from 32 to 192: about gap^2 of them, a
+    little more for each doubling, more near Delta = 1/2 and more below -2.
+    Other shapes follow the gap within a factor of two or three, and other
+    boundaries of the square need about 0.6 as many.
     """
     A, B, C = w["a1"] * w["a2"], w["b1"] * w["b2"], w["c1"] * w["c2"]
     d = (A + B - C) / (2 * math.sqrt(A * B))
-    per_site = (1.2 + 0.12 * max(0.0, math.log2(n / 64)) + 2.8 * max(0.0, d) ** 2
+    per_site = (1.2 + 0.12 * max(0.0, math.log2(gap / 64)) + 2.8 * max(0.0, d) ** 2
                 + 1.4 * min(2.0, max(0.0, -2 - d)))
-    return max(1, math.ceil(per_site * n * n / BLOCK))
+    return max(1, math.ceil(share * per_site * gap * gap / BLOCK))
 
 
 def _doubles(x):
@@ -132,9 +140,9 @@ def bits_sample(n, weights, master_seed=None, boundary=None, mask=None,
         master_seed = int(np.random.randint(0, 2 ** 31 - 1))
     words, count = _seed(master_seed)
     lo, hi, fixed = _pair(n, boundary, mask)
-    first = (math.ceil(initial_T / BLOCK) if initial_T
-             else first_window(n, weights) if mask is None
-             else max(1, math.ceil(n * n / 8 / BLOCK)))
+    first = (math.ceil(initial_T / BLOCK) if initial_T else
+             first_window(max(1, int((hi - lo).max())), weights,
+                          1.0 if boundary is None else 0.6))
     out, attempts = np.empty_like(lo), ctypes.c_int()
     used = lib.sixvertex_bits_sample(
         _doubles(lo), _doubles(hi), _doubles(out), n, *_products(weights),
@@ -147,6 +155,42 @@ def bits_sample(n, weights, master_seed=None, boundary=None, mask=None,
     return out.astype(np.int16), {
         "sweeps": int(used) * BLOCK, "attempts": attempts.value,
         "master_seed": int(master_seed), "method": "cftp-bits"}
+
+
+def shuffle_sample(n, weights, master_seed=None):
+    """Draw one exact sample at Delta = 0, a1a2 + b1b2 = c1c2, by shuffling.
+
+    Domain wall boundary conditions. Some 2 ms at n = 512. The method is in
+    _bits.c; free_fermion_sample draws the same law from other random numbers.
+    """
+    from sixvertex import is_free_fermion
+    lib = _load()
+    if lib is None:
+        raise RuntimeError(f"the bit sampler did not build: {_status}")
+    if not is_free_fermion(weights) or min(weights.values()) <= 0:
+        raise ValueError("shuffling needs a1a2 + b1b2 = c1c2")
+    if master_seed is None:
+        master_seed = int(np.random.randint(0, 2 ** 31 - 1))
+    words, count = _seed(master_seed)
+    out = np.empty((n + 1, n + 1))
+    A, _, C = _products(weights)
+    if lib.sixvertex_shuffle_sample(n, A / C, words, count, _doubles(out)):
+        raise MemoryError("the bit sampler could not allocate its buffers")
+    return out.astype(np.int16), {
+        "sweeps": 0, "attempts": 1, "master_seed": int(master_seed),
+        "method": "shuffle-bits"}
+
+
+def chain(H, weights, seed, at, count, fixed=None):
+    """``count`` sweeps of the Markov chain from ``H``, after ``at`` earlier
+    ones with this seed. Any positive weights. What the page runs live."""
+    H = np.array(H, dtype=np.float64, order="C")
+    words, k = _seed(seed)
+    if _load().sixvertex_bits_chain(
+            _doubles(H), H.shape[0] - 1, *_products(weights),
+            None if fixed is None else _doubles(fixed), words, k, at, count):
+        raise ValueError("the chain needs positive weights")
+    return H
 
 
 def sweeps(lo, hi, weights, master_seed, block, count, fixed=None):

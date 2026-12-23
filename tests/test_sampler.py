@@ -1638,7 +1638,7 @@ def test_live_equilibration_diagnostic_exists():
         "the shadow chain appears to start from the MINIMAL height function, "
         "which is where the main chain starts")
     # and it must actually be advanced alongside the main chain
-    assert "shadow.step(sweeps)" in code, "shadow chain is never advanced"
+    assert "advance(shadow, sweeps)" in code, "shadow chain is never advanced"
 
 
 def test_convention_matches_izergin_korepin():

@@ -29,6 +29,7 @@ cannot justify. Three methods cover complementary regimes:
 | `exact_sample` | **any** positive weights | `C(n, n/2)`, so `n <= 14` |
 | `cftp_sample` | `c1*c2 >= a1*a2` and `c1*c2 >= b1*b2` | `~n^4`, steeper below `Delta ~ -5` |
 | `bits_sample` | the same, no weight zero, and a C compiler | the same growth, some thirty times faster; its own seeds |
+| `shuffle_sample` | `a1*a2 + b1*b2 = c1*c2`, no weight zero, and a C compiler | `n^3 / 128`, about 2 ms at `n = 512` |
 | `stochastic.sample` | stochastic weights, free exit, `Delta >= 1` | `O(n^2)` |
 
 `sv.sample(...)` picks between the first two and **raises** if neither

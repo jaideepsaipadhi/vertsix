@@ -78,7 +78,8 @@ typedef struct {
     i64 busy_words, busy_rows;  /* of those, the ones with sites inside the rim */
     int parity;                 /* of the height at the corner */
     int same, coin;             /* A == B; A == B == 0 */
-    int above;                  /* A >= B */
+    int flip[4];                /* q < 0 for 10, 01, 11, 1-1 */
+    int ordered;                /* A, B >= 0: the update is monotone */
     uint8_t plane[4][PLANES];   /* leading bits of |q| for 10, 01, 11, 1-1 */
     uint64_t rest[4];           /* and the 64 after them */
     int sure[4];                /* |q| = 1 */
@@ -143,63 +144,98 @@ static void bits_level(bits_t *z, int k, double q) {
 
 /* aa, bb, cc are the products a1 a2, b1 b2, c1 c2. tanh of half a logarithm
  * is rational: q(xA + yB) with u = cc/aa, v = cc/bb. No libm, whose last bit
- * is not the same everywhere. */
+ * is not the same everywhere. Returns 0 if a product is not positive. */
 static int bits_weights(bits_t *z, double aa, double bb, double cc) {
-    /* a hair outside is rounding error, as in cftp_exact.in_monotone_region */
-    const double most = cc + 1e-12;
-    if (!(aa > 0.0) || !(bb > 0.0) || !(aa <= most) || !(bb <= most)
-            || !(cc <= 1e150))
+    if (!(aa > 0.0) || !(bb > 0.0) || !(cc > 0.0)
+            || !(aa <= 1e150) || !(bb <= 1e150) || !(cc <= 1e150))
         return 0;
-    if (aa > cc) aa = cc;
-    if (bb > cc) bb = cc;
-    z->same = aa == bb;
+    /* a hair outside is rounding error, as in cftp_exact.in_monotone_region */
+    if (aa > cc && aa <= cc + 1e-12) aa = cc;
+    if (bb > cc && bb <= cc + 1e-12) bb = cc;
+    const double q[4] = {(cc - aa) / (cc + aa), (cc - bb) / (cc + bb),
+                         (cc * cc - aa * bb) / (cc * cc + aa * bb),
+                         (bb - aa) / (bb + aa)};
+    for (int k = 0; k < 4; ++k) {
+        z->flip[k] = q[k] < 0.0;
+        bits_level(z, k, z->flip[k] ? -q[k] : q[k]);
+    }
+    z->ordered = aa <= cc && bb <= cc;
+    z->same = aa == bb && z->ordered;
     z->coin = aa == cc && bb == cc;
-    z->above = aa <= bb;                         /* A >= B */
-    bits_level(z, 0, (cc - aa) / (cc + aa));
-    bits_level(z, 1, (cc - bb) / (cc + bb));
-    bits_level(z, 2, (cc * cc - aa * bb) / (cc * cc + aa * bb));
-    bits_level(z, 3, z->same ? 0.0 : z->above ? (bb - aa) / (bb + aa)
-                                              : (aa - bb) / (aa + bb));
     return 1;
 }
 
 /* Heights to bits. */
 static void bits_split(bits_t *z, const double *H, uint32_t *X) {
-    const i64 size = z->n + 1;
+    const i64 n = z->n, S = z->stride;
     memset(X, 0, z->cells * 4);
+    for (i64 i = 0; i <= n; ++i) {
+        const double *h = H + i * (n + 1);
+        for (int cp = 0; cp < 2; ++cp) {
+            uint32_t *x = X + bits_at(z, i & 1, cp, 0) + (i >> 1);
+            for (i64 j = cp; j <= n; x += S) {
+                uint32_t word = 0;
+                for (int b = 0; b < 32 && j <= n; ++b, j += 2)
+                    word |= (((uint32_t)(int32_t)h[j] >> 1) & 1u) << b;
+                *x = word;
+            }
+        }
+    }
+    /* the parity of height minus position, from any site that can move */
     z->parity = 0;
-    for (i64 i = 0; i < size; ++i)
-        for (i64 j = 0; j < size; ++j) {
-            const i64 h = (i64)H[i * size + j], u = j >> 1;
-            const size_t at = bits_at(z, i & 1, j & 1, u >> 5) + (i >> 1);
-            X[at] |= (uint32_t)((h >> 1) & 1) << (u & 31);
-            if ((z->free_[at] >> (u & 31)) & 1) z->parity = (int)((h + i + j) & 1);
+    for (i64 i = 1; i < n; ++i)
+        for (i64 w = 0; w < z->words; ++w) {
+            const uint32_t m = z->free_[bits_at(z, i & 1, 0, w) + (i >> 1)];
+            const uint32_t o = z->free_[bits_at(z, i & 1, 1, w) + (i >> 1)];
+            if (!(m | o)) continue;
+            const i64 j = 64 * w + (m ? 2 * __builtin_ctz(m)
+                                      : 2 * __builtin_ctz(o) + 1);
+            z->parity = (int)(((i64)H[i * (n + 1) + j] + i + j) & 1);
+            return;
         }
 }
 
 /* Bits to heights, over an array that has them right wherever they cannot
  * move. A site that can has its left neighbour in the domain. */
 static void bits_merge(const bits_t *z, const uint32_t *X, double *H) {
-    const i64 size = z->n + 1;
-    for (i64 i = 1; i < size - 1; ++i)
-        for (i64 j = 1; j < size - 1; ++j) {
-            const i64 u = j >> 1;
-            const size_t at = bits_at(z, i & 1, j & 1, u >> 5) + (i >> 1);
-            if (!((z->free_[at] >> (u & 31)) & 1)) continue;
-            const i64 up = (i64)H[i * size + j - 1] + 1;
-            H[i * size + j] = (double)
-                (((up >> 1) & 1) == ((X[at] >> (u & 31)) & 1) ? up : up - 2);
+    const i64 n = z->n, S = z->stride;
+    for (i64 i = 1; i < n; ++i) {
+        const size_t e = bits_at(z, i & 1, 0, 0) + (size_t)(i >> 1);
+        const size_t o = bits_at(z, i & 1, 1, 0) + (size_t)(i >> 1);
+        double *h = H + i * (n + 1);
+        for (i64 w = 0; w < z->words; ++w) {
+            const uint32_t f[2] = {z->free_[e + w * S], z->free_[o + w * S]};
+            const uint32_t x[2] = {X[e + w * S], X[o + w * S]};
+            if (!(f[0] | f[1])) continue;
+            int32_t left = w ? (int32_t)h[64 * w - 1] : 0;
+            for (i64 b = 0; b < 64 && 64 * w + b <= n; ++b) {
+                double *at = h + 64 * w + b;
+                if ((f[b & 1] >> (b >> 1)) & 1) {
+                    const int32_t up = left + 1;
+                    left += 1 - 2 * (((up >> 1) ^ (int32_t)(x[b & 1] >> (b >> 1))) & 1);
+                    *at = left;
+                } else {
+                    left = (int32_t)*at;
+                }
+            }
         }
+    }
 }
 
+/* What the random numbers are for: no two of these share any. */
+#define FOR_CFTP    0x62697473u
+#define FOR_SHUFFLE 0x73687566u
+#define FOR_CHAIN   0x6c697665u
+
 /* Start every row's generator for a block. */
-static void bits_seed(bits_t *z, const uint32_t *seed, int seed_words, i64 block) {
+static void bits_seed(bits_t *z, const uint32_t *seed, int seed_words, i64 block,
+                      uint32_t purpose) {
     uint32_t ent[20], pool[4];
     uint64_t w4[4];
     if (seed_words > 16) seed_words = 16;
     for (int i = 0; i < seed_words; ++i) ent[i] = seed[i];
     ent[seed_words] = (uint32_t)block;
-    ent[seed_words + 1] = 0x62697473u;           /* apart from the other stream */
+    ent[seed_words + 1] = purpose;
     ss_mix_entropy(pool, ent, seed_words + 2);
     ss_state4(pool, w4);
     z->key[0] = w4[2]; z->key[1] = w4[3];
@@ -241,12 +277,13 @@ bv bits_settle(const bits_t *z, bv up, bv s, bv xp, bv xm, bv yp, bv ym,
                i64 w, i64 r) {
     /* Only s = 1 with q < 0 and s = 0 with q > 0 ever look at V. */
     const bv x0 = ~(xp | xm), y0 = ~(yp | ym);
-    const bv pm = open[3] & (z->above ? xp & ym : xm & yp),
-             mp = open[3] & (z->above ? xm & yp : xp & ym);
-    const bv any = can & ((~s & ((xp & yp & open[2]) | (xp & y0 & open[0])
-                                 | (x0 & yp & open[1]) | pm))
-                         | (s & ((xm & ym & open[2]) | (xm & y0 & open[0])
-                                 | (x0 & ym & open[1]) | mp)));
+    const bv plus[4] = {xp & y0, x0 & yp, xp & yp, xp & ym},
+             minus[4] = {xm & y0, x0 & ym, xm & ym, xm & yp};
+    bv any = {0};
+    for (int k = 0; k < 4; ++k)
+        any |= open[k] & (z->flip[k] ? (~s & minus[k]) | (s & plus[k])
+                                     : (~s & plus[k]) | (s & minus[k]));
+    any &= can;
     if (!bv_any(any)) return up;
     for (int l = 0; l < BV_LANES; ++l)
         for (uint32_t m = any[l]; m; m &= m - 1) {
@@ -265,7 +302,7 @@ bv bits_settle(const bits_t *z, bv up, bv s, bv xp, bv xm, bv yp, bv ym,
 }
 
 /* Rows [r0, r1) of parity rp, both parities of column. Everything about the
- * weights is a compile-time constant in the three copies made below. */
+ * weights is a compile-time constant in the copies made below. */
 static inline __attribute__((always_inline))
 void bits_rows(bits_t *z, int chains, int kind, uint32_t sweep, uint32_t count0,
                int rp, i64 r0, i64 r1) {
@@ -337,12 +374,13 @@ void bits_rows(bits_t *z, int chains, int kind, uint32_t sweep, uint32_t count0,
                         const bv xp = NW & SE, xm = ~(NW | SE);
                         const bv yp = NE & SW, ym = ~(NE | SW);
                         const bv x0 = ~(xp | xm), y0 = ~(yp | ym);
-                        bv pos = (xp & yp & E[2]) | (xp & y0 & E[0]) | (x0 & yp & E[1]);
-                        bv neg = (xm & ym & E[2]) | (xm & y0 & E[0]) | (x0 & ym & E[1]);
-                        if (levels == 4) {
-                            const bv pm = xp & ym & E[3], mp = xm & yp & E[3];
-                            pos |= z->above ? pm : mp;
-                            neg |= z->above ? mp : pm;
+                        const bv plus[4] = {xp & y0, x0 & yp, xp & yp, xp & ym},
+                                 minus[4] = {xm & y0, x0 & ym, xm & ym, xm & yp};
+                        bv pos = {0}, neg = {0};         /* q > 0, q < 0 and V < |q| */
+                        for (int k = 0; k < levels; ++k) {
+                            const int flip = (k == 3 || kind == 3) && z->flip[k];
+                            pos |= E[k] & (flip ? minus[k] : plus[k]);
+                            neg |= E[k] & (flip ? plus[k] : minus[k]);
                         }
                         up = (s & ~neg) | (~s & pos);
                         if (__builtin_expect(
@@ -363,24 +401,23 @@ static inline uint32_t bits_words(const bits_t *z) {
     return (uint32_t)(2 * z->busy_words * (1 + (z->coin ? 0 : PLANES)));
 }
 
-/* Sweep t of the block, for rows [r0, r1) of parity rp. r0 must be a multiple
- * of 16; the rows can be divided among threads as long as all of one parity
- * are done before any of the other. */
-static void bits_pass(bits_t *z, int t, int rp, i64 r0, i64 r1) {
-    const uint32_t count = z->count + (uint32_t)t * bits_words(z);
-#define GO(ch, k) bits_rows(z, ch, k, (uint32_t)t, count, rp, r0, r1)
+/* Sweep t of the block, for the rows of parity rp. */
+static void bits_pass(bits_t *z, int t, int rp) {
+#define GO(ch, k) bits_rows(z, ch, k, (uint32_t)t, z->count, rp, 0, z->busy_rows)
     if (z->chains == 2) {
         if (z->coin) GO(2, 0); else if (z->same) GO(2, 1); else GO(2, 2);
     } else {
-        if (z->coin) GO(1, 0); else if (z->same) GO(1, 1); else GO(1, 2);
+        if (z->coin) GO(1, 0); else if (z->same) GO(1, 1);
+        else if (z->ordered) GO(1, 2); else GO(1, 3);
     }
 #undef GO
 }
 
 static void bits_sweeps(bits_t *z, int t0, int t1) {
     for (int t = t0; t < t1; ++t) {
-        bits_pass(z, t, 0, 0, z->busy_rows);
-        bits_pass(z, t, 1, 0, z->busy_rows);
+        bits_pass(z, t, 0);
+        bits_pass(z, t, 1);
+        z->count += bits_words(z);
     }
 }
 
@@ -441,7 +478,7 @@ static void bits_start(bits_t *z, const double *lo, const double *hi) {
 static void bits_run(bits_t *z, const uint32_t *seed, int seed_words, i64 from,
                      i64 count) {
     for (i64 b = from; b > from - count; --b) {
-        bits_seed(z, seed, seed_words, b);
+        bits_seed(z, seed, seed_words, b, FOR_CFTP);
         bits_block(z);
     }
 }
@@ -456,7 +493,7 @@ i64 sixvertex_bits_sample(const double *lo, const double *hi, double *out, i64 n
                           const uint32_t *seed, int seed_words, i64 first,
                           i64 most, int *attempts) {
     bits_t *z = bits_open(n, aa, bb, cc, fixed);
-    if (!z) return -2;
+    if (!z || !z->ordered) { bits_close(z); return -2; }
     i64 used = -1;
     *attempts = 0;
     for (i64 from = first < 1 ? 1 : first; from <= most; from *= 2) {
@@ -480,10 +517,174 @@ int sixvertex_bits_sweeps(double *lo, double *hi, i64 n, double aa, double bb,
     bits_t *z = bits_open(n, aa, bb, cc, fixed);
     if (!z) return -2;
     bits_start(z, lo, hi);
-    bits_seed(z, seed, seed_words, block);
+    bits_seed(z, seed, seed_words, block, FOR_CFTP);
     bits_sweeps(z, 0, sweeps);
     bits_merge(z, z->chain[0], lo);
     bits_merge(z, z->chain[1], hi);
     bits_close(z);
+    return 0;
+}
+
+/* The Markov chain itself, forward from any configuration, for looking at.
+ * Any positive weights: the heat bath does not need the order. `at` counts the
+ * sweeps already made with this seed, so a run does not depend on how it is
+ * cut into calls. Returns 0, or -2. */
+int sixvertex_bits_chain(double *H, i64 n, double aa, double bb, double cc,
+                         const double *fixed, const uint32_t *seed,
+                         int seed_words, i64 at, i64 count) {
+    bits_t *z = bits_open(n, aa, bb, cc, fixed);
+    if (!z) return -2;
+    z->chains = 1;
+    const int skip = (int)(at % BLOCK);
+    if (skip && count > 0) {             /* pass over the numbers used before */
+        bits_seed(z, seed, seed_words, at / BLOCK, FOR_CHAIN);
+        bits_sweeps(z, 0, skip);
+    }
+    bits_split(z, H, z->chain[0]);
+    for (const i64 end = at + count; at < end;) {
+        const int t0 = (int)(at % BLOCK);
+        const int t1 = end - at < BLOCK - t0 ? t0 + (int)(end - at) : BLOCK;
+        if (!t0) bits_seed(z, seed, seed_words, at / BLOCK, FOR_CHAIN);
+        bits_sweeps(z, t0, t1);
+        at += t1 - t0;
+    }
+    bits_merge(z, z->chain[0], H);
+    bits_close(z);
+    return 0;
+}
+
+/* ------------------------------------------------ Delta = 0: shuffling ----
+ *
+ * Domino shuffling of the Aztec diamond, written on the heights alone.
+ *
+ * A tiling of the diamond of order k is a pair of compatible configurations
+ * of the square, H of size k and G of size k + 1, with a height of G over the
+ * middle of every face of H (Elkies, Kuperberg, Larsen and Propp). With the
+ * corners of the face called tl, tr, bl, br, compatible means
+ *      G is tl or tl + 2, br or br + 2, tr - 1 or tr + 1, bl - 1 or bl + 1,
+ * which leaves
+ *      tl != br:                one value, tr + 1
+ *      tr = bl = tl + 1:        two values, tl and tl + 2
+ *      otherwise:               one value, tl.
+ * So H has 2^(its c vertices of the second kind) partners. If H follows the
+ * law with weight 2 for each of those and each two-way choice is a fair coin,
+ * a given G comes with probability proportional to the number of its H's,
+ * and that is again the law with Delta = 0, one size up. Starting from the
+ * empty square, n steps give a sample of size n. With a coin that takes
+ * tl + 2 with probability a1 a2 / c1 c2 the same holds for all weights with
+ * a1 a2 + b1 b2 = c1 c2. tests/test_bits.py carries the exact law through a
+ * step, and compares.
+ *
+ * On the bits: heights at (i, j) have the parity of i + j. Let Y be the bit
+ * of the height tr + 1, or bl + 1, which is that of tr if i + j is odd at G
+ * and its complement if even. Then tr = tl + 1 exactly if Y differs from the
+ * bit of tl.
+ */
+
+static void shuffle_rim(uint32_t *X, i64 k, i64 words, i64 S) {
+    /* G(i, 0) = i, G(0, j) = j, G(k, j) = k - j, G(i, k) = k - i */
+    uint32_t *first = X + PAD, *last = X + (k >> 5) * S + PAD;
+    const uint32_t bit = 1u << (k & 31);
+    for (i64 i = 0; i <= k; ++i) {
+        first[i] = (first[i] & ~1u) | (uint32_t)((i >> 1) & 1);
+        last[i] = (last[i] & ~bit) | ((uint32_t)(((k - i) >> 1) & 1) << (k & 31));
+    }
+    /* j >> 1 & 1 is 0011 0011 ..., and (k - j) >> 1 & 1 the same shifted */
+    uint32_t down = 0;
+    for (int j = 0; j < 32; ++j) down |= (uint32_t)(((k - j) >> 1) & 1) << j;
+    for (i64 w = 0; w < words; ++w) {
+        X[w * S + PAD] = 0xccccccccu;
+        X[w * S + PAD + k] = down;
+    }
+}
+
+/* One sample of size n with coin p; heights to out. Rows are handled sixteen
+ * at a time whatever the width, so that each uses the same random numbers. */
+int sixvertex_shuffle_sample(i64 n, double p, const uint32_t *seed,
+                             int seed_words, double *out) {
+    if (n < 1 || n >= (1 << 20) || !(p >= 0.0) || !(p <= 1.0)) return -2;
+    bits_t z = {0};                      /* only its random numbers */
+    z.n = n;
+    z.rows = z.busy_rows = n / 2 + 16;   /* two parities: n + 32 rows */
+    z.stride = ((z.rows + 15) & ~(i64)15) + 2 * PAD;
+    const i64 words = n / 32 + 1, S = ((n + 1 + 15) & ~(i64)15) + 2 * PAD;
+    const size_t cells = (size_t)((words + 1) * S);
+    uint32_t *A = calloc(cells, 4), *B = calloc(cells, 4);
+    uint32_t *rng = calloc((size_t)(3 * S), 4);
+    z.rng = calloc((size_t)(6 * z.stride), 4);
+    if (!A || !B || !rng || !z.rng) {
+        free(A); free(B); free(rng); free(z.rng);
+        return -2;
+    }
+    bits_seed(&z, seed, seed_words, 0, FOR_SHUFFLE);
+    for (i64 r = 0; r < S - 2 * PAD; ++r)
+        for (int k = 0; k < 3; ++k)
+            rng[k * S + r] = z.rng[((r & 1) * 3 + k) * z.stride + (r >> 1)];
+    const int fair = p > 0.5 - 1e-12 && p < 0.5 + 1e-12;      /* sqrt(2)^2 */
+    bits_level(&z, 0, p);
+    uint32_t *ga = rng, *gb = rng + S, *gc = gb + S, count = z.count;
+    /* a word of zeros before the first, for the carry */
+    uint32_t *H = A + S, *G = B + S;
+    uint32_t odd[16];                    /* 1 where i + j is odd */
+    for (int r = 0; r < 16; ++r) odd[r] = (r & 1) ? 0x55555555u : 0xaaaaaaaau;
+
+    for (i64 k = 1; k <= n; ++k) {       /* G of size k from H of size k - 1 */
+        const i64 w1 = (k - 1) >> 5;     /* sites 1 .. k - 1 are inside */
+        for (i64 w = 0; w <= w1; ++w) {
+            const uint32_t from = count;
+            for (i64 r = 0; r < k; r += 16)
+                for (int l = 0; l < 16; l += BV_LANES) {
+                    count = from;
+                    const i64 i = r + l;
+                    bv ra = bv_load(ga + i), rb = bv_load(gb + i), rc = bv_load(gc + i);
+                    const uint32_t *h = H + w * S + PAD + i;
+                    const bv tr = bv_load(h - 1), br = bv_load(h);
+                    const bv tl = (tr << 1) | (bv_load(h - 1 - S) >> 31);
+                    const bv bl = (br << 1) | (bv_load(h - S) >> 31);
+                    const bv even = ~bv_load(odd + l);
+                    const bv yr = tr ^ even, yl = bl ^ even;
+                    const bv two = ~(tl ^ br) & (yr ^ tl) & (yl ^ tl);
+                    bv up;
+                    if (fair) {
+                        DRAW(up);
+                    } else {
+                        bv open = ~(bv){0};
+                        up = (bv){0};
+                        for (int b = 0; b < PLANES; ++b) {
+                            bv R;
+                            DRAW(R);
+                            if (z.plane[0][b]) { up |= open & ~R; open &= R; }
+                            else                 open &= ~R;
+                        }
+                        open &= two;
+                        if (__builtin_expect(bv_any(open), 0))
+                            for (int q = 0; q < BV_LANES; ++q)
+                                for (uint32_t m = open[q]; m; m &= m - 1) {
+                                    const int b = __builtin_ctz(m);
+                                    if (z.sure[0] || bits_rest(&z, (uint32_t)k, i + q,
+                                                  32 * w + b) < z.rest[0])
+                                        up[q] |= 1u << b;
+                                }
+                    }
+                    bv_store(ga + i, ra); bv_store(gb + i, rb); bv_store(gc + i, rc);
+                    const bv ne = tl ^ br;
+                    bv_store(G + w * S + PAD + i,
+                             (ne & yr) | (~ne & (tl ^ (two & up))));
+                }
+        }
+        shuffle_rim(G, k, (k >> 5) + 1, S);
+        uint32_t *t = H; H = G; G = t;
+    }
+
+    for (i64 i = 0; i <= n; ++i) {
+        i64 h = i;
+        out[i * (n + 1)] = (double)h;
+        for (i64 j = 1; j <= n; ++j) {
+            const i64 bit = (H[(j >> 5) * S + PAD + i] >> (j & 31)) & 1;
+            h += (((h + 1) >> 1) & 1) == bit ? 1 : -1;
+            out[i * (n + 1) + j] = (double)h;
+        }
+    }
+    free(A); free(B); free(rng); free(z.rng);
     return 0;
 }

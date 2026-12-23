@@ -117,7 +117,7 @@ def test_the_committed_build_is_current():
     """Editing the C without running wasm/build.sh would leave the browser on
     the old code while every other test passed."""
     h = hashlib.sha256()
-    for f in ("wasm/kernel.c", "wasm/lazy.c",
+    for f in ("wasm/kernel.c", "wasm/lazy.c", "wasm/sequential.c",
               "sixvertex/_sweep2.c",
               "sixvertex/_aztec.c", "sixvertex/_bits.c", "sixvertex/_seed.h"):
         h.update((ROOT / f).read_bytes())

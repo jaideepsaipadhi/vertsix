@@ -119,6 +119,26 @@ EXPORT(vt_bits_result) void vt_bits_result(const bits_t *z, double *lo) {
     bits_merge(z, z->chain[0], lo);
 }
 
+/* Shuffling, for a1 a2 + b1 b2 = c1 c2. p = a1 a2 / c1 c2. */
+EXPORT(vt_shuffle) int vt_shuffle(int n, double p, const uint32_t *seed,
+                                  int seed_words, double *out) {
+    const size_t mark = heap_at;
+    const int rc = sixvertex_shuffle_sample(n, p, seed, seed_words, out);
+    heap_at = mark;
+    return rc;
+}
+
+/* The live chain: `count` sweeps on H, after `at` earlier ones. */
+EXPORT(vt_chain) int vt_chain(double *H, int n, double aa, double bb, double cc,
+                              const uint32_t *seed, int at, int count) {
+    const size_t mark = heap_at;
+    const int rc = sixvertex_bits_chain(H, n, aa, bb, cc, NULL, seed, 1, at, count);
+    heap_at = mark;
+    return rc;
+}
+
+#include "sequential.c"
+
 /* The first `count` doubles of numpy's default_rng(seed).random(). */
 EXPORT(vt_uniforms) void vt_uniforms(const uint32_t *seed, int seed_words,
                                      int count, double *out) {

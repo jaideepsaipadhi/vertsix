@@ -114,16 +114,11 @@ class SixVertexJS {
   activeMask() {
     const n = this.n, size = this.size, H = this.H;
     const mask = new Uint8Array(size * size);
-    for (let i = 1; i < n; i++) {
-      for (let j = 1; j < n; j++) {
-        const c = H[i * size + j];
-        const N = H[(i - 1) * size + j];
-        const S = H[(i + 1) * size + j];
-        const E = H[i * size + j + 1];
-        const W = H[i * size + j - 1];
-        if (N === S && S === E && E === W) mask[i * size + j] = 1;
+    for (let i = 1; i < n; i++)
+      for (let k = i * size + 1, end = k + n - 1; k < end; k++) {
+        const v = H[k - 1];
+        if (H[k + 1] === v && H[k - size] === v && H[k + size] === v) mask[k] = 1;
       }
-    }
     return mask;
   }
 

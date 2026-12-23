@@ -177,6 +177,10 @@ def _run_exact_job(job_id, n, a1, a2, b1, b2, c1, c2, seed, program=1):
             H, info = exact_sample(n, a1=a1, a2=a2, b1=b1, b2=b2,
                                    c1=c1, c2=c2, seed=seed)
             H = H.astype(np.float32)
+        elif (program == 2 and is_free_fermion(w) and min(w.values()) > 0
+              and _bits.available()):
+            H, info = _bits.shuffle_sample(n, w, master_seed=seed)
+            H = H.astype(np.float32)
         elif is_free_fermion(w) and _aztec.available():
             # On the symmetric free-fermion curve a^2 + b^2 = c^2 the model is
             # weighted domino tilings of the Aztec diamond, which shuffling

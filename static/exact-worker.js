@@ -299,14 +299,13 @@ function runCftp(x, { n, w, edge, region }, seed, progress) {
 // seed names a different sample. That one stays for links made with it.
 const BLOCK = 64;                         // sweeps
 
-function firstBlocks(n, w, region) {
-  if (region) return Math.max(1, Math.ceil(n * n / 8 / BLOCK));
+function firstBlocks(gap, w, share) {
   const A = w.a1 * w.a2, B = w.b1 * w.b2, C = w.c1 * w.c2;
   const d = (A + B - C) / (2 * Math.sqrt(A * B));
-  const perSite = 1.2 + 0.12 * Math.max(0, Math.log2(n / 64)) +
+  const perSite = 1.2 + 0.12 * Math.max(0, Math.log2(gap / 64)) +
                   2.8 * Math.max(0, d) ** 2 +
                   1.4 * Math.min(2, Math.max(0, -2 - d));
-  return Math.max(1, Math.ceil(perSite * n * n / BLOCK));
+  return Math.max(1, Math.ceil(share * perSite * gap * gap / BLOCK));
 }
 
 function drawBits(x, { n, w, edge, region }, seed, progress) {
@@ -328,8 +327,10 @@ function drawBits(x, { n, w, edge, region }, seed, progress) {
       L[i * size + j] = Math.abs(i - j);
       U[i * size + j] = Math.min(i + j, 2 * n - i - j);
     }
+  let gap = 1;
+  for (let k = 0; k < N; k++) gap = Math.max(gap, U[k] - L[k]);
   let count = 1, attempts = 1;
-  for (let from = firstBlocks(n, w, region); from * BLOCK <= 1 << 24;
+  for (let from = firstBlocks(gap, w, edge ? 0.6 : 1); from * BLOCK <= 1 << 24;
        from *= 2, attempts++) {
     x.vt_bits_start(z, lo, hi);
     let met = 0;
@@ -363,6 +364,19 @@ function drawAztec(x, n, w, seed) {
            info: { sweeps: 0, attempts: 1, method: "aztec-shuffling" } };
 }
 
+// Shuffling with one bit per height: sixvertex/_bits.c.
+function drawShuffled(x, { n, w }, seed) {
+  const N = (n + 1) * (n + 1);
+  x.vt_reset();
+  const words = seedWords(seed), sd = need(x.vt_alloc(4 * words.length));
+  const out = need(x.vt_alloc(N * 8));
+  new Uint32Array(x.memory.buffer, sd, words.length).set(words);
+  if (x.vt_shuffle(n, (w.a1 * w.a2) / (w.c1 * w.c2), sd, words.length, out))
+    need(0);
+  return { H: Int16Array.from(new Float64Array(x.memory.buffer, out, N)),
+           info: { sweeps: 0, attempts: 1, method: "shuffle-bits" } };
+}
+
 function uniforms(x, seed, count) {
   x.vt_reset();
   const words = seedWords(seed);
@@ -385,7 +399,7 @@ function uniforms(x, seed, count) {
 const MAX_SEQUENTIAL_N = 20;
 let sequentialTables = null;             // kept for the next sample of a run
 
-function sequentialSetUp(n, w, edge) {
+function sequentialSetUp(x, n, w, edge) {
   const key = JSON.stringify([n, w]) + (edge ? edge.join() : "");
   if (sequentialTables && sequentialTables.key === key) return sequentialTables;
   const size = n + 1, full = 1 << n;
@@ -408,52 +422,30 @@ function sequentialSetUp(n, w, edge) {
     left.push(edge[(i + 1) * size] > edge[i * size] ? 1 : 0);
     right.push(edge[(i + 1) * size + n] > edge[i * size + n] ? 1 : 0);
   }
-  // Only ratios within a row matter, so scale each row's weights to at most 1.
+  // Row by row from the bottom, by wasm/sequential.c. Only ratios within a
+  // row matter, so it scales each row's weights to at most 1.
+  x.vt_reset();
+  const ws = need(x.vt_alloc(48)), B = need(x.vt_alloc(8 * full));
+  const can = need(x.vt_alloc(full));
+  const R = need(x.vt_alloc(4 * full)), V = need(x.vt_alloc(8 * full));
+  const view = (T, p, len) => new T(x.memory.buffer, p, len);
+  view(Float64Array, ws, 6).set([w.a1, w.a2, w.b1, w.b2, w.c1, w.c2]);
+  view(Float64Array, B, full).fill(0);
+  view(Uint8Array, can, full).fill(0);
+  view(Float64Array, B, full)[bitsOf(n)] = 1;
+  view(Uint8Array, can, full)[bitsOf(n)] = 1;
   const rows = new Array(size), below = new Array(size);
-  let g = [new Float64Array(full), new Float64Array(full)];
-  let some = [new Uint8Array(full), new Uint8Array(full)];
-  let B = new Float64Array(full), can = new Uint8Array(full);
-  B[bitsOf(n)] = can[bitsOf(n)] = 1;
-  const keep = (i) => {
-    let count = 0, top = 0;
-    for (let m = 0; m < full; m++) {
-      if (can[m]) count++;
-      if (B[m] > top) top = B[m];
-    }
-    rows[i] = new Int32Array(count);
-    below[i] = new Float64Array(count);
-    for (let m = 0, k = 0; m < full; m++)
-      if (can[m]) {
-        B[m] /= top;
-        // A row that can occur but whose weight was lost would be left out of
-        // the sample without a word.
-        if (!(B[m] > 1e-280))
-          throw new Error("these weights are too far apart for the " +
-                          "sequential method at this n");
-        rows[i][k] = m;
-        below[i][k++] = B[m];
-      }
-  };
-  keep(n);
-  for (let i = n - 1; i >= 0; i--) {
-    g[left[i]].set(B); g[1 - left[i]].fill(0);
-    some[left[i]].set(can); some[1 - left[i]].fill(0);
-    const [g0, g1] = g, [s0, s1] = some;
-    for (let bit = full >> 1; bit; bit >>= 1)
-      for (let m = 0; m < full; m++) {
-        if (m & bit) continue;
-        const M = m | bit;                // this step down (m) or up (M)
-        const p = g0[m], q = g0[M], r = g1[m], s = g1[M];
-        g0[m] = w.a1 * p;
-        g1[M] = w.a2 * s;
-        g0[M] = w.c1 * r + w.b2 * q;
-        g1[m] = w.b1 * r + w.c2 * q;
-        const cross = s1[m] | s0[M];
-        s0[M] = s1[m] = cross;
-      }
-    B.set(g[right[i]]);
-    can.set(some[right[i]]);
-    keep(i);
+  for (let i = n; i >= 0; i--) {
+    const count = x.vt_seq_row(n, i < n ? 1 : 0, B, can, left[i] || 0,
+                               right[i] || 0, ws, R, V);
+    if (count === -2) need(0);
+    // A row that can occur but whose weight was lost would be left out of the
+    // sample without a word.
+    if (count < 0)
+      throw new Error("these weights are too far apart for the " +
+                      "sequential method at this n");
+    rows[i] = view(Int32Array, R, count).slice();
+    below[i] = view(Float64Array, V, count).slice();
   }
   sequentialTables = { key, edge, left, right, rows, below, start: bitsOf(0) };
   return sequentialTables;
@@ -462,7 +454,7 @@ function sequentialSetUp(n, w, edge) {
 function drawSequential(x, { n, w, edge }, seed) {
   if (n > MAX_SEQUENTIAL_N)
     throw new Error(`the sequential method stops at n = ${MAX_SEQUENTIAL_N}`);
-  const t = sequentialSetUp(n, w, edge), size = n + 1;
+  const t = sequentialSetUp(x, n, w, edge), size = n + 1;
   const u = uniforms(x, seed, n), H = new Int16Array(size * size);
   // weight of the vertex with these edges, by (l, t, b, r)
   const weight = new Float64Array(16);
@@ -478,23 +470,35 @@ function drawSequential(x, { n, w, edge }, seed) {
   };
   write(0);
   for (let i = 0; i < n; i++) {
-    const next = t.rows[i + 1], value = t.below[i + 1];
-    const cdf = new Float64Array(next.length);
+    // The rows that fit under this one, in increasing order, with their sums
+    // so far. Step by step, since most first steps rule out most rows: a few
+    // thousand are left of the 184756 at n = 20.
+    const next = t.rows[i + 1], value = t.below[i + 1], end = t.right[i];
+    const fits = [], cdf = [];
     let sum = 0;
-    for (let k = 0; k < next.length; k++) {
-      let p = value[k], l = t.left[i];
-      for (let bit = n - 1; bit >= 0 && p > 0; bit--) {
-        const up = (row >> bit) & 1, dn = (next[k] >> bit) & 1;
-        const r = l + dn - up;
-        p = r === 0 || r === 1 ? p * weight[8 * l + 4 * up + 2 * dn + r] : 0;
-        l = r;
+    const walk = (bit, l, m, p, lo, hi) => {      // next[lo .. hi - 1] match m
+      if (lo === hi) return;
+      if (bit < 0) {
+        if (l === end) { sum += p * value[lo]; fits.push(m); cdf.push(sum); }
+        return;
       }
-      if (l === t.right[i]) sum += p;
-      cdf[k] = sum;
-    }
+      const up = (row >> bit) & 1, M = m | (1 << bit);
+      let a = lo, b = hi;                 // where the rows with this bit start
+      while (a < b) {
+        const mid = (a + b) >> 1;
+        if (next[mid] < M) a = mid + 1; else b = mid;
+      }
+      for (let dn = 0; dn < 2; dn++) {
+        const r = l + dn - up;
+        if (r === 0 || r === 1)
+          walk(bit - 1, r, dn ? M : m, p * weight[8 * l + 4 * up + 2 * dn + r],
+               dn ? a : lo, dn ? hi : a);
+      }
+    };
+    walk(n - 1, t.left[i], 0, 1, 0, next.length);
     let k = 0;
     while (cdf[k] / sum <= u[i]) k++;
-    row = next[k];
+    row = fits[k];
     write(i + 1);
   }
   return { H, info: { sweeps: 0, attempts: 1, method: "exact-sequential" } };
@@ -531,6 +535,7 @@ function draw(x, job, progress) {
   const got = job.method === "aztec" ? drawAztec(x, job.n, job.w, s)
     : job.method === "sequential" ? drawSequential(x, job, s)
     : job.method === "stochastic" ? drawStochastic(x, job, s)
+    : job.method === "shuffle-bits" ? drawShuffled(x, job, s)
     : job.method === "cftp-bits" ? drawBits(x, job, s, progress || (() => {}))
     : runCftp(x, job, s, progress || (() => {}));
   got.info.seed = Number(s);
