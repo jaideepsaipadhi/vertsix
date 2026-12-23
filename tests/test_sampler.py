@@ -2274,7 +2274,7 @@ def test_model_switch_disables_rather_than_hides_and_restores_the_chain():
         "instead so the tool does not look like it lost features")
     assert "el.disabled = true" in body, "controls are not disabled in stochastic mode"
     assert "el.title =" in body, "disabled controls give no reason"
-    assert "if (!sampler) localInit();" in body, (
+    assert __import__('re').search(r"if \(!sampler\b[^\n]*\) localInit\(\);", body), (
         "switching back to DWBC does not rebuild the chain; Run will be dead")
 
 
@@ -5616,7 +5616,7 @@ def test_the_in_browser_chain_honours_the_seed_box():
     src = (root / "static" / "draw.js").read_text()
 
     i = src.index("const s0 = currentSeed();")
-    block = src[i:i + 400]
+    block = src[i:src.index("totalSweeps = 0;", i)]
     assert "new SixVertexJS(n, w, localSeed)" in block, block
     assert "makeShadow(n, w, localSeed)" in block, (
         "the shadow chain is not given the chain's seed to derive from:\n"

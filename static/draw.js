@@ -84,7 +84,7 @@
   // while the visitor's own machine sat idle. exact.wasm is the same C, and a
   // seed gives the same sample in either place. The server remains for the
   // sequential method, and for browsers that cannot run this.
-  const LOCAL_VERSION = "2";            // bump with exact.wasm or the worker
+  const LOCAL_VERSION = "3";            // bump with exact.wasm or the worker
   const LOCAL_MAX_CFTP_N = 400, LOCAL_MAX_AZTEC_N = 512;
   let localModule = null;
   const localJobs = new Set();
@@ -100,7 +100,7 @@
   })();
 
   function runsHere(w, n) {
-    const m = exactMethod(w, n);
+    const m = methodFor(w, n);
     return localModule !== null && (m === "cftp" || m === "aztec");
   }
 
@@ -131,7 +131,7 @@
         job.end(reject, new Error(e.message || "the sampler did not start"));
       };
       worker.postMessage({ module: localModule, n, w, seed,
-                           method: exactMethod(w, n) });
+                           method: methodFor(w, n), edge: boundary.edge });
     });
   }
 
@@ -139,6 +139,7 @@
   // called for each, in whatever order they finish.
   function drawMany(n, w, seeds, method, onSample) {
     const cores = navigator.hardwareConcurrency || 2;
+    const edge = boundary.edge;
     const pool = Math.max(1, Math.min(8, cores - 1, seeds.length));
     return new Promise((resolve, reject) => {
       const workers = [];
@@ -157,7 +158,7 @@
           if (next >= seeds.length) return;
           k = next++;
           worker.postMessage({ module: localModule, n, w, method,
-                               seed: seeds[k] });
+                               seed: seeds[k], edge });
         };
         worker.onmessage = ({ data }) => {
           if (data.error) return job.end(reject, new Error(data.error));
@@ -305,6 +306,37 @@
     return !!m && m.value === "domain";
   }
 
+  function isBoundary() {
+    const m = document.getElementById("model");
+    return !!m && m.value === "boundary";
+  }
+
+  // The boundary the square is sampled with. edge is null for domain wall,
+  // which the chain and the samplers have built in; error is set when the
+  // sides typed in admit no configuration, and then nothing may be sampled.
+  let boundary = { edge: null, sides: null, error: null };
+
+  function readBoundary(n) {
+    if (!isBoundary()) return { edge: null, sides: null, error: null };
+    try {
+      const sides = {}, text = {};
+      for (const side of ["top", "right", "bottom", "left"]) {
+        text[side] = document.getElementById(`bnd-${side}`).value.trim();
+        sides[side] = parseSide(text[side], side);
+      }
+      const edge = boundaryFromSides(n, sides);
+      return { edge, sides: text, ends: extremesOf(n, edge), error: null };
+    } catch (e) {
+      return { edge: null, sides: null, error: e.message };
+    }
+  }
+
+  // What setShown records about the model, for a picture of the square.
+  function squareModel() {
+    return boundary.edge ? { model: "boundary", sides: boundary.sides }
+                         : { model: "dwbc" };
+  }
+
   function companionSeed(s) {
     // The fluctuation view differences two samples, so they must not share a
     // seed. They did: both calls sent currentSeed(), so with any seed in the
@@ -396,7 +428,16 @@
            }[info.method] || "coupling from the past";
   }
 
-  function isExactSafe(w, n) { return exactMethod(w, n) !== null; }
+  // exactMethod is about domain wall. Any other boundary is CFTP at every n
+  // and Delta: the other two methods are built on the domain wall one. The
+  // server does not offer it.
+  function methodFor(w, n) {
+    if (!isBoundary()) return exactMethod(w, n);
+    if (localModule === null || boundary.error || n > MAX_CFTP_N) return null;
+    return exactMethod(w, Math.max(n, MAX_EXACT_N + 1)) ? "cftp" : null;
+  }
+
+  function isExactSafe(w, n) { return methodFor(w, n) !== null; }
 
   // Seconds-long jobs do not need a poll every 100 ms, but most samples finish
   // in well under a second, and a flat 1 s first poll made every one of them
@@ -478,7 +519,7 @@
 
     const n = parseInt(nSlider.value, 10);
     updateShownNote();
-    const method = exactMethod(w, n);
+    const method = methodFor(w, n);
     const safe = method !== null;
     // In stochastic mode this button drives the other model; keep it off.
     // Without this check, moving any slider re-enabled it.
@@ -556,7 +597,15 @@
     btnExact.style.cursor = safe ? "pointer" : "not-allowed";
     exactGateNote.style.display = safe ? "none" : "block";
     const inRegion = C >= A * (1 - 1e-12) && C >= B * (1 - 1e-12);
-    if (!safe && inRegion) {
+    const bndMsg = document.getElementById("boundary-msg");
+    if (bndMsg)
+      bndMsg.textContent = boundary.error ? boundary.error
+        : isBoundary() && localModule === null
+        ? "this browser could not load the exact sampler, so only the live " +
+          "chain is available for this boundary" : "";
+    if (!safe && isBoundary() && (boundary.error || localModule === null)) {
+      exactGateNote.style.display = "none";     // boundary-msg says why
+    } else if (!safe && inRegion) {
       // The weights are fine; only the size is over the limit.
       exactGateNote.innerHTML =
         `Exact sampling at these weights is limited to n &le; ${MAX_CFTP_N} ` +
@@ -565,6 +614,7 @@
           ? `, or use the &Delta; = 0 button, where a faster method reaches ` +
             `n = ${MAX_FREE_FERMION_N}.` : `.`);
     } else if (!safe) {
+      // (the weights are what is wrong)
       exactGateNote.innerHTML =
         `Exact sampling for non-uniform weights uses an exact sequential ` +
         `(transfer-matrix) method whose cost grows exponentially with n, so ` +
@@ -1117,7 +1167,14 @@
     } else {
       out.push(shown.model === "domain"
         ? "model: six-vertex on a general domain (blocks removed)"
+        : shown.model === "boundary"
+        ? "model: six-vertex on a square with a fixed boundary"
         : "model: six-vertex, domain wall boundary conditions");
+      if (shown.model === "boundary")
+        out.push("boundary heights / n, at equally spaced points: " +
+          ["top", "right", "bottom", "left"]
+            .map(k => `${k} ${shown.sides[k]}`).join("; ") +
+          " (top and bottom left to right, left and right top to bottom)");
       out.push(`a1 = ${w.a1}, a2 = ${w.a2}, b1 = ${w.b1}, b2 = ${w.b2}, ` +
                `c1 = ${w.c1}, c2 = ${w.c2}`);
       if (shown.model === "domain")
@@ -1163,7 +1220,8 @@
                 : shown.method ? ", exact" : ", Markov chain");
     // A running chain picks new weights up on its next step; a still picture
     // does not, and must not look as though it had.
-    if (shown.model === "dwbc" && !playing && !isStochastic() && !isDomain() &&
+    if (shown.model === squareModel().model && !playing && !isStochastic() &&
+        !isDomain() &&
         !sameWeights(w, currentWeights()))
       text += ". The sliders have moved since it was drawn.";
     el.textContent = text;
@@ -1193,7 +1251,8 @@
                  "the picture, tab separated");
       lines.push(shown.model === "stochastic"
         ? "convention: neighbouring values differ by 0 or -1 (stochastic)"
-        : "convention: neighbouring values differ by +1 or -1 (DWBC)");
+        : "convention: neighbouring values differ by +1 or -1" +
+          (shown.model === "dwbc" ? " (DWBC)" : ""));
       lines.push("note: the two models use DIFFERENT height conventions; " +
                  "the face rule for one does not apply to the other");
       if (shown.model === "domain") {
@@ -1449,8 +1508,23 @@
       // state; it cannot undo a different history of slider moves.
       const s0 = currentSeed();
       const localSeed = s0 === null ? (Date.now() & 0xffffffff) : (s0 >>> 0);
+      boundary = readBoundary(n);
+      if (boundary.error) {
+        // Keep the last picture, which still says what it is, but leave no
+        // chain that would run under a boundary it does not have.
+        sampler = shadow = null;
+        hudStatus.textContent = "no such boundary";
+        updateDeltaDisplay();
+        busy = false;
+        hideLoadingScreen();
+        return;
+      }
       sampler = new SixVertexJS(n, w, localSeed);
       shadow = makeShadow(n, w, localSeed);
+      if (boundary.edge) {
+        sampler.H.set(boundary.ends.lo);
+        shadow.H.set(boundary.ends.hi);
+      }
       totalSweeps = 0;
       sweepCount.textContent = totalSweeps;
       hudDevice.textContent = "in-browser (JS)";
@@ -1458,7 +1532,7 @@
       sampler.seed = localSeed;
       exactInfo.textContent = "";       // described the previous picture
       renderFrame(frameFromSampler(sampler));
-      setShown({ model: "dwbc", weights: w, method: null, seed: localSeed,
+      setShown({ ...squareModel(), weights: w, method: null, seed: localSeed,
                  sweeps: 0, retargeted: false,
                  from: "a deterministic starting state" });
       updateDeltaDisplay();
@@ -1606,7 +1680,7 @@
     if (shadow) shadow.step(sweeps);
     const now = currentWeights();       // what sampler.w was set to
     const rec = shown.method
-      ? { model: "dwbc", weights: shown.weights, method: null, sweeps: 0,
+      ? { ...squareModel(), weights: shown.weights, method: null, sweeps: 0,
           retargeted: false, seed: sampler.seed,
           from: `the exact sample with seed ${shown.seed} (${shown.method})` }
       : { ...shown };
@@ -1744,7 +1818,7 @@
       lastFrame = A;
       sampler = null;
       arrowFrame = null;
-      setShown({ model: "dwbc", weights: w, method: methodName(A.info),
+      setShown({ ...squareModel(), weights: w, method: methodName(A.info),
                  seed: A.info.seed, seed2: B.info.seed });
       viewMode.value = "fluct";
       const legend = document.getElementById("vertex6-legend");
@@ -1793,6 +1867,9 @@
     const domNote = document.getElementById("domain-note");
     if (domParams) domParams.style.display = domain ? "block" : "none";
     if (domNote) domNote.style.display = domain ? "block" : "none";
+    for (const id of ["boundary-params", "boundary-note"])
+      document.getElementById(id).style.display =
+        isBoundary() ? "block" : "none";
 
     if (stochParams) stochParams.style.display = stoch ? "block" : "none";
     if (stochNote) stochNote.style.display = stoch ? "block" : "none";
@@ -1813,6 +1890,8 @@
         ? "six-vertex height-function sampler \u00b7 general domain (Gorin\u2013Kenyon)"
         : stoch
         ? "six-vertex height-function sampler \u00b7 stochastic, free exit"
+        : isBoundary()
+        ? "six-vertex height-function sampler \u00b7 fixed boundary conditions"
         : sub.dataset.dwbc;
     }
 
@@ -1869,7 +1948,9 @@
       // A stochastic sample clears the live chain (different model, different
       // boundary conditions), so switching back must rebuild it -- otherwise
       // Run is silently dead, exactly as it was after an exact sample once.
-      if (!sampler) localInit();
+      // The square's two models have different boundaries, so a chain of one
+      // cannot carry on as the other.
+      if (!sampler || (!domain && shown.model !== modelSel.value)) localInit();
       updateDeltaDisplay();
     }
     if (stoch && sb1 && sb2) {
@@ -2013,7 +2094,39 @@
     }
   }
 
-  if (modelSel) modelSel.addEventListener("change", updateModelUI);
+  if (modelSel) modelSel.addEventListener("change", () => {
+    bumpParams();              // a sample of the previous model is not wanted
+    updateModelUI();
+  });
+
+  // --- boundary conditions typed in by hand --------------------------------
+  const BOUNDARY_PRESETS = {
+    flat: ["0, 0", "0, 0", "0, 0", "0, 0"],
+    half: ["0, 1/2", "1/2, 0", "1/2, 0", "0, 1/2"],
+    steps: ["0, 0, 1/3, 1/3", "1/3, 1/3, 0, 0", "1/3, 1/3, 0, 0",
+            "0, 0, 1/3, 1/3"],
+    corner: ["0, 1/2, 1/2", "1/2, 0", "0, 1/2, 0", "0, 1/2, 0"],
+    wall: ["0, 1", "1, 0", "1, 0", "0, 1"],
+  };
+  {
+    const preset = document.getElementById("bnd-preset");
+    const inputs = ["top", "right", "bottom", "left"]
+      .map(k => document.getElementById(`bnd-${k}`));
+    let timer = null;
+    const rebuild = () => { if (isBoundary()) localInit(); };
+    preset.addEventListener("change", () => {
+      const v = BOUNDARY_PRESETS[preset.value];
+      if (!v) return;
+      inputs.forEach((el, k) => { el.value = v[k]; });
+      rebuild();
+    });
+    for (const el of inputs) el.addEventListener("input", () => {
+      preset.value = "custom";
+      bumpParams();
+      clearTimeout(timer);
+      timer = setTimeout(rebuild, 300);
+    });
+  }
   buildDomainGrid();
   {
     const db = document.getElementById("btn-domain");
@@ -2116,7 +2229,7 @@
       }
     }
     renderFrame(frameFromSampler(sampler));
-    setShown({ model: "dwbc", weights: w, seed: inf.seed,
+    setShown({ ...squareModel(), weights: w, seed: inf.seed,
                method: methodName(inf) });
     hudDevice.textContent = `in-browser (JS), seeded from an exact sample ` +
                             `drawn ${where === "the server" ? "on" : "in"} ${where}`;
@@ -2128,7 +2241,7 @@
   // The sequential method is server-only, so small n uses CFTP or shuffling
   // here, wherever they are valid.
   function averageMethod(w, n) {
-    return localModule === null ? null
+    return localModule === null ? null : isBoundary() ? methodFor(w, n)
       : exactMethod(w, Math.max(n, MAX_EXACT_N + 1));
   }
 

@@ -629,3 +629,136 @@ def test_each_average_exports_as_the_picture_on_screen(local_page):
         off = np.abs(np.array(shown) - np.array(fills).astype(int)).max(1)
         assert (off <= 2).mean() > 0.95, (view, np.sort(off)[-30:])
     assert len(bodies) == 3
+
+
+# --- boundary conditions other than domain wall ------------------------------
+
+STEPS = ([0, 0, 1 / 3, 1 / 3], [1 / 3, 1 / 3, 0, 0],
+         [1 / 3, 1 / 3, 0, 0], [0, 0, 1 / 3, 1 / 3])
+
+
+def with_boundary(p, preset, n=20, c=2, seed=7):
+    p.set("c1-weight", c)
+    p.set("seed", seed)
+    p.size(n)
+    p.page.select_option("#model", "boundary")
+    p.page.select_option("#bnd-preset", preset)
+    time.sleep(0.1)
+
+
+def test_a_boundary_sample_is_the_package_s(local_page):
+    from sixvertex import cftp_sample, piecewise_boundary
+    p = local_page
+    with_boundary(p, "steps")
+    assert p.sample().startswith("exact sample")
+    B = piecewise_boundary(20, *STEPS)
+    w = dict(a1=1, a2=1, b1=1, b2=1, c1=2, c2=2)
+    H = cftp_sample(20, w, master_seed=7, boundary=B)[0]
+    text = p.download("btn-save-heights")
+    assert (table(text) == H).all()
+    assert (table(p.download("btn-save-types")) == types_of(H)).all()
+    assert "square with a fixed boundary" in text and "domain wall" not in text
+    assert "top 0, 0, 1/3, 1/3; right 1/3, 1/3, 0, 0" in text
+    # averages: the first sample is this one, and the rim never moves
+    p.set("average-count", 6)
+    p.click("btn-average")
+    p.wait_text("exact-info", "independent exact samples")
+    mean = table(p.download("btn-avg-mean"))
+    assert (mean[0] == B[0]).all() and (mean[:, -1] == B[:, -1]).all()
+    seeds = re.search(r"^# seeds: (.*)$", p.download("btn-avg-samples"),
+                      re.M).group(1).split()
+    mine = [cftp_sample(20, w, master_seed=int(s), boundary=B)[0]
+            for s in seeds]
+    assert np.allclose(mean, np.mean(mine, 0), atol=1e-12)
+    p.click("btn-fluct")
+    p.wait_text("exact-info", "height fluctuations")
+    assert "fixed boundary" in p.download("btn-save-svg")
+
+
+def test_the_domain_wall_preset_is_domain_wall(local_page):
+    H = draw_exact(local_page)
+    with_boundary(local_page, "wall")
+    local_page.sample()
+    assert (table(local_page.download("btn-save-heights")) == H).all()
+
+
+def test_the_live_chain_keeps_the_boundary(page):
+    """With and without the exact sampler; the chain needs neither."""
+    from sixvertex import piecewise_boundary
+    with_boundary(page, "steps")
+    for _ in range(10):
+        page.click("btn-step")
+    text = page.download("btn-save-heights")
+    H, B = table(text), piecewise_boundary(20, *STEPS)
+    for a, b in ((H[0], B[0]), (H[-1], B[-1]), (H[:, 0], B[:, 0]),
+                 (H[:, -1], B[:, -1])):
+        assert (a == b).all()
+    assert (abs(np.diff(H, axis=0)) == 1).all()
+    assert (abs(np.diff(H, axis=1)) == 1).all()
+    assert "NOT an exact sample" in text and "fixed boundary" in text
+
+
+def test_an_impossible_boundary_stops_everything_and_says_why(local_page):
+    p = local_page
+    with_boundary(p, "half")
+    p.sample()
+    before = p.download("btn-save-heights")
+    for value, message in (("0, 2", "disagree at the top right"),
+                           ("0, 5, 1/2", "more than their distance"),
+                           ("0, x", "at least two heights")):
+        p.set("bnd-top", value)
+        time.sleep(0.5)
+        assert message in p.text("boundary-msg")
+        assert p.disabled("btn-exact") and p.disabled("btn-average")
+        for el in ("btn-step", "btn-fluct"):
+            p.click(el)
+        assert p.download("btn-save-heights") == before
+    p.set("bnd-top", "0, 0.5")
+    time.sleep(0.5)
+    assert p.text("boundary-msg") == "" and not p.disabled("btn-exact")
+    assert p.sample().startswith("exact sample")
+
+
+def test_switching_models_ends_the_sample_and_changes_the_chain(local_page):
+    p = local_page
+    with_boundary(p, "flat", n=300)
+    p.click("btn-exact")
+    time.sleep(0.5)
+    p.page.select_option("#model", "dwbc")
+    p.wait_text("exact-info", "", timeout=2)
+    time.sleep(0.5)
+    assert not p.disabled("btn-exact")
+    text = p.download("btn-save-heights")
+    assert "domain wall" in text and table(text)[0, -1] == 300
+
+
+def test_an_edited_boundary_ends_the_sample(local_page):
+    p = local_page
+    with_boundary(p, "flat", n=300)
+    p.click("btn-exact")
+    time.sleep(0.5)
+    p.set("bnd-top", "0, 1/4, 0")
+    p.wait_text("exact-info", "discarded", timeout=2)
+
+
+def test_without_the_module_only_the_chain_is_offered(server_page):
+    with_boundary(server_page, "half")
+    assert server_page.disabled("btn-exact")
+    assert "could not load" in server_page.text("boundary-msg")
+
+
+def test_delta_zero_with_another_boundary_does_not_shuffle(local_page):
+    """The shuffling sampler only knows the domain wall boundary."""
+    p = local_page
+    with_boundary(p, "steps")
+    p.click("btn-delta0")
+    assert "CFTP" in p.sample()
+
+
+def test_run_works_after_coming_back_from_the_stochastic_model(page):
+    stochastic(page)
+    page.page.select_option("#model", "dwbc")
+    page.click("btn-play")
+    time.sleep(0.4)
+    page.click("btn-play")
+    assert int(page.text("sweep-count")) > 0

@@ -21,6 +21,7 @@ import math
 import numpy as np
 
 from . import faces
+from .boundary import boundary_extremes
 
 # Optional C accelerator. Imported defensively: it compiles on first use, and
 # nothing it can fail at -- missing compiler, read-only cache, unknown
@@ -398,8 +399,12 @@ def _estimate_T(n, weights=None):
 
 def cftp_sample(n, weights, master_seed=None, initial_T=None, max_T=1 << 20,
                 progress_cb=None, check_monotone=False,
-                 fast_rng=False):
-    """Draw one exact sample. Raises ValueError outside the monotone region."""
+                 fast_rng=False, boundary=None):
+    """Draw one exact sample. Raises ValueError outside the monotone region.
+
+    ``boundary`` replaces domain wall boundary conditions with another fixed
+    boundary; see sixvertex/boundary.py.
+    """
     if not in_monotone_region(weights):
         A = weights["a1"] * weights["a2"]
         B = weights["b1"] * weights["b2"]
@@ -417,12 +422,15 @@ def cftp_sample(n, weights, master_seed=None, initial_T=None, max_T=1 << 20,
     tbl = _weight_table(weights)
     if initial_T is None:
         initial_T = _estimate_T(n, weights)
+    if boundary is None:
+        start = extremal_height(n, "lo"), extremal_height(n, "hi")
+    else:
+        start = boundary_extremes(n, boundary)
     T, attempts, violations = initial_T, 0, 0
     pu = None
     while T <= max_T:
         attempts += 1
-        Hlo = np.ascontiguousarray(extremal_height(n, "lo"))
-        Hhi = np.ascontiguousarray(extremal_height(n, "hi"))
+        Hlo, Hhi = start[0].copy(), start[1].copy()
 
         # Four tiers, fastest first. All four are bit-for-bit identical to the
         # numpy reference -- they consume the same random values at the same

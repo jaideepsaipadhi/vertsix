@@ -327,6 +327,15 @@ a stop button. The server is still used for the sequential method (n ≤ 14),
 general domains and the stochastic model, and for everything if the browser
 cannot load the module.
 
+**Other boundary conditions.** "six-vertex, your own boundary" samples the
+square with any piecewise linear boundary height, typed in side by side. CFTP
+only uses the domain wall boundary for its two starting configurations, so it
+is exact for every fixed boundary that has a configuration, on the same region
+of weights and at the same speed. In Python, `piecewise_boundary` rounds such
+a boundary to the lattice and `cftp_sample(..., boundary=edge)` takes that or
+any other valid rim. `tests/test_boundary.py` checks four boundaries against
+their enumerated laws at n = 4, and the page against Python.
+
 **Averages.** "average over samples" draws 2 to 10000 independent exact
 samples in the browser, one worker per spare core, and shows the density of c
 vertices, the mean height and its variance. Each saves as a table, along with

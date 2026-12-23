@@ -44,7 +44,93 @@ function need(pointer) {
   return pointer;
 }
 
-function drawCftp(x, n, w, seed, progress) {
+// --- boundary conditions other than domain wall ---------------------------
+// sixvertex/boundary.py, restated; the reasons are given there. An "edge" is
+// an (n+1) x (n+1) array of which only the rim is read.
+
+function parseSide(text, name) {
+  const v = text.split(/[\s,;]+/).filter(Boolean).map(t => {
+    const m = t.match(/^([-+]?[\d.]+)(?:\/([\d.]+))?$/);
+    return m ? Number(m[1]) / (m[2] === undefined ? 1 : Number(m[2])) : NaN;
+  });
+  if (v.length < 2 || !v.every(Number.isFinite))
+    throw new Error(`${name}: give at least two heights, such as 0, 1/2, 1`);
+  return v;
+}
+
+function boundaryFromSides(n, sides) {
+  const s = {};
+  for (const [name, v] of Object.entries(sides)) {
+    s[name] = Array.from({ length: n + 1 }, (_, t) => {
+      const x = t * (v.length - 1) / n;
+      const k = Math.min(Math.floor(x), v.length - 2);
+      return v[k] + (v[k + 1] - v[k]) * (x - k);
+    });
+  }
+  for (const [a, i, b, j, where] of [
+    ["top", 0, "left", 0, "top left"], ["top", n, "right", 0, "top right"],
+    ["bottom", 0, "left", n, "bottom left"],
+    ["bottom", n, "right", n, "bottom right"]]) {
+    if (Math.abs(s[a][i] - s[b][j]) > 1e-9)
+      throw new Error(`${a} and ${b} disagree at the ${where} corner: ` +
+                      `${+s[a][i].toFixed(6)} and ${+s[b][j].toFixed(6)}`);
+  }
+  const nearest = (g, parity) => {
+    const t = Math.floor(Math.floor(g * n * 1e6 + 0.5) / 1e6 + 1);
+    return t - (((t - parity) % 2) + 2) % 2;
+  };
+  const size = n + 1, H = new Int32Array(size * size);
+  for (let k = 0; k <= n; k++) {
+    H[k * size] = nearest(s.left[k], k);
+    H[k * size + n] = nearest(s.right[k], k + n);
+    H[k] = nearest(s.top[k], k);
+    H[n * size + k] = nearest(s.bottom[k], k + n);
+  }
+  return H;
+}
+
+// Smallest and largest height functions with this rim. Two passes over the
+// grid give the distance bounds exactly for the L1 metric on a square.
+function extremesOf(n, edge) {
+  const size = n + 1, N = size * size;
+  const lo = new Int32Array(N).fill(-1e9), hi = new Int32Array(N).fill(1e9);
+  const rim = [];
+  for (let k = 0; k <= n; k++) rim.push(k, n * size + k, k * size, k * size + n);
+  for (const k of rim) lo[k] = hi[k] = edge[k];
+  const pull = (k, m) => {
+    if (lo[m] - 1 > lo[k]) lo[k] = lo[m] - 1;
+    if (hi[m] + 1 < hi[k]) hi[k] = hi[m] + 1;
+  };
+  for (let i = 0; i <= n; i++)
+    for (let j = 0; j <= n; j++) {
+      const k = i * size + j;
+      if (i > 0) pull(k, k - size);
+      if (j > 0) pull(k, k - 1);
+    }
+  for (let i = n; i >= 0; i--)
+    for (let j = n; j >= 0; j--) {
+      const k = i * size + j;
+      if (i < n) pull(k, k + size);
+      if (j < n) pull(k, k + 1);
+    }
+  for (const k of rim) {
+    if (lo[k] === edge[k] && hi[k] === edge[k]) continue;
+    const at = q => [Math.floor(q / size), q % size], [i, j] = at(k);
+    let worst = k, excess = -Infinity, dist = 0;
+    for (const q of rim) {
+      const [a, b] = at(q), d = Math.abs(a - i) + Math.abs(b - j);
+      const e = Math.abs(edge[q] - edge[k]) - d;
+      if (e > excess) { excess = e; worst = q; dist = d; }
+    }
+    throw new Error(
+      `no configuration has this boundary: the heights at (${i}, ${j}) and ` +
+      `(${at(worst).join(", ")}) differ by ${Math.abs(edge[worst] - edge[k])}` +
+      `, more than their distance ${dist}`);
+  }
+  return { lo, hi };
+}
+
+function drawCftp(x, n, w, seed, progress, edge) {
   const size = n + 1, N = size * size;
   x.vt_reset();
   const lo = need(x.vt_alloc(N * 8)), hi = need(x.vt_alloc(N * 8));
@@ -57,10 +143,12 @@ function drawCftp(x, n, w, seed, progress) {
   doubles(tbl, 16).set(FACE_ORDER.map(k => (k ? w[k] : 0)));
   x.vt_build_pu(tbl, pu);
 
+  const start = edge ? extremesOf(n, edge) : null;
   let count = 64;
   for (let T = firstWindow(n, w), attempts = 1; T <= MAX_T; T *= 2, attempts++) {
     const L = doubles(lo, N), U = doubles(hi, N);
-    for (let i = 0; i <= n; i++) {
+    if (start) { L.set(start.lo); U.set(start.hi); }
+    else for (let i = 0; i <= n; i++) {
       for (let j = 0; j <= n; j++) {
         L[i * size + j] = Math.abs(i - j);
         U[i * size + j] = Math.min(i + j, 2 * n - i - j);
@@ -98,10 +186,10 @@ function drawAztec(x, n, w, seed) {
            info: { sweeps: 0, attempts: 1, method: "aztec-shuffling" } };
 }
 
-function draw(x, { n, w, seed, method }, progress) {
+function draw(x, { n, w, seed, method, edge }, progress) {
   const s = normaliseSeed(seed);
   const got = method === "aztec" ? drawAztec(x, n, w, s)
-                                 : drawCftp(x, n, w, s, progress || (() => {}));
+                                 : drawCftp(x, n, w, s, progress || (() => {}), edge);
   got.info.seed = Number(s);
   return got;
 }

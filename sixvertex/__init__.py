@@ -52,6 +52,7 @@ import math as _math
 from .sampler import SixVertexSampler
 from .exact import exact_sample, ExactSampler, MAX_EXACT_N
 from .cftp_exact import cftp_sample, in_monotone_region
+from .boundary import BoundaryError, piecewise_boundary
 from . import stochastic
 
 __version__ = "0.1.0"
@@ -61,6 +62,7 @@ __all__ = [
     "in_monotone_region", "stochastic", "delta", "sample", "MAX_EXACT_N",
     "free_fermion_sample", "is_free_fermion",
     "free_fermion_creation_probability",
+    "piecewise_boundary", "BoundaryError",
     "__version__",
 ]
 
