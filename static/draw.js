@@ -85,8 +85,8 @@
   // seed gives the same sample in either place. The server remains for
   // browsers that cannot run this; with one that can, the page needs no server
   // at all, only its files.
-  const LOCAL_VERSION = "6";            // bump with exact.wasm or the worker
-  const LOCAL_MAX_CFTP_N = 400, LOCAL_MAX_AZTEC_N = 512;
+  const LOCAL_VERSION = "7";            // bump with exact.wasm or the worker
+  const LOCAL_MAX_CFTP_N = 512, LOCAL_MAX_AZTEC_N = 512;
   let localModule = null;
   const localJobs = new Set();
 
@@ -100,28 +100,12 @@
     }
   })();
 
-  // One large sample can be shared between threads if the browser lets workers
-  // share memory, which it does only for a page served with the two headers
-  // that server.py adds. The sample is the same either way.
-  let threadModule = null;
-  const threadsReady = (async () => {
-    if (!self.crossOriginIsolated) return;
-    try {
-      const res = await fetch(`exact-threads.wasm?v=${LOCAL_VERSION}`);
-      if (res.ok)
-        threadModule = await WebAssembly.compile(await res.arrayBuffer());
-    } catch (e) {
-      dinfo(`large samples will use one thread (${e.message})`);
-    }
-  })();
-
-  // Below about n = 80 a sample is over before the threads have started.
-  // One core is left for the page, and `jobs` samples share the rest.
-  function threadCount(n, jobs) {
-    if (threadModule === null || n < 80) return 1;
-    const spare = (navigator.hardwareConcurrency || 2) - 1;
-    return Math.max(1, Math.min(8, Math.floor(spare / jobs),
-                                Math.floor(n / 20)));
+  // Coupling from the past comes in two programs: the bit sampler, which is a
+  // hundred times faster, and the one before it. A seed names a different
+  // sample in each, so a link from before (v=1) is drawn by the older one.
+  let olderCftp = false;
+  function program(method) {
+    return method === "cftp" && !olderCftp ? "cftp-bits" : method;
   }
 
   function runsHere(w, n) {
@@ -130,7 +114,7 @@
   }
 
   // region: a general domain from domainRegion, or nothing for the square.
-  function drawHere(n, w, seed, onProgress, region, jobs = 1) {
+  function drawHere(n, w, seed, onProgress, region) {
     if (seed === null)
       seed = crypto.getRandomValues(new Uint32Array(1))[0] >>> 1;
     return new Promise((resolve, reject) => {
@@ -155,12 +139,9 @@
         e.preventDefault();
         job.end(reject, new Error(e.message || "the sampler did not start"));
       };
-      const method = region ? "cftp"
-        : isStochastic() ? "stochastic" : methodFor(w, n);
-      const count = method === "cftp" ? threadCount(n, jobs) : 1;
+      const method = program(region ? "cftp"
+        : isStochastic() ? "stochastic" : methodFor(w, n));
       worker.postMessage({ module: localModule, n, w, seed, method,
-                           threads: count > 1
-                             ? { module: threadModule, count } : null,
                            edge: region ? null : boundary.edge, region });
     });
   }
@@ -168,6 +149,7 @@
   // Many samples at once, one worker per spare core. onSample(k, H, info) is
   // called for each, in whatever order they finish.
   function drawMany(n, w, seeds, method, onSample, region) {
+    method = program(method);
     const cores = navigator.hardwareConcurrency || 2;
     const edge = region ? null : boundary.edge;
     const pool = Math.max(1, Math.min(8, cores - 1, seeds.length));
@@ -423,8 +405,8 @@
   let MAX_FREE_FERMION_N = 0;
 
   // Above this n, CFTP is still exact but the wait becomes noticeable
-  // (0.7 s at n = 128, 3 s at n = 200, 8 s at n = 250 on two cores).
-  const CFTP_SLOW_N = 128;
+  // (0.3 s to 2 s at n = 256, 6 s to 34 s at n = 512, on one core).
+  const CFTP_SLOW_N = 256;
 
   // And below this Delta the coalescence time climbs steeply whatever n is:
   // the measured counts are flat down to about -5 and then take off (at
@@ -459,9 +441,11 @@
     return null;
   }
 
+  const BITS_NAME = "coupling from the past, bit sampler";
   function methodName(info) {
     return { "exact-sequential": "sequential transfer-matrix method",
              "aztec-shuffling": "domino shuffling on the Aztec diamond",
+             "cftp-bits": BITS_NAME,
            }[info.method] || "coupling from the past";
   }
 
@@ -624,8 +608,8 @@
           `Exact sampling is valid here but slow: ${why}. The sweeps needed ` +
           `for the two chains to meet grow about like n\u00b2 while \u0394 ` +
           `stays above about \u22125, and each sweep is another n\u00b2 ` +
-          `(about 3 s at n = 128, 20 s at n = 200 and minutes at n = 400, ` +
-          `on an ordinary machine); below ` +
+          `(about 2 s at n = 256, 15 s at n = 400 and 35 s at n = 512 on an ` +
+          `ordinary machine, and a fifth of that at a = b = c); below ` +
           `\u0394 \u2248 \u22125 they climb steeply on top of that \u2014 ` +
           `at n = 16 the count goes 256, 1024, 2048, 16384 at ` +
           `\u0394 = \u22123, \u22126, \u221210, \u221215. ${advice}`;
@@ -1284,7 +1268,7 @@
   function pictureHash() {
     if (!shown || !shown.method || !lastFrame) return null;
     const w = shown.weights, q = new URLSearchParams();
-    q.set("v", "1");
+    q.set("v", shown.method === BITS_NAME ? "2" : "1");
     q.set("model", shown.model);
     q.set("n", lastFrame.n);
     for (const [k, x] of Object.entries(w)) q.set(k, x);
@@ -1329,7 +1313,7 @@
           throw new Error(`${name} = ${value} is outside the range allowed here`);
       } else el.value = value;
     };
-    if (get("v") !== "1")
+    if (!["1", "2"].includes(get("v")))
       throw new Error("it was made by a newer version of this page");
     const model = get("model");
     if (!["dwbc", "boundary", "domain", "stochastic"].includes(model))
@@ -1402,8 +1386,14 @@
       if (boundary.error) throw new Error(boundary.error);
       const el = document.getElementById(button);
       if (el.disabled) throw new Error("this browser cannot draw it here");
+      olderCftp = location.hash.startsWith("#v=1&");
       el.click();
+      if (olderCftp) (async () => {       // for this picture only
+        while (exactInFlight) await new Promise(r => setTimeout(r, 5));
+        olderCftp = false;
+      })();
     } catch (e) {
+      olderCftp = false;
       failed = e.message;
       localInit();
     }
@@ -2029,9 +2019,7 @@
   });
 
   async function fetchExactSample(n, w, seedOverride) {
-    // (two at once: only the fluctuation view asks for samples this way)
-    if (runsHere(w, n))
-      return drawHere(n, w, seedOverride, null, undefined, 2);
+    if (runsHere(w, n)) return drawHere(n, w, seedOverride);
 
     // One exact sample from the server, with the same poll-failure tolerance
     // as the main handler: a long job is many requests and an isolated bad
@@ -2042,7 +2030,8 @@
       body: JSON.stringify({
         n, a1: w.a1, a2: w.a2, b1: w.b1, b2: w.b2,
         c_up: w.c1, c_down: w.c2,
-        seed: seedOverride === undefined ? currentSeed() : seedOverride }),
+        seed: seedOverride === undefined ? currentSeed() : seedOverride,
+        program: olderCftp ? 1 : 2 }),
     });
     const startData = await startRes.json();
     if (!startData.ok) throw new Error(startData.error || "failed to start");
@@ -2421,7 +2410,7 @@
           x_cuts: xc, y_cuts: yc, I: DOMAIN_I,
           // same omission as the DWBC button: the server has always accepted
           // a seed on this endpoint, the client just never sent one
-          seed: currentSeed(),
+          seed: currentSeed(), program: olderCftp ? 1 : 2,
         }),
       });
       const sd = await start.json();
@@ -2842,7 +2831,8 @@
         // one drawn with it.
         body: JSON.stringify({ n, c_up: w.c1, c_down: w.c2, a1: w.a1,
                                a2: w.a2, b1: w.b1, b2: w.b2,
-                               seed: currentSeed() }),
+                               seed: currentSeed(),
+                               program: olderCftp ? 1 : 2 }),
       });
       const startData = await startRes.json();
       if (!startData.ok) {
@@ -3108,7 +3098,7 @@
     .catch(() => {});
   // A browser that can draw the samples itself is not held to the server's
   // limits. After the config, which would otherwise overwrite these.
-  Promise.all([configured, localReady, threadsReady]).then(() => {
+  Promise.all([configured, localReady]).then(() => {
     if (localModule === null) return;
     MAX_CFTP_N = Math.max(MAX_CFTP_N, LOCAL_MAX_CFTP_N);
     MAX_ANY_WEIGHTS_N = MAX_SEQUENTIAL_N;       // from exact-worker.js

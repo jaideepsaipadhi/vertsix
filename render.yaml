@@ -7,18 +7,9 @@
 # This describes a NEW service and changes no existing one. Keep the name
 # different from any service already in the account: a Blueprint is applied to
 # an existing service of the same name.
-#
-# The two headers let the page share memory between threads; see server.py.
 services:
   - type: web
     name: vertsix-page
     runtime: static
     buildCommand: "true"
     staticPublishPath: ./static
-    headers:
-      - path: /*
-        name: Cross-Origin-Opener-Policy
-        value: same-origin
-      - path: /*
-        name: Cross-Origin-Embedder-Policy
-        value: require-corp

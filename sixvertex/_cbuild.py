@@ -63,6 +63,8 @@ def artifact_name(source: pathlib.Path, flags, prefix: str) -> str:
     """
     h = hashlib.sha256()
     h.update(source.read_bytes())
+    for header in sorted(source.parent.glob("_*.h")):      # what it includes
+        h.update(header.read_bytes())
     h.update(b"\0".join(f.encode() for f in flags))
     h.update(compiler().encode())
     h.update(sysconfig.get_platform().encode())

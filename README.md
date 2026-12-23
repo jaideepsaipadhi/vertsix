@@ -382,7 +382,7 @@ the box: consecutive seeds bias the shuffling sampler, and a chi-squared test
 against all 42 configurations at n = 4 fails with them and passes with these.
 A stopped run is discarded rather than averaged as far as it got, because CFTP
 is slower for some samples than others. On two cores, 200 samples at n = 64,
-a = b = c took 46 s, and 300 at n = 200, Δ = 0 took 15 s.
+a = b = c take 0.6 s and 2000 take 6 s; 200 at n = 128 take 8 s.
 
 **Checked against the Izergin-Korepin determinant.** With a = b = 1 the exact
 mean and variance of the number of c vertices are derivatives of log Z in c,
@@ -403,13 +403,42 @@ random number per site but only a site that can flip uses its own, and an LCG
 can jump to any position in one multiplication, so only the numbers needed are
 computed. That is 2.4x at n = 128 there, and no gain on a CPU with AVX-512.
 
-**Threads.** A single CFTP sample from n = 80 up is shared between up to eight
-threads, leaving one core for the page. Rows are divided, never chains, so the
-sample is the same for any number; `wasm/threads.c` has the details. Two
-threads are 1.7x one at n = 200. This needs memory shared between workers,
-which browsers allow only on an isolated page, so `server.py` sends the
-Cross-Origin-Opener-Policy and Cross-Origin-Embedder-Policy headers. Without
-them, or if a thread will not start, one thread does the work.
+That is the older of two coupling-from-the-past programs. It draws the links
+that say `v=1` and is what `cftp_sample` runs, so recorded seeds keep their
+samples.
+
+**The bit sampler.** Everything else is drawn by `sixvertex/_bits.c`, in the
+browser, on the server and as `sixvertex.bits_sample` in Python, with the same
+sample for the same seed in all three. Two observations make it fast:
+
+- Neighbouring heights differ by one, so given its position a height modulo 4
+  is one bit, and that is all the heat bath looks at. One instruction then
+  updates 128 sites in the browser and up to 512 on a server.
+- P(up) = (1 + tanh(xA + yB)) / 2, with A = log(c1c2/a1a2)/2,
+  B = log(c1c2/b1b2)/2 and x, y in {-1, 0, 1} read from the four diagonals. So
+  a site needs a fair coin and at most one comparison with one of four fixed
+  numbers. At a = b = c it needs the coin alone.
+
+One core of the 2.1 GHz test machine, browser build, average of five seeds up
+to n = 128 and one above; the older program has not been timed where it says -:
+
+| n | weights | older | bit sampler |
+|---|---|---|---|
+| 64 | a = b = c | 0.32 s | 0.003 s |
+| 128 | a = b = c | 4.3 s | 0.022 s |
+| 128 | Δ = -1 | 4.1 s | 0.12 s |
+| 128 | a = 1, b = 1.2, c = 1.7 | 4.5 s | 0.3 s |
+| 256 | a = b = c | - | 0.3 s |
+| 512 | a = b = c | - | 6 s |
+| 512 | Δ = -1 | - | 34 s |
+
+`tests/test_bits.py` checks the heat bath against the table of face weights,
+the order of the coupling at every step taken, the law by enumeration for
+eight sets of weights and five boundaries, and the mean and variance of the
+number of c vertices against the determinant up to n = 100. It needs all
+weights positive. Several threads on one sample were tried and dropped: a pass
+over the lattice takes microseconds, less than it takes two threads to agree
+that it is over.
 
 After editing any of the C, run `wasm/build.sh` (clang and wasm-ld) and raise
 `LOCAL_VERSION` in `static/draw.js`. A test fails if the build is stale.

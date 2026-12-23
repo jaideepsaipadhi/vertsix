@@ -240,9 +240,8 @@ function domainRegion(n, xCuts, yCuts, I) {
   return { lo, hi, fixed, cells };
 }
 
-// CFTP in two steps, because threads have to be started in between: set the
-// problem up in the module's memory, then run it, alone or with a team.
-function setUpCftp(x, { n, w, edge, region }, seed) {
+// The first coupling-from-the-past program, kept for the links made with it.
+function runCftp(x, { n, w, edge, region }, seed, progress) {
   const size = n + 1, N = size * size;
   x.vt_reset();
   const lo = need(x.vt_alloc(N * 8)), hi = need(x.vt_alloc(N * 8));
@@ -264,13 +263,6 @@ function setUpCftp(x, { n, w, edge, region }, seed) {
   // Domains meet much sooner than the square's first window allows for. The
   // window does not affect the sample, only how long finding it takes.
   const first = region ? Math.max(16, Math.ceil(n * n / 8)) : firstWindow(n, w);
-  return { n, lo, hi, pu, sd, words: words.length, fixed, start, first };
-}
-
-function runCftp(x, job, progress, team) {
-  const { n, lo, hi, pu, sd, words, fixed, start, first } = job;
-  const size = n + 1, N = size * size;
-  const doubles = (p, len) => new Float64Array(x.memory.buffer, p, len);
   let count = 64;
   for (let T = first, attempts = 1; T <= MAX_T; T *= 2, attempts++) {
     const L = doubles(lo, N), U = doubles(hi, N);
@@ -281,11 +273,9 @@ function runCftp(x, job, progress, team) {
         U[i * size + j] = Math.min(i + j, 2 * n - i - j);
       }
     }
-    if (team) x.vt_team_start(team, lo, hi);
     for (let k = T; k > 0;) {
       const take = Math.min(count, k), t0 = Date.now();
-      if (team) x.vt_team_sweeps(team, k, take);
-      else if (x.vt_sweeps(lo, hi, pu, n, sd, words, k, take, fixed)) need(0);
+      if (x.vt_sweeps(lo, hi, pu, n, sd, words.length, k, take, fixed)) need(0);
       k -= take;
       // pieces of roughly a tenth of a second, in whole coalescence checks
       const ms = Date.now() - t0;
@@ -293,17 +283,72 @@ function runCftp(x, job, progress, team) {
       else if (ms > 250 && count > 64) count /= 2;
       progress({ T, attempts, done: T - k });
     }
-    if (team) x.vt_team_result(team, lo, hi, 0);
     const a = doubles(lo, N), b = doubles(hi, N);
     let same = true;
     for (let i = 0; i < N && same; i++) same = a[i] === b[i];
     if (same) {
-      const H = Int16Array.from(a);
-      if (team) x.vt_team_result(team, lo, hi, 1);      // lets the others go
-      return { H, info: { sweeps: T, attempts, method: "cftp" } };
+      return { H: Int16Array.from(a),
+               info: { sweeps: T, attempts, method: "cftp" } };
     }
   }
   throw new Error(`did not coalesce within ${MAX_T} sweeps`);
+}
+
+// The bit sampler: sixvertex/bits.py and _bits.c. A sample at n = 128 takes
+// this a few hundredths of a second where the one above takes seconds, but a
+// seed names a different sample. That one stays for links made with it.
+const BLOCK = 64;                         // sweeps
+
+function firstBlocks(n, w, region) {
+  if (region) return Math.max(1, Math.ceil(n * n / 8 / BLOCK));
+  const A = w.a1 * w.a2, B = w.b1 * w.b2, C = w.c1 * w.c2;
+  const d = (A + B - C) / (2 * Math.sqrt(A * B));
+  const perSite = 1.2 + 0.12 * Math.max(0, Math.log2(n / 64)) +
+                  2.8 * Math.max(0, d) ** 2 +
+                  1.4 * Math.min(2, Math.max(0, -2 - d));
+  return Math.max(1, Math.ceil(perSite * n * n / BLOCK));
+}
+
+function drawBits(x, { n, w, edge, region }, seed, progress) {
+  const size = n + 1, N = size * size;
+  x.vt_reset();
+  const lo = need(x.vt_alloc(N * 8)), hi = need(x.vt_alloc(N * 8));
+  const words = seedWords(seed), sd = need(x.vt_alloc(4 * words.length));
+  const fixed = region ? need(x.vt_alloc(N * 8)) : 0;
+  const doubles = (p) => new Float64Array(x.memory.buffer, p, N);
+  if (region) doubles(fixed).set(region.fixed);
+  const z = need(x.vt_bits_open(n, w.a1 * w.a2, w.b1 * w.b2, w.c1 * w.c2,
+                                fixed));
+  new Uint32Array(x.memory.buffer, sd, words.length).set(words);
+  const L = doubles(lo), U = doubles(hi);
+  const start = region || (edge ? extremesOf(n, edge) : null);
+  if (start) { L.set(start.lo); U.set(start.hi); }
+  else for (let i = 0; i <= n; i++)
+    for (let j = 0; j <= n; j++) {
+      L[i * size + j] = Math.abs(i - j);
+      U[i * size + j] = Math.min(i + j, 2 * n - i - j);
+    }
+  let count = 1, attempts = 1;
+  for (let from = firstBlocks(n, w, region); from * BLOCK <= 1 << 24;
+       from *= 2, attempts++) {
+    x.vt_bits_start(z, lo, hi);
+    let met = 0;
+    for (let b = from; b > 0;) {
+      const take = Math.min(count, b), t0 = Date.now();
+      met = x.vt_bits_run(z, sd, words.length, b, take);
+      b -= take;
+      const ms = Date.now() - t0;
+      if (take === count && ms < 60 && count < 65536) count *= 2;
+      else if (ms > 250 && count > 1) count /= 2;
+      progress({ T: from * BLOCK, attempts, done: (from - b) * BLOCK });
+    }
+    if (met) {
+      x.vt_bits_result(z, lo);
+      return { H: Int16Array.from(doubles(lo)),
+               info: { sweeps: from * BLOCK, attempts, method: "cftp-bits" } };
+    }
+  }
+  throw new Error(`did not coalesce within ${1 << 24} sweeps`);
 }
 
 function drawAztec(x, n, w, seed) {
@@ -486,48 +531,10 @@ function draw(x, job, progress) {
   const got = job.method === "aztec" ? drawAztec(x, job.n, job.w, s)
     : job.method === "sequential" ? drawSequential(x, job, s)
     : job.method === "stochastic" ? drawStochastic(x, job, s)
-    : runCftp(x, setUpCftp(x, job, s), progress || (() => {}));
+    : job.method === "cftp-bits" ? drawBits(x, job, s, progress || (() => {}))
+    : runCftp(x, job, s, progress || (() => {}));
   got.info.seed = Number(s);
   return got;
-}
-
-// The same sample, with `threads` workers on it. This worker is one of them;
-// startHelper(message) must start another that calls joinTeam(message), and
-// resolve once that one is about to. Only CFTP is shared out.
-const THREAD_STACK = 65536;
-
-function threadMemory() {
-  return new WebAssembly.Memory({ initial: 256, maximum: 4096, shared: true });
-}
-
-async function threadInstance(module, memory) {
-  const { exports } = await WebAssembly.instantiate(module, { env: { memory } });
-  return { ...exports, memory };
-}
-
-async function drawWithThreads(module, threads, job, progress, startHelper) {
-  const memory = threadMemory(), x = await threadInstance(module, memory);
-  const s = normaliseSeed(job.seed), set = setUpCftp(x, job, s);
-  const team = need(x.vt_team(set.n, set.pu, set.sd, set.words, set.fixed,
-                              threads));
-  const helpers = [];
-  for (let me = 1; me < threads; me++) {
-    const stack = need(x.vt_alloc(THREAD_STACK)) + THREAD_STACK;
-    helpers.push(startHelper({ module, memory, team, me, stack }));
-  }
-  await Promise.all(helpers);
-  const got = runCftp(x, set, progress || (() => {}), team);
-  got.info.seed = Number(s);
-  return got;
-}
-
-// A helper's part. `ready` is called just before it starts waiting for work;
-// from then on this thread does nothing else.
-async function joinTeam({ module, memory, team, me, stack }, ready) {
-  const x = await threadInstance(module, memory);
-  x.__stack_pointer.value = stack;
-  ready();
-  x.vt_team_join(team, me);
 }
 
 // Seeds for a run of many samples. The first is the seed itself, so sample 0
@@ -572,38 +579,9 @@ function countTypes(H, n, cAt, cells) {
 
 if (typeof self !== "undefined" && typeof window === "undefined") {
   let ready = null;                   // kept, so one worker can draw many
-  let helpers = [];
-  const startHelper = (message) => new Promise((resolve, reject) => {
-    const fail = () => reject(new Error("a helper thread did not start"));
-    const helper = new Worker(self.location.href);
-    helpers.push(helper);
-    helper.onmessage = resolve;
-    helper.onerror = (e) => { e.preventDefault(); fail(); };
-    setTimeout(fail, 5000);
-    helper.postMessage({ join: message });
-  });
   self.onmessage = async (e) => {
     try {
-      if (e.data.join) {
-        await joinTeam(e.data.join, () => self.postMessage("ready"));
-        self.close();
-        return;
-      }
       const progress = p => self.postMessage({ progress: p });
-      if (e.data.threads) {
-        const { module, count } = e.data.threads;
-        try {
-          const got = await drawWithThreads(module, count, e.data, progress,
-                                            startHelper);
-          self.postMessage({ done: got }, [got.H.buffer]);
-          return;
-        } catch (err) {
-          // Too little memory for the team, or a helper that would not start.
-          // One thread draws the same sample, so carry on with that.
-          helpers.forEach(h => h.terminate());
-          helpers = [];
-        }
-      }
       if (!ready) ready = WebAssembly.instantiate(e.data.module, {});
       const { exports } = await ready;
       const got = draw(exports, e.data, progress);

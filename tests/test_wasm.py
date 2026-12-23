@@ -117,9 +117,9 @@ def test_the_committed_build_is_current():
     """Editing the C without running wasm/build.sh would leave the browser on
     the old code while every other test passed."""
     h = hashlib.sha256()
-    for f in ("wasm/kernel.c", "wasm/lazy.c", "wasm/threads.c",
+    for f in ("wasm/kernel.c", "wasm/lazy.c",
               "sixvertex/_sweep2.c",
-              "sixvertex/_aztec.c"):
+              "sixvertex/_aztec.c", "sixvertex/_bits.c", "sixvertex/_seed.h"):
         h.update((ROOT / f).read_bytes())
     assert (ROOT / "wasm/sources.sha256").read_text().strip() == h.hexdigest(), (
         "run wasm/build.sh, then raise LOCAL_VERSION in static/draw.js")
@@ -237,62 +237,3 @@ def test_run_seeds_and_vertex_counts():
                                      int(br > tr))]] += 1
         assert counts == [expected[t] for t in order]
         assert counts[4] - counts[5] in (20, -20)      # one more per row
-
-
-THREADS_DRIVER = r"""
-const fs = require("fs"), vm = require("vm");
-const {Worker, isMainThread, workerData, parentPort} = require("worker_threads");
-const root = isMainThread ? process.argv[2] : workerData.root;
-vm.runInThisContext(fs.readFileSync(root + "/static/exact-worker.js", "utf8"));
-if (!isMainThread) {
-  joinTeam(workerData.message, () => parentPort.postMessage("ready"));
-} else (async () => {
-  const jobs = JSON.parse(fs.readFileSync(0, "utf8"));
-  const module = await WebAssembly.compile(
-    fs.readFileSync(root + "/static/exact-threads.wasm"));
-  const {instance} = await WebAssembly.instantiate(
-    fs.readFileSync(root + "/static/exact.wasm"), {});
-  const out = [];
-  for (const j of jobs) {
-    const job = {...j, seed: BigInt(j.seed), method: "cftp"};
-    if (j.domain) job.region = domainRegion(j.n, ...j.domain);
-    if (j.sides) job.edge = boundaryFromSides(j.n, j.sides);
-    const left = [];
-    const many = await drawWithThreads(module, j.threads, job, null, m =>
-      new Promise(r => {
-        const h = new Worker(__filename, {workerData: {message: m, root}});
-        left.push(new Promise(q => h.once("exit", q)));
-        h.once("message", r); }));
-    await Promise.all(left);               // every helper is let go
-    const one = draw(instance.exports, job);
-    out.push([many, one].map(g => ({H: Array.from(g.H), info: g.info})));
-  }
-  console.log(JSON.stringify(out));
-})().catch(e => { console.error(e); process.exit(1); });
-"""
-
-
-@needs_node
-def test_threads_do_not_change_the_sample(tmp_path):
-    script = tmp_path / "threads.js"
-    script.write_text(THREADS_DRIVER)
-    a, b = CFTP_WEIGHTS[0], CFTP_WEIGHTS[2]
-    jobs = [dict(n=n, w=w, seed=s, threads=t)
-            for n, t in ((20, 1), (20, 2), (21, 3), (40, 4), (64, 2))
-            for w, s in ((a, 3), (b, 2 ** 40 + 1))]
-    jobs += [dict(n=48, w=a, seed=5, threads=3,
-                  domain=[[24, 36], [12, 24],
-                          [[1, 1, 1], [0, 1, 1], [0, 0, 1]]]),
-             dict(n=41, w=b, seed=5, threads=2,
-                  sides=dict(top=[0, .5], right=[.5, 0], bottom=[.5, 0],
-                             left=[0, .5])),
-             # more threads than rows: some have nothing to do
-             dict(n=8, w=a, seed=1, threads=8)]
-    r = subprocess.run([NODE, str(script), str(ROOT)], input=json.dumps(jobs),
-                       capture_output=True, text=True, timeout=300)
-    assert r.returncode == 0, r.stderr
-    got = json.loads(r.stdout)
-    assert len(got) == len(jobs)
-    for job, (many, one) in zip(jobs, got):
-        assert many == one, job
-    assert any(one["info"]["attempts"] > 1 for _, one in got)

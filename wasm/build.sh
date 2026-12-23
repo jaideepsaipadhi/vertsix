@@ -14,11 +14,7 @@ build() {
     "$@" -o "../static/$out" kernel.c
 }
 build exact.wasm
-# The same with threads, for pages that may share memory between workers. The
-# memory is imported so that they can; its maximum must match the page's.
-build exact-threads.wasm -DVT_THREADS -matomics \
-  -Wl,--shared-memory -Wl,--import-memory -Wl,--max-memory=268435456 \
-  -Wl,--export=__stack_pointer
 # Lets tests/test_wasm.py notice a source edited without a rebuild.
-cat kernel.c lazy.c threads.c ../sixvertex/_sweep2.c ../sixvertex/_aztec.c \
+cat kernel.c lazy.c ../sixvertex/_sweep2.c ../sixvertex/_aztec.c \
+  ../sixvertex/_bits.c ../sixvertex/_seed.h \
   | sha256sum | cut -d' ' -f1 > sources.sha256

@@ -11,6 +11,7 @@ import uuid
 from sixvertex.sampler import SixVertexSampler
 import numpy as np
 
+from sixvertex import bits as _bits
 from sixvertex.cftp_exact import (cftp_sample as cftp_exact_sample,
                                   in_monotone_region)
 from sixvertex.exact import exact_sample, MAX_EXACT_N
@@ -20,20 +21,6 @@ from sixvertex import stochastic as _stochastic
 from sixvertex import domains as _domains
 
 app = Flask(__name__, static_folder="static", static_url_path="")
-
-@app.after_request
-def _allow_shared_memory(response):
-    """Let the page's workers share memory, so one sample can use many cores.
-
-    Browsers allow that only on a page that is isolated from other origins.
-    Nothing here comes from one, so isolation costs nothing. Every response
-    needs the second header, not only the page: a worker's script is refused
-    without it.
-    """
-    response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
-    response.headers["Cross-Origin-Embedder-Policy"] = "require-corp"
-    return response
-
 
 _lock = threading.Lock()
 
@@ -141,7 +128,7 @@ class _JobDropped(Exception):
     """Raised inside a worker when its job entry has been removed."""
 
 
-def _run_exact_job(job_id, n, a1, a2, b1, b2, c1, c2, seed):
+def _run_exact_job(job_id, n, a1, a2, b1, b2, c1, c2, seed, program=1):
     """Run exact sampling in the background.
 
     Routing:
@@ -207,6 +194,9 @@ def _run_exact_job(job_id, n, a1, a2, b1, b2, c1, c2, seed):
             H = H.astype(np.float32)
             info = {"sweeps": 0, "attempts": 1, "master_seed": seed,
                     "method": "aztec-shuffling"}
+        elif program == 2 and _bits.handles(w) and _bits.available():
+            H, info = _bits.bits_sample(n, w, master_seed=seed)
+            H = H.astype(np.float32)
         elif in_monotone_region(w):
             # CFTP with the correct four-face rule is valid on the whole
             # region c1c2 >= a1a2 and c1c2 >= b1b2, not merely at the uniform
@@ -342,6 +332,15 @@ def _normalise_seed(raw):
     except (TypeError, ValueError, OverflowError):
         raise BadRequest(f"seed must be an integer, got {raw!r}")
     return v if v >= 0 else v % (1 << 32)
+
+
+def _parse_program(data):
+    """Which coupling from the past: 1, or 2 for the bit sampler. They give
+    different samples for the same seed, so who does not say gets what the
+    API always gave."""
+    if isinstance(data, dict) and data.get("program") == 2:
+        return 2
+    return 1
 
 
 def _parse_request(data, n_min=4, n_max=400, n_default=40):
@@ -645,7 +644,8 @@ def api_exact_start():
 
     thread = threading.Thread(
         target=_run_exact_job,
-        args=(job_id, n, a1, a2, b1, b2, c1, c2, seed),
+        args=(job_id, n, a1, a2, b1, b2, c1, c2, seed,
+              _parse_program(data)),
         daemon=True,
     )
     thread.start()
@@ -714,12 +714,16 @@ def _parse_domain(data, n):
     return X, Y, I, mask
 
 
-def _run_domain_job(job_id, mask, w, seed):
+def _run_domain_job(job_id, mask, w, seed, program=1):
     if seed is None:
         seed = _fresh_seed()
     try:
-        H, info = _domains.cftp_sample(mask, w, master_seed=seed,
-                                       max_T=1 << 20)
+        if program == 2 and _bits.handles(w) and _bits.available():
+            H, info = _bits.bits_sample(mask.shape[0], w, master_seed=seed,
+                                        mask=mask)
+        else:
+            H, info = _domains.cftp_sample(mask, w, master_seed=seed,
+                                           max_T=1 << 20)
         info = dict(info, seed=seed)
         n = mask.shape[0]
         Hn = np.asarray(H, dtype=np.int16)
@@ -785,7 +789,8 @@ def api_domain_start():
         _jobs[job_id] = {"status": "running", "created_at": time.time(),
                          "last_T": None, "attempts": 0, "n": n}
     threading.Thread(target=_run_domain_job,
-                     args=(job_id, mask, w, seed), daemon=True).start()
+                     args=(job_id, mask, w, seed, _parse_program(data)),
+                     daemon=True).start()
     return jsonify({"ok": True, "job_id": job_id})
 
 

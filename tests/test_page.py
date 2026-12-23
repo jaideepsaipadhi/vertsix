@@ -24,6 +24,7 @@ if CHROME is None:
     pytest.skip("no Chrome or Chromium to drive", allow_module_level=True)
 
 import server as srv  # noqa: E402
+from sixvertex.bits import bits_sample  # noqa: E402
 
 SET = """([id, v]) => { const e = document.getElementById(id); e.value = v;
   e.dispatchEvent(new Event('input', {bubbles: true})); return e.value; }"""
@@ -152,13 +153,13 @@ def test_moving_any_weight_discards_the_sample_in_flight(
         server_page, monkeypatch, slider):
     """a2, b2 and c2 did not: a sample drawn at the old weights was displayed
     under the new ones, a wrong picture with nothing to say so."""
-    page, real = server_page, srv.cftp_exact_sample
+    page, real = server_page, srv._bits.bits_sample
 
     def slow(*a, **k):
         time.sleep(0.8)
         return real(*a, **k)
 
-    monkeypatch.setattr(srv, "cftp_exact_sample", slow)
+    monkeypatch.setattr(srv._bits, "bits_sample", slow)
     page.set("c1-weight", 2)
     page.size(20)
     assert "discarded" in page.sample(during=lambda: page.set(slider, 1.2))
@@ -166,13 +167,13 @@ def test_moving_any_weight_discards_the_sample_in_flight(
 
 def test_ticking_symmetric_discards_the_sample_in_flight(
         server_page, monkeypatch):
-    page, real = server_page, srv.cftp_exact_sample
+    page, real = server_page, srv._bits.bits_sample
 
     def slow(*a, **k):
         time.sleep(0.8)
         return real(*a, **k)
 
-    monkeypatch.setattr(srv, "cftp_exact_sample", slow)
+    monkeypatch.setattr(srv._bits, "bits_sample", slow)
     page.click("symmetric-check")
     page.set("c1-weight", 2)
     page.set("c2-weight", 2.4)
@@ -269,9 +270,8 @@ def draw_exact(page, n=20, c=2, seed=7):
     page.set("seed", seed)
     page.size(n)
     page.sample()
-    from sixvertex.cftp_exact import cftp_sample
     w = dict(a1=1, a2=1, b1=1, b2=1, c1=c, c2=c)
-    return np.asarray(cftp_sample(n, w, master_seed=seed)[0]).astype(int)
+    return bits_sample(n, w, seed)[0].astype(int)
 
 
 def test_exports_are_the_sample(page):
@@ -363,14 +363,13 @@ def test_a_stochastic_sample_leaves_nothing_behind(page):
     page.page.select_option("#model", "dwbc")
     time.sleep(0.4)
     page.sample()
-    from sixvertex.cftp_exact import cftp_sample
-    H = cftp_sample(20, dict(a1=1, a2=1, b1=1, b2=1, c1=2, c2=2),
-                    master_seed=7)[0]
+    H = bits_sample(20, dict(a1=1, a2=1, b1=1, b2=1, c1=2, c2=2),
+                    7)[0]
     assert (table(page.download("btn-save-types")) == types_of(H)).all()
 
 
 def test_domain_exports_after_a_stochastic_sample(page):
-    from sixvertex.domains import cftp_sample, domain_mask
+    from sixvertex.domains import domain_mask
     page.set("c1-weight", 2)
     page.set("seed", 7)
     page.size(24)
@@ -382,8 +381,8 @@ def test_domain_exports_after_a_stochastic_sample(page):
     assert "column cuts 12, 18; row cuts 6, 12" in text and "seed: 7" in text
     I = [[1, 1, 1], [0, 1, 1], [0, 0, 1]]
     mask = domain_mask([0, 12, 18, 24], [0, 6, 12, 24], I)
-    H = np.asarray(cftp_sample(mask, dict(a1=1, a2=1, b1=1, b2=1, c1=2, c2=2),
-                               master_seed=7)[0]).astype(int)
+    H = bits_sample(24, dict(a1=1, a2=1, b1=1, b2=1, c1=2, c2=2), 7,
+                    mask=mask)[0].astype(int)
     got = table(text)
     for i, j in np.argwhere(mask):
         assert got[i, j] == types_of(H[i:i + 2, j:j + 2])[0, 0]
@@ -518,7 +517,8 @@ def test_every_model_works_without_a_server(files_only, browser, local_page):
 @pytest.mark.parametrize("button", ["btn-exact", "btn-fluct"])
 def test_a_long_sample_can_be_stopped(local_page, button):
     p = local_page
-    p.size(300)                       # minutes of work; beyond the server
+    p.set("c1-weight", 2)
+    p.size(500)                       # half a minute; beyond the server
     before = p.text("shown-info")
     assert not p.disabled("btn-exact")
     p.click(button)
@@ -537,7 +537,8 @@ def test_a_long_sample_can_be_stopped(local_page, button):
 @pytest.mark.parametrize("change", ["c2-weight", "n", "reset"])
 def test_a_change_ends_a_sample_at_once(local_page, change):
     p = local_page
-    p.size(300)
+    p.set("c1-weight", 2)
+    p.size(500)
     p.click("btn-exact")
     time.sleep(0.5)
     if change == "reset":
@@ -587,7 +588,6 @@ def average(p, count, n=20, c=2, seed=7):
 
 def test_averages_are_the_averages(local_page):
     """Recomputed in Python from the seeds in the export."""
-    from sixvertex.cftp_exact import cftp_sample
     p = local_page
     average(p, 30)
     assert p.page.evaluate(
@@ -597,8 +597,7 @@ def test_averages_are_the_averages(local_page):
              re.search(r"^# seeds: (.*)$", stats, re.M).group(1).split()]
     assert len(set(seeds)) == 30 and seeds[0] == 7
     w = dict(a1=1, a2=1, b1=1, b2=1, c1=2, c2=2)
-    H = np.array([cftp_sample(20, w, master_seed=s)[0] for s in seeds]
-                 ).astype(int)
+    H = np.array([bits_sample(20, w, s)[0] for s in seeds]).astype(int)
     T = np.array([types_of(h) for h in H])
     assert np.allclose(table(p.download("btn-avg-mean")), H.mean(0), atol=1e-12)
     assert np.allclose(table(p.download("btn-avg-var")), H.var(0, ddof=1),
@@ -713,13 +712,13 @@ def with_boundary(p, preset, n=20, c=2, seed=7):
 
 
 def test_a_boundary_sample_is_the_package_s(local_page):
-    from sixvertex import cftp_sample, piecewise_boundary
+    from sixvertex import piecewise_boundary
     p = local_page
     with_boundary(p, "steps")
     assert p.sample().startswith("exact sample")
     B = piecewise_boundary(20, *STEPS)
     w = dict(a1=1, a2=1, b1=1, b2=1, c1=2, c2=2)
-    H = cftp_sample(20, w, master_seed=7, boundary=B)[0]
+    H = bits_sample(20, w, 7, boundary=B)[0]
     text = p.download("btn-save-heights")
     assert (table(text) == H).all()
     assert (table(p.download("btn-save-types")) == types_of(H)).all()
@@ -733,8 +732,7 @@ def test_a_boundary_sample_is_the_package_s(local_page):
     assert (mean[0] == B[0]).all() and (mean[:, -1] == B[:, -1]).all()
     seeds = re.search(r"^# seeds: (.*)$", p.download("btn-avg-samples"),
                       re.M).group(1).split()
-    mine = [cftp_sample(20, w, master_seed=int(s), boundary=B)[0]
-            for s in seeds]
+    mine = [bits_sample(20, w, int(s), boundary=B)[0] for s in seeds]
     assert np.allclose(mean, np.mean(mine, 0), atol=1e-12)
     p.click("btn-fluct")
     p.wait_text("exact-info", "height fluctuations")
@@ -861,7 +859,7 @@ def test_domain_samples_stay_in_the_browser_and_match(local_page, browser,
 
 
 def test_averages_on_a_domain(local_page):
-    from sixvertex.domains import cftp_sample, corner_mask, domain_mask
+    from sixvertex.domains import corner_mask, domain_mask
     p = local_page
     on_domain(p)
     p.set("average-count", 12)
@@ -874,7 +872,7 @@ def test_averages_on_a_domain(local_page):
     assert f"out of {mask.sum()} vertices" in p.text("exact-info")
     w = dict(a1=1, a2=1, b1=1, b2=1, c1=2, c2=2)
     seeds = re.search(r"^# seeds: (.*)$", stats, re.M).group(1).split()
-    H = np.array([cftp_sample(mask, w, master_seed=int(s))[0]
+    H = np.array([bits_sample(24, w, int(s), mask=mask)[0]
                   for s in seeds]).astype(float)
     inside = corner_mask(mask)
     for el, want in (("btn-avg-mean", H.mean(0)),
@@ -894,9 +892,16 @@ def test_averages_on_a_domain(local_page):
     assert p.download("btn-save-svg").count("<rect") == mask.sum()
 
 
+FILL_ALL_BUT_ONE = """[...document.querySelectorAll('#domain-grid button')]
+  .filter((b, k) => k !== 6 && b.getAttribute('aria-pressed') !== 'true')
+  .forEach(b => b.click())"""
+
+
 def test_a_domain_sample_can_be_stopped_or_superseded(local_page):
     p = local_page
-    on_domain(p, n=390, c=1)
+    on_domain(p, n=510)
+    # one block missing: slow, where a staircase falls apart into squares
+    p.page.evaluate(FILL_ALL_BUT_ONE)
     for how, says in ((lambda: p.click("btn-stop"), "stopped"),
                       (lambda: p.set("dom-xcuts", "100, 200"), "discarded")):
         p.click("btn-domain")
@@ -1062,14 +1067,14 @@ def test_a_link_works_without_the_module(local_page, browser):
     q.page.close()
 
 
-GOOD = ("v=1&model=dwbc&n=20&a1=1&a2=1&b1=1&b2=1&c1=2&c2=2&seed=7")
+GOOD = ("v=2&model=dwbc&n=20&a1=1&a2=1&b1=1&b2=1&c1=2&c2=2&seed=7")
 
 
 @pytest.mark.parametrize("change,message", [
     (("n=20", "n=9999"), "outside the range"), (("n=20", "n=20.5"), "outside"),
     (("c1=2", "c1=50"), "outside the range"), (("c1=2&", ""), "c1 is missing"),
     (("c1=2", "c1=abc"), "not a number"), (("seed=7", "seed=x"), "seed"),
-    (("v=1", "v=2"), "newer version"), (("dwbc", "other"), "model is unknown"),
+    (("v=2", "v=3"), "newer version"), (("dwbc", "other"), "model is unknown"),
     (("seed=7", "seed=7&average=1"), "from 2 to 10000"),
     (("n=20&a1=1&a2=1", "n=24&a1=3&a2=2"), "cannot draw it"),
     (("model=dwbc", "model=boundary&top=0,1&right=1,0&bottom=1,0&left=0,2"),
@@ -1097,7 +1102,7 @@ def test_a_bad_link_draws_nothing_and_says_why(browser, base_url, change,
 
 
 def test_following_a_second_link_in_the_same_tab(browser, base_url):
-    q = opened(browser, f"{base_url}#{GOOD.replace('n=20', 'n=300')}")
+    q = opened(browser, f"{base_url}#{GOOD.replace('n=20', 'n=500')}")
     q.wait_text("exact-info", "still running", timeout=20)
     q.page.evaluate("h => { location.hash = h; }", GOOD)
     wait_drawn(q, "exact sample")
@@ -1105,88 +1110,51 @@ def test_following_a_second_link_in_the_same_tab(browser, base_url):
     q.page.close()
 
 
-# --- one sample on several threads -------------------------------------------
-
-def threaded(browser, base_url, block=False):
-    tab = browser.new_page()
-    # this machine may have two cores, which would leave one for sampling
-    tab.add_init_script("Object.defineProperty(navigator, "
-                        "'hardwareConcurrency', {get: () => 5});")
-    fetched = []
-    tab.on("request", lambda r: fetched.append(r.url))
-    # nested workers, as the page's worker starts its helpers
-    if block:
-        tab.route("**/exact-threads.wasm*", lambda route: route.abort())
-    tab.goto(base_url + "?blank", wait_until="domcontentloaded")
-    tab.wait_for_function("document.documentElement.dataset.exact")
-    p = Page(tab)
-    p.fetched = fetched
-    return p
+OLD = "v=1" + GOOD[3:]
 
 
-def test_the_page_may_share_memory(browser, base_url):
-    p = threaded(browser, base_url)
-    assert p.page.evaluate("self.crossOriginIsolated") is True
-    assert any("exact-threads.wasm" in u for u in p.fetched)
-    p.page.close()
-    for path in ("/", "/exact-worker.js", "/api/config", "/missing"):
-        r = srv.app.test_client().get(path)
-        assert r.headers["Cross-Origin-Embedder-Policy"] == "require-corp"
-        assert r.headers["Cross-Origin-Opener-Policy"] == "same-origin"
-
-
-def test_threads_give_the_same_picture_and_can_be_stopped(browser, base_url):
-    p, q = threaded(browser, base_url), threaded(browser, base_url, block=True)
-    texts = []
-    for page in (p, q):
-        page.set("c1-weight", 2)
-        page.set("seed", 7)
-        page.size(90)
-        assert page.sample().startswith("exact sample")
-        texts.append(page.download("btn-save-heights"))
-    assert texts[0] == texts[1]
-    # the helpers are extra copies of the worker script
-    count = lambda x: sum("exact-worker.js" in u for u in x.fetched)
-    assert count(p) > count(q)
+@pytest.mark.parametrize("local", [True, False])
+def test_an_old_link_draws_the_old_picture(browser, base_url, local):
+    """Links made before the bit sampler say v=1, and name the sample that
+    cftp_sample draws. Whatever is drawn next is the new one again."""
+    from sixvertex.cftp_exact import cftp_sample
+    w = dict(a1=1, a2=1, b1=1, b2=1, c1=2, c2=2)
+    q = opened(browser, f"{base_url}#{OLD}", local=local)
+    wait_drawn(q, "exact sample")
+    assert (table(q.download("btn-save-heights"))
+            == cftp_sample(20, w, master_seed=7)[0]).all()
+    url, text = link_of(q)
+    assert url.endswith(OLD) and "bit sampler" not in text
+    q.sample()
+    assert (table(q.download("btn-save-heights"))
+            == bits_sample(20, w, 7)[0]).all()
+    url, text = link_of(q)
+    assert url.endswith(GOOD) and "bit sampler" in text
     q.page.close()
-    p.size(390)
+
+
+def test_an_old_link_to_an_average(browser, base_url):
+    from sixvertex.cftp_exact import cftp_sample
+    q = opened(browser, f"{base_url}#{OLD}&average=5")
+    wait_drawn(q, "independent exact samples")
+    stats = q.download("btn-avg-samples")
+    seeds = re.search(r"^# seeds: (.*)$", stats, re.M).group(1).split()
+    w = dict(a1=1, a2=1, b1=1, b2=1, c1=2, c2=2)
+    want = np.mean([cftp_sample(20, w, master_seed=int(s))[0]
+                    for s in seeds], 0)
+    assert np.allclose(table(q.download("btn-avg-mean")), want, atol=1e-12)
+    assert link_of(q)[0].endswith(OLD + "&average=5")
+    q.page.close()
+
+
+def test_a_large_sample_can_be_stopped(local_page):
+    p = local_page
+    p.set("c1-weight", 2)
+    p.size(500)
     p.click("btn-exact")
     p.wait_text("exact-info", "still running")
     p.click("btn-stop")
     p.wait_text("exact-info", "stopped", timeout=2)
-    p.size(90)
-    assert p.sample().startswith("exact sample")
-    assert p.download("btn-save-heights") == texts[0]
-    p.click("btn-fluct")
-    p.wait_text("exact-info", "height fluctuations", timeout=60)
-    p.page.close()
-
-
-def test_a_helper_that_will_not_start_does_not_matter(
-        browser, base_url, monkeypatch):
-    p = threaded(browser, base_url)
-    real, served = srv.app.view_functions["static"], []
-
-    def once(filename):
-        # The page's worker loads; every helper after it fails. (Playwright
-        # does not see what a worker inside a worker asks for.)
-        if filename == "exact-worker.js":
-            served.append(1)
-            if len(served) > 1:
-                return "no", 404
-        return real(filename=filename)
-
-    p.set("c1-weight", 2)
-    p.set("seed", 7)
-    p.size(90)
-    monkeypatch.setitem(srv.app.view_functions, "static", once)
-    assert p.sample().startswith("exact sample")
-    assert len(served) > 1, "no helper was asked for"
-    text = p.download("btn-save-heights")
-    monkeypatch.undo()
-    p.sample()
-    assert p.download("btn-save-heights") == text
-    p.page.close()
 
 
 # --- the arctic curve ---------------------------------------------------------
