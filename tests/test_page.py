@@ -118,7 +118,7 @@ def _open(browser, base_url, local):
     if not local:
         tab.route("**/exact.wasm*", lambda route: route.abort())
     with tab.expect_response("**/api/config"):
-        tab.goto(base_url, wait_until="domcontentloaded")
+        tab.goto(base_url + "?blank", wait_until="domcontentloaded")
     if local:
         tab.wait_for_function("document.documentElement.dataset.exact")
     time.sleep(0.3)
@@ -495,7 +495,7 @@ def test_every_model_works_without_a_server(files_only, browser, local_page):
     tab = browser.new_page()
     errors = []
     tab.on("pageerror", lambda e: errors.append(str(e)))
-    tab.goto(files_only, wait_until="domcontentloaded")
+    tab.goto(files_only + "?blank", wait_until="domcontentloaded")
     tab.wait_for_function("document.documentElement.dataset.exact")
     p = Page(tab)
     strip = lambda text: re.sub(r"^# link: .*$", "", text, flags=re.M)
@@ -1117,7 +1117,7 @@ def threaded(browser, base_url, block=False):
     # nested workers, as the page's worker starts its helpers
     if block:
         tab.route("**/exact-threads.wasm*", lambda route: route.abort())
-    tab.goto(base_url, wait_until="domcontentloaded")
+    tab.goto(base_url + "?blank", wait_until="domcontentloaded")
     tab.wait_for_function("document.documentElement.dataset.exact")
     p = Page(tab)
     p.fetched = fetched
@@ -1228,3 +1228,104 @@ def test_the_arctic_curve_says_where_it_is_not_known(local_page):
     assert "none at" in p.text("arctic-note")
     stochastic(p)
     assert "domain wall" in p.text("arctic-note")
+
+
+# --- opening the page ---------------------------------------------------------
+
+def test_the_page_opens_on_an_exact_sample(browser, base_url):
+    tab = browser.new_page()
+    posts = []
+    tab.on("request", lambda r: posts.append(r.url)
+           if r.method == "POST" else None)
+    tab.goto(base_url)
+    p = Page(tab)
+    p.wait_text("exact-info", "exact sample (")
+    types = np.loadtxt(io.StringIO(p.download("btn-save-types")))
+    assert types.shape == (80, 80)
+    # The starting state has one c vertex in each row; a sample has far more.
+    assert (types >= 5).sum() > 800
+    assert posts == []
+    tab.close()
+
+
+def test_a_visitor_who_acts_first_is_not_interrupted(browser, base_url):
+    tab = browser.new_page()
+    held = []
+    tab.route("**/exact.wasm*", lambda route: held.append(route))
+    tab.goto(base_url, wait_until="domcontentloaded")
+    p = Page(tab)
+    p.size(30)
+    while not held:
+        tab.wait_for_timeout(20)
+    held[0].continue_()
+    tab.unroute("**/exact.wasm*")
+    tab.wait_for_function("document.documentElement.dataset.exact")
+    tab.wait_for_timeout(700)
+    assert p.text("exact-info") == ""
+    assert p.value("n") == 30
+    tab.close()
+
+
+# --- looking closer -----------------------------------------------------------
+
+ZOOM = "document.getElementById('hud-zoom').textContent"
+
+
+def test_the_zoom_survives_the_next_sample_but_not_a_new_size(local_page):
+    p = local_page
+    p.size(30)
+    p.sample()
+    box = p.page.locator("#canvas").bounding_box()
+    p.page.mouse.move(box["x"] + box["width"] / 2, box["y"] + 200)
+    for _ in range(5):
+        p.page.mouse.wheel(0, -100)
+    p.page.wait_for_function(ZOOM + " === '161%'")
+    p.sample()
+    assert p.page.evaluate(ZOOM) == "161%"
+    p.size(40)
+    assert p.page.evaluate(ZOOM) == "100%"
+
+
+def test_two_fingers_zoom_and_one_scrolls(browser, base_url):
+    ctx = browser.new_context(viewport={"width": 390, "height": 844},
+                              is_mobile=True, has_touch=True)
+    tab = ctx.new_page()
+    errors = []
+    tab.on("pageerror", lambda e: errors.append(str(e)))
+    tab.goto(base_url + "?blank")
+    tab.wait_for_selector("#loading-screen", state="detached")
+    cdp = ctx.new_cdp_session(tab)
+
+    def touch(kind, *points):
+        cdp.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": [
+            {"x": x, "y": y, "id": i} for i, (x, y) in enumerate(points)]})
+
+    action = "getComputedStyle(document.getElementById('canvas')).touchAction"
+    zoom = lambda: int(tab.evaluate(ZOOM)[:-1])  # noqa: E731
+    assert tab.evaluate(action) == "pan-y"
+
+    touch("touchStart", (195, 260), (195, 300))
+    for d in range(5, 45, 5):
+        touch("touchMove", (195, 260 - d), (195, 300 + d))
+    touch("touchEnd")
+    assert 280 <= zoom() <= 320                    # 40 apart, then 120
+    assert tab.evaluate(action) == "none"
+    assert tab.evaluate("scrollY") == 0
+
+    touch("touchStart", (195, 200), (195, 380))    # and back out
+    for d in range(5, 85, 5):
+        touch("touchMove", (195, 200 + d), (195, 380 - d))
+    touch("touchEnd")
+    assert zoom() == 100
+    assert tab.evaluate(action) == "pan-y"
+
+    touch("touchStart", (195, 400))
+    for d in range(20, 220, 20):
+        touch("touchMove", (195, 400 - d))
+        tab.wait_for_timeout(16)
+    touch("touchEnd")
+    tab.wait_for_timeout(300)
+    assert tab.evaluate("scrollY") > 50
+    assert zoom() == 100
+    assert not errors
+    ctx.close()

@@ -45,8 +45,8 @@ there is no server round-trip per step. The Python/Flask backend
 (`sixvertex/sampler.py`, with PyTorch + NumPy fallback) exists for
 **exact sampling (CFTP) only** — see below.
 
-The viewer supports three view modes: a smoothed height-field color map, a
-liquid/frozen (arctic boundary) view, and a **6 vertex types (colored)**
+The viewer supports three view modes: a height-function color map, a
+liquid/frozen (arctic boundary) view, and a **six vertex types**
 view that colors every face by its actual vertex type, with a legend —
 useful for visually checking the simulation against theory independent of
 the smoothed color gradient.
@@ -334,6 +334,9 @@ rows and stops at n = 14, which takes about 30 s; the page replaces a row one
 vertex at a time and draws n = 20 in under 2 s, for any fixed boundary. Up to
 n = 14 its samples are those of `sixvertex/exact.py`. Past that they are
 checked against the determinant's mean at n = 16, Delta = 0.875.
+
+**Opening the page.** It opens on an exact sample drawn by the visitor's own
+browser; `?blank` opens it on the state the Markov chain starts from.
 
 **The arctic curve.** "show the arctic curve" draws the limiting edge of the
 frozen corners over any view, for domain wall and Delta < 1: Colomo and Pronko

@@ -9,7 +9,7 @@
 <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32x32.png" />
 <link rel="icon" type="image/png" sizes="16x16" href="icons/favicon-16x16.png" />
 <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png" />
-<link rel="stylesheet" href="style.css?v=36" />
+<link rel="stylesheet" href="style.css?v=38" />
 </head>
 <body>
   <noscript>
@@ -88,11 +88,11 @@
           <div class="field">
             <label for="viewmode">view mode</label>
             <select id="viewmode">
-              <option value="height">height field (smoothed)</option>
-              <option value="active">liquid / frozen (arctic boundary)</option>
-              <option value="vertex6">6 vertex types (colored)</option>
+              <option value="height">height function</option>
+              <option value="active">liquid / frozen</option>
+              <option value="vertex6">six vertex types</option>
               <option value="paths">lattice paths</option>
-              <option value="fluct" id="opt-fluct" disabled>height fluctuations (needs two samples)</option>
+              <option value="fluct" id="opt-fluct" disabled>height fluctuations</option>
               <option value="avg-c" disabled hidden>average: c-vertex density</option>
               <option value="avg-mean" disabled hidden>average: mean height</option>
               <option value="avg-var" disabled hidden>average: height variance</option>
@@ -119,10 +119,10 @@
           <div class="field">
             <label for="model">model</label>
             <select id="model">
-              <option value="dwbc">six-vertex, domain wall (DWBC)</option>
-              <option value="stochastic">stochastic six-vertex, free exit</option>
-              <option value="boundary">six-vertex, your own boundary</option>
-              <option value="domain">six-vertex, general domain (k=&#8467;=3)</option>
+              <option value="dwbc">domain wall (DWBC)</option>
+              <option value="stochastic">stochastic, free exit</option>
+              <option value="boundary">your own boundary</option>
+              <option value="domain">general domain (k=&#8467;=3)</option>
             </select>
           </div>
           <p class="note" id="stochastic-note" style="display:none;">
@@ -326,7 +326,7 @@
           ferroelectric. &minus;1&le;&Delta;&lt;1: disordered. &Delta;&lt;&minus;1:
           antiferroelectric. <strong>Exact sample</strong> is a mathematically
           exact draw: the sequential transfer-matrix sampler for
-          n&nbsp;&le;&nbsp;14 at any weights, and Coupling From The Past
+          n&nbsp;&le;&nbsp;20 at any weights, and Coupling From The Past
           (n&nbsp;&le;&nbsp;250) wherever c<sub>1</sub>c<sub>2</sub> dominates
           a<sub>1</sub>a<sub>2</sub> and b<sub>1</sub>b<sub>2</sub>. That
           region contains the whole antiferroelectric phase &Delta;&lt;&minus;1,
@@ -411,6 +411,6 @@
 <script src="sixvertex.js?v=3"></script>
 <script src="arctic.js?v=1"></script>
 <script src="exact-worker.js?v=6"></script>
-  <script src="draw.js?v=79"></script>
+  <script src="draw.js?v=81"></script>
 </body>
 </html>

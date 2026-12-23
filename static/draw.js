@@ -1097,6 +1097,10 @@
   }
 
   function applyZoomLabel() {
+    // A finger scrolls the page over the whole picture and moves the picture
+    // once it is zoomed.
+    canvas.style.touchAction =
+      camera.scale > baseScale() * 1.02 ? "none" : "pan-y";
     if (hudZoom) hudZoom.textContent = `${Math.round((camera.scale / baseScale()) * 100)}%`;
   }
 
@@ -1275,6 +1279,7 @@
   // True from the start if the page was opened by a link, so that the picture
   // it starts with does not clear the address before openLink has read it.
   let openingLink = location.hash.length > 1;
+  const shownFromLink = openingLink;
 
   function pictureHash() {
     if (!shown || !shown.method || !lastFrame) return null;
@@ -1407,6 +1412,24 @@
       history.replaceState(null, "", location.pathname + location.search);
       exactInfo.textContent = `this link could not be opened: ${failed}`;
     }
+  }
+
+  // What a visitor sees first is a sample, not the state the chain starts
+  // from. Only when this browser can draw it, so that opening the page costs
+  // the server nothing, and only if nothing has been touched meanwhile.
+  // ?blank opens the page without it.
+  let touched = false;
+  for (const kind of ["pointerdown", "keydown", "input", "change", "click"])
+    document.addEventListener(kind, () => { touched = true; },
+                              { capture: true, once: true });
+
+  function openingSample() {
+    if (touched || shownFromLink || localModule === null || exactInFlight ||
+        new URLSearchParams(location.search).has("blank") ||
+        isStochastic() || isDomain() || !runsHere(currentWeights(),
+                                                  parseInt(nSlider.value, 10)))
+      return;
+    btnExact.click();
   }
 
   function sameWeights(u, v) {
@@ -1594,8 +1617,11 @@
   }
 
   function renderFrame(frame) {
+    // Keep the view when the next picture has the size of the last, so that
+    // the same region can be compared from sample to sample.
+    const sameSize = lastFrame && lastFrame.n === frame.n;
     lastFrame = frame;
-    fitCamera();
+    if (!sameSize) fitCamera();
     draw();
   }
 
@@ -1651,41 +1677,67 @@
     }
   }, { passive: false });
 
-  let dragPointerId = null;
-  let dragAnchorWorld = { x: 0, y: 0 };
+  // One pointer drags the picture; two pinch it, holding the point between
+  // the fingers still. Whenever a finger lands or lifts, start afresh from
+  // the ones that are left, so that the picture never jumps.
+  const pointers = new Map();
+  let grip = null;
+
+  function takeGrip() {
+    const ps = [...pointers.values()].slice(0, 2);
+    grip = null;
+    if (!ps.length) return;
+    const q = ps[1] || ps[0];
+    const mid = { x: (ps[0].x + q.x) / 2, y: (ps[0].y + q.y) / 2 };
+    grip = { x: camera.x + mid.x / camera.scale,
+             y: camera.y + mid.y / camera.scale,
+             scale: camera.scale,
+             apart: Math.hypot(ps[0].x - q.x, ps[0].y - q.y) };
+  }
+
+  function fitted() { return camera.scale <= baseScale() * 1.02; }
 
   canvas.addEventListener("pointerdown", (e) => {
-    try {
-      dragPointerId = e.pointerId;
-      canvas.setPointerCapture(dragPointerId);
-      canvas.classList.add("grabbing");
-      const p = cssPos(e);
-      dragAnchorWorld = { x: camera.x + p.x / camera.scale, y: camera.y + p.y / camera.scale };
-    } catch (err) {
-      dlog(`POINTERDOWN ERROR: ${err.message}`);
-    }
+    pointers.set(e.pointerId, cssPos(e));
+    try { canvas.setPointerCapture(e.pointerId); } catch (err) {}
+    canvas.classList.add("grabbing");
+    takeGrip();
   });
 
   canvas.addEventListener("pointermove", (e) => {
-    if (dragPointerId === null || e.pointerId !== dragPointerId) return;
-    try {
-      const p = cssPos(e);
-      camera.x = dragAnchorWorld.x - p.x / camera.scale;
-      camera.y = dragAnchorWorld.y - p.y / camera.scale;
-      draw();
-    } catch (err) {
-      dlog(`POINTERMOVE ERROR: ${err.message}`);
+    if (!pointers.has(e.pointerId)) return;
+    pointers.set(e.pointerId, cssPos(e));
+    const [p, q] = [...pointers.values()];
+    // One finger on the whole picture is scrolling the page.
+    if (!q && e.pointerType === "touch" && fitted()) return;
+    const mid = q ? { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 } : p;
+    if (q && grip.apart > 0) {
+      const scale = grip.scale * Math.hypot(p.x - q.x, p.y - q.y) / grip.apart;
+      camera.scale = Math.max(baseScale(), Math.min(baseScale() * 40, scale));
     }
+    camera.x = grip.x - mid.x / camera.scale;
+    camera.y = grip.y - mid.y / camera.scale;
+    applyZoomLabel();
+    draw();
   });
 
   function endDrag(e) {
-    if (dragPointerId === null || (e && e.pointerId !== dragPointerId)) return;
-    try { canvas.releasePointerCapture(dragPointerId); } catch (err) {}
-    dragPointerId = null;
-    canvas.classList.remove("grabbing");
+    if (!pointers.delete(e.pointerId)) return;
+    if (!pointers.size) canvas.classList.remove("grabbing");
+    // Pinched all the way out: back to the whole picture, in its place.
+    if (e.pointerType === "touch" && fitted()) {
+      fitCamera();
+      draw();
+    }
+    takeGrip();
   }
   canvas.addEventListener("pointerup", endDrag);
   canvas.addEventListener("pointercancel", endDrag);
+  // Two fingers are ours whatever the browser would do with them.
+  for (const type of ["touchstart", "touchmove"])
+    canvas.addEventListener(type, (e) => {
+      if (e.touches.length > 1 && e.cancelable) e.preventDefault();
+    }, { passive: false });
   canvas.addEventListener("dblclick", () => {
     fitCamera();
     draw();
@@ -2154,7 +2206,7 @@
       activeOpt.disabled = noMask;
       activeOpt.textContent = noMask
         ? "liquid / frozen (DWBC only)"
-        : "liquid / frozen (arctic boundary)";
+        : "liquid / frozen";
     }
     if (noMask && viewMode.value === "active") viewMode.value = "paths";
     // The DWBC controls drive a different model with different boundary
@@ -2572,8 +2624,8 @@
     renderFrame(frameFromSampler(sampler));
     setShown({ ...squareModel(), weights: w, seed: inf.seed,
                method: methodName(inf), average });
-    hudDevice.textContent = `in-browser (JS), seeded from an exact sample ` +
-                            `drawn ${where === "the server" ? "on" : "in"} ${where}`;
+    hudDevice.textContent = where === "the server"
+      ? "drawn on the server" : "drawn in this browser";
     hudStatus.textContent = "exact sample";
   }
 
@@ -3063,7 +3115,7 @@
     MAX_FREE_FERMION_N = Math.max(MAX_FREE_FERMION_N, LOCAL_MAX_AZTEC_N);
     updateDeltaDisplay();
     document.documentElement.dataset.exact = "browser";
-  }).then(openLink);
+  }).then(openLink).then(openingSample);
   window.addEventListener("hashchange", openLink);
 
   sizeStage();

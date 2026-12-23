@@ -187,7 +187,7 @@ header h1 {
 
 main {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) clamp(12rem, 15vw, 16rem);
+  grid-template-columns: minmax(0, 1fr) clamp(14rem, 19vw, 19rem);
   grid-template-rows: 1fr;
   gap: 1vw;
   flex: 1;
@@ -301,7 +301,7 @@ main {
   font-family: var(--mono);
   font-size: 0.82em;
   color: var(--text-dim);
-  text-transform: uppercase;
+  /* not upper case: a and A, n and N are different things here */
   letter-spacing: 0.03em;
   margin-bottom: 0.1em;
 }
@@ -450,6 +450,7 @@ button.exact:disabled {
   color: var(--text-dim);
   margin: 0;
 }
+.note a { color: var(--accent); }
 .note strong { color: var(--accent-soft); }
 
 @media (max-height: 48em) {
@@ -548,4 +549,23 @@ button.exact:disabled {
 button:disabled {
   opacity: 0.4;
   cursor: not-allowed;
+}
+
+/* The text over the picture has to be legible on any colour of it. */
+.hud > span:not(:empty), .hud-footer {
+  background: rgba(5, 4, 3, 0.72);
+  padding: 0.15em 0.45em;
+  border-radius: 0.25em;
+}
+.hud, .hud-right, .hud-footer { opacity: 1; }
+.hud-left { gap: 0.4em; text-transform: none; }
+.hud-left > span { white-space: nowrap; }
+
+/* On a narrow screen there is room for the state and the zoom only, and
+   "scroll" and "double-click" are not what a finger does. */
+@media (max-width: 55rem) {
+  #hud-device, .hud-footer { display: none; }
+}
+@media (pointer: coarse) {
+  .hud-right { display: none; }
 }
