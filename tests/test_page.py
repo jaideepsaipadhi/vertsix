@@ -1655,3 +1655,66 @@ def test_a_view_the_picture_does_not_have_is_passed_over(browser, base_url):
     assert q.page.input_value("#viewmode") == "height"
     assert q.page.is_checked("#section-check") and not q.errors
     q.page.close()
+
+
+@pytest.mark.parametrize("model", ["boundary", "dwbc"])
+def test_leaving_a_domain_link_before_it_has_drawn(local_page, model):
+    """Found by tests/monkey.py: the size was the link's and the boundary was
+    still that of the size before."""
+    p = local_page
+    p.set("c1-weight", 2)
+    p.size(20)
+    p.page.select_option("#model", model)
+    p.sample()
+    p.page.evaluate("""([link, model]) => {
+        location.hash = link;
+        const wait = setInterval(() => {
+          if (document.getElementById('n').value !== '500') return;
+          clearInterval(wait);
+          const e = document.getElementById('model'); e.value = model;
+          e.dispatchEvent(new Event('change')); }, 1); }""",
+        ["#v=2&model=domain&n=500&a1=1&a2=1&b1=1&b2=1&c1=2&c2=2&x=160,330"
+         "&y=160,330&blocks=111111110&seed=1", model])
+    p.page.wait_for_function("document.getElementById('n').value === '500'")
+    time.sleep(0.5)
+    p.set("seed", 7)
+    p.set("n", 500)                  # what the slider says already
+    assert "n=500" in p.text("shown-info")
+    p.size(20)
+    assert p.sample().startswith("exact sample")
+
+
+QUICK = """([n, button]) => { const e = document.getElementById('n');
+  e.value = n; e.dispatchEvent(new Event('input', {bubbles: true}));
+  document.getElementById(button).click(); }"""
+
+
+@pytest.mark.parametrize("button,says", [
+    ("btn-exact", "exact sample ("), ("btn-average", "independent"),
+    ("btn-fluct", "fluctuations")])
+def test_a_new_size_and_a_sample_at_once(local_page, button, says):
+    """With a boundary of one's own the sample got the old size's."""
+    from sixvertex import piecewise_boundary
+    p = local_page
+    with_boundary(p, "steps")
+    p.set("average-count", 3)
+    p.page.evaluate(QUICK, [32, button])
+    p.wait_text("exact-info", says)
+    H = table(p.download("btn-save-heights"))
+    assert (H[0] == piecewise_boundary(32, *STEPS)[0]).all()
+    assert "n=32" in p.text("shown-info")
+
+
+@pytest.mark.parametrize("button", ["btn-exact", "btn-average", "btn-fluct"])
+def test_a_new_size_a_sample_and_a_stop(local_page, button):
+    """Nothing was drawn, so the new size has to appear by itself."""
+    p = local_page
+    p.set("c1-weight", 2)
+    p.page.evaluate(QUICK, [450, button])
+    time.sleep(0.6)
+    p.click("btn-stop")
+    p.wait_text("exact-info", "stopped", timeout=5)
+    assert "n=450" in p.text("shown-info")
+    assert "Markov chain" in p.text("shown-info")
+    p.size(20)
+    assert p.sample().startswith("exact sample")

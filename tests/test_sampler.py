@@ -2274,7 +2274,7 @@ def test_model_switch_disables_rather_than_hides_and_restores_the_chain():
         "instead so the tool does not look like it lost features")
     assert "el.disabled = true" in body, "controls are not disabled in stochastic mode"
     assert "el.title =" in body, "disabled controls give no reason"
-    assert __import__('re').search(r"if \(!sampler\b[^\n]*\) localInit\(\);", body), (
+    assert __import__('re').search(r"if \(!sampler\b[^;]*\)\s*localInit\(\);", body), (
         "switching back to DWBC does not rebuild the chain; Run will be dead")
 
 

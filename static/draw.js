@@ -690,14 +690,29 @@
   nSlider.addEventListener("input", () => {
     nOut.textContent = nSlider.value;
     bumpParams();
+    // At once, not with the lattice: a sample asked for meanwhile cancels the
+    // rebuild and is drawn at this size, so it needs this size's boundary.
+    boundary = readBoundary(Number(nSlider.value));
     updateDeltaDisplay();
     clearTimeout(nRebuildTimer);
     nRebuildTimer = setTimeout(() => {
+      nRebuildTimer = null;
       // localInit() leaves `playing` alone, so a running chain keeps running
       // at the new size rather than silently stopping.
       localInit();
     }, 200);
   });
+  // A sample cancels the pending rebuild because it brings its own lattice.
+  // One that was stopped or failed brings none, and would leave the old size
+  // on screen under a slider that says another.
+  function catchUpWithSize() {
+    if (isStochastic() || isDomain() || !sampler || nRebuildTimer !== null ||
+        sampler.n === Number(nSlider.value)) return;
+    const said = exactInfo.textContent;
+    localInit();
+    exactInfo.textContent = said;
+  }
+
   // Every number beside a slider can be typed over, for values between the
   // slider's steps and beyond its ends, up to these.
   const SLIDER_LIMITS = { n: [8, 2048], sb1: [0.001, 0.999], sb2: [0.001, 0.999] };
@@ -2507,6 +2522,7 @@
       // not simply back on: the model may have no such view
       btnFluct.disabled = isStochastic() || isDomain();
       updateDeltaDisplay();
+      catchUpWithSize();
     }
   });
 
@@ -2606,8 +2622,11 @@
       // boundary conditions), so switching back must rebuild it -- otherwise
       // Run is silently dead, exactly as it was after an exact sample once.
       // The square's two models have different boundaries, so a chain of one
-      // cannot carry on as the other.
-      if (!sampler || (!domain && shown.model !== modelSel.value)) localInit();
+      // cannot carry on as the other. Nor can one of another size: a link to
+      // a domain sets the size, and may be left before it has drawn anything.
+      if (!sampler || (!domain && (shown.model !== modelSel.value ||
+                                   sampler.n !== Number(nSlider.value))))
+        localInit();
       updateDeltaDisplay();
     }
     if (stoch && sb1 && sb2) {
@@ -3100,6 +3119,7 @@
       // not simply back on: the model may have no such view
       btnFluct.disabled = isStochastic() || isDomain();
       updateDeltaDisplay();
+      catchUpWithSize();
     }
   });
 
@@ -3348,6 +3368,7 @@
       exactInFlight = false;
       busy = false;
       updateDeltaDisplay();
+      catchUpWithSize();
     }
   });
 
