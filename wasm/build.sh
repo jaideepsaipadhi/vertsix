@@ -20,6 +20,6 @@ build exact-mt.wasm -DVT_THREADS -matomics -mmutable-globals \
   -Wl,--shared-memory,--import-memory,--max-memory=134217728 \
   -Wl,--export=__stack_pointer
 # Lets tests/test_wasm.py notice a source edited without a rebuild.
-cat kernel.c lazy.c sequential.c tally.c stochastic.c team.c ../sixvertex/_sweep2.c ../sixvertex/_aztec.c \
+cat kernel.c lazy.c sequential.c tally.c stochastic.c team.c bands.c ../sixvertex/_sweep2.c ../sixvertex/_aztec.c \
   ../sixvertex/_bits.c ../sixvertex/_seed.h \
   | sha256sum | cut -d' ' -f1 > sources.sha256

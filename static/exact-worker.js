@@ -316,6 +316,7 @@ function firstBlocks(gap, w, share) {
 class Bands {
   constructor(x, z) {
     Object.assign(this, { x, z, met: 0, wait: 100 });
+    need(x.vt_team_open(z));
     this.sizes = [1, 2, 3, 4, 6, 8, 12, 16].filter(k =>
       k <= x.threads && x.vt_team_bands(z, k) === k);
     this.cost = {};                                  // ms a block, by size

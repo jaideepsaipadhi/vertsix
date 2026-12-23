@@ -457,22 +457,22 @@ Markov chain does not need the order that coupling from the past does.
 `static/sixvertex.js` remains for browsers without WebAssembly.
 
 **One sample on several cores.** From n = 160 a single CFTP sample in the
-browser is shared between up to twelve threads. A sweep takes microseconds, too
-little to divide, so the rows are cut in bands and each band is taken 4 to 32
-sweeps on by itself, giving up a row at each edge every half sweep; the wedges
-left between bands are filled in after (`bits_band`, `bits_wedge`). The random
-numbers belong to rows and times, so the sample is the same whatever the
-number of threads, which `tests/test_team.py` checks. Which number is fastest
-depends on n, on the weights and on what the computer has to spare, so the
-sampler times 1, 2, 3, 4, 6, ... on the sample as it goes and keeps the best;
-helpers are never waited for unless they have begun something. An earlier
-version with a fixed number of threads nearly stalled when there were more of
-them than cores.
+browser is shared between the cores, up to sixteen. A sweep takes microseconds,
+too little to divide, so the rows are cut in bands (`wasm/bands.c`): a band
+that has its neighbours' nearest 4 to 16 rows as well can go that many sweeps
+on by itself, giving up a row at each edge every sweep, and then they exchange
+again. Each band is in memory of its own; with all in one array the cores took
+cache lines from one another, and two threads were slower than one. The random
+numbers belong to rows and times, so the sample is the same whatever the number
+of threads, which `tests/test_team.py` checks. Which number is fastest depends
+on n, on the weights and on what the computer has to spare, so the sampler
+times 1, 2, 3, 4, 6, ... on the sample as it goes and keeps the best; helpers
+are never waited for unless they have begun something.
 
 This needs shared memory, which browsers allow only to a page sent with the
 headers Cross-Origin-Opener-Policy and Cross-Origin-Embedder-Policy.
-`server.py` and `render.yaml` set them. Without them, or with fewer than three
-cores, one thread draws the same samples.
+`server.py` and `render.yaml` set them. Without them, or on a
+single core, one thread draws the same samples.
 
 **The sequential method** has its backward pass in `wasm/sequential.c`, and
 walks only the rows that fit under the one above, a few thousand of 184756.

@@ -1913,7 +1913,7 @@ def test_the_edge_law_is_claimed_at_delta_zero_only(local_page):
 def test_a_large_sample_is_shared_between_workers(browser, base_url):
     """And is what one worker draws; and can be stopped, and drawn again."""
     seen = {}
-    for cores in (2, 5):
+    for cores in (1, 5):
         tab = browser.new_page()
         pretend_cores(tab, cores)
         workers, errors = [], []
@@ -1934,6 +1934,6 @@ def test_a_large_sample_is_shared_between_workers(browser, base_url):
         seen[cores] = [p.text("exact-info"), tab.evaluate(
             "document.querySelector('canvas').toDataURL()")]
         assert ("coalesced" in seen[cores][0]) and not errors
-        assert len(workers) == (2 if cores == 2 else 8)     # 1 + 3, twice
+        assert len(workers) == 2 * cores              # stopped, so twice
         tab.close()
-    assert seen[2] == seen[5]
+    assert seen[1] == seen[5]

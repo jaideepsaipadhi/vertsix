@@ -85,7 +85,7 @@
   // seed gives the same sample in either place. The server remains for
   // browsers that cannot run this; with one that can, the page needs no server
   // at all, only its files.
-  const LOCAL_VERSION = "11";            // bump with exact.wasm or the worker
+  const LOCAL_VERSION = "12";            // bump with exact.wasm or the worker
   const LOCAL_MAX_CFTP_N = 1024, LOCAL_MAX_AZTEC_N = 2048;
   let localModule = null;
   const localJobs = new Set();
@@ -113,7 +113,7 @@
   function takeTeam() {
     if (!teamModule || (team && team.busy)) return null;
     if (!team) {
-      const threads = Math.min(12, (navigator.hardwareConcurrency || 2) - 1);
+      const threads = Math.min(16, navigator.hardwareConcurrency);
       const open = () => new Worker(`exact-worker.js?v=${LOCAL_VERSION}`);
       const memory = new WebAssembly.Memory({ initial: 64, maximum: 2048,
                                               shared: true });
@@ -138,7 +138,7 @@
     team = null;
   }
   async function loadTeam() {
-    if (!self.crossOriginIsolated || (navigator.hardwareConcurrency || 2) < 3) return;
+    if (!self.crossOriginIsolated || !(navigator.hardwareConcurrency > 1)) return;
     try {
       const res = await fetch(`exact-mt.wasm?v=${LOCAL_VERSION}`);
       if (res.ok) teamModule = await WebAssembly.compile(await res.arrayBuffer());
