@@ -1037,3 +1037,87 @@ def test_following_a_second_link_in_the_same_tab(browser, base_url):
     wait_drawn(q, "exact sample")
     assert "n=20" in q.text("shown-info")
     q.page.close()
+
+
+# --- one sample on several threads -------------------------------------------
+
+def threaded(browser, base_url, block=False):
+    tab = browser.new_page()
+    # this machine may have two cores, which would leave one for sampling
+    tab.add_init_script("Object.defineProperty(navigator, "
+                        "'hardwareConcurrency', {get: () => 5});")
+    fetched = []
+    tab.on("request", lambda r: fetched.append(r.url))
+    # nested workers, as the page's worker starts its helpers
+    if block:
+        tab.route("**/exact-threads.wasm*", lambda route: route.abort())
+    tab.goto(base_url, wait_until="domcontentloaded")
+    tab.wait_for_function("document.documentElement.dataset.exact")
+    p = Page(tab)
+    p.fetched = fetched
+    return p
+
+
+def test_the_page_may_share_memory(browser, base_url):
+    p = threaded(browser, base_url)
+    assert p.page.evaluate("self.crossOriginIsolated") is True
+    assert any("exact-threads.wasm" in u for u in p.fetched)
+    p.page.close()
+    for path in ("/", "/exact-worker.js", "/api/config", "/missing"):
+        r = srv.app.test_client().get(path)
+        assert r.headers["Cross-Origin-Embedder-Policy"] == "require-corp"
+        assert r.headers["Cross-Origin-Opener-Policy"] == "same-origin"
+
+
+def test_threads_give_the_same_picture_and_can_be_stopped(browser, base_url):
+    p, q = threaded(browser, base_url), threaded(browser, base_url, block=True)
+    texts = []
+    for page in (p, q):
+        page.set("c1-weight", 2)
+        page.set("seed", 7)
+        page.size(90)
+        assert page.sample().startswith("exact sample")
+        texts.append(page.download("btn-save-heights"))
+    assert texts[0] == texts[1]
+    # the helpers are extra copies of the worker script
+    count = lambda x: sum("exact-worker.js" in u for u in x.fetched)
+    assert count(p) > count(q)
+    q.page.close()
+    p.size(390)
+    p.click("btn-exact")
+    p.wait_text("exact-info", "still running")
+    p.click("btn-stop")
+    p.wait_text("exact-info", "stopped", timeout=2)
+    p.size(90)
+    assert p.sample().startswith("exact sample")
+    assert p.download("btn-save-heights") == texts[0]
+    p.click("btn-fluct")
+    p.wait_text("exact-info", "height fluctuations", timeout=60)
+    p.page.close()
+
+
+def test_a_helper_that_will_not_start_does_not_matter(
+        browser, base_url, monkeypatch):
+    p = threaded(browser, base_url)
+    real, served = srv.app.view_functions["static"], []
+
+    def once(filename):
+        # The page's worker loads; every helper after it fails. (Playwright
+        # does not see what a worker inside a worker asks for.)
+        if filename == "exact-worker.js":
+            served.append(1)
+            if len(served) > 1:
+                return "no", 404
+        return real(filename=filename)
+
+    p.set("c1-weight", 2)
+    p.set("seed", 7)
+    p.size(90)
+    monkeypatch.setitem(srv.app.view_functions, "static", once)
+    assert p.sample().startswith("exact sample")
+    assert len(served) > 1, "no helper was asked for"
+    text = p.download("btn-save-heights")
+    monkeypatch.undo()
+    p.sample()
+    assert p.download("btn-save-heights") == text
+    p.page.close()

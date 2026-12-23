@@ -21,6 +21,20 @@ from sixvertex import domains as _domains
 
 app = Flask(__name__, static_folder="static", static_url_path="")
 
+@app.after_request
+def _allow_shared_memory(response):
+    """Let the page's workers share memory, so one sample can use many cores.
+
+    Browsers allow that only on a page that is isolated from other origins.
+    Nothing here comes from one, so isolation costs nothing. Every response
+    needs the second header, not only the page: a worker's script is refused
+    without it.
+    """
+    response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+    response.headers["Cross-Origin-Embedder-Policy"] = "require-corp"
+    return response
+
+
 _lock = threading.Lock()
 
 # Session-scoped sampler state.

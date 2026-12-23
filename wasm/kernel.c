@@ -98,6 +98,10 @@ EXPORT(vt_sweeps) int vt_sweeps(double *lo, double *hi, const double *pu,
     return rc == -2 ? -2 : 0;
 }
 
+#ifdef VT_THREADS
+#include "threads.c"
+#endif
+
 /* One sample at Delta = 0. out holds (n+1)^2 int64 heights. */
 EXPORT(vt_aztec) int vt_aztec(int n, uint64_t seed, uint64_t seed_top,
                               double p_h, int64_t *out) {

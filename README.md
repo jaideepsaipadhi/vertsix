@@ -383,6 +383,14 @@ random number per site but only a site that can flip uses its own, and an LCG
 can jump to any position in one multiplication, so only the numbers needed are
 computed. That is 2.4x at n = 128 there, and no gain on a CPU with AVX-512.
 
+**Threads.** A single CFTP sample from n = 80 up is shared between up to eight
+threads, leaving one core for the page. Rows are divided, never chains, so the
+sample is the same for any number; `wasm/threads.c` has the details. Two
+threads are 1.7x one at n = 200. This needs memory shared between workers,
+which browsers allow only on an isolated page, so `server.py` sends the
+Cross-Origin-Opener-Policy and Cross-Origin-Embedder-Policy headers. Without
+them, or if a thread will not start, one thread does the work.
+
 After editing any of the C, run `wasm/build.sh` (clang and wasm-ld) and raise
 `LOCAL_VERSION` in `static/draw.js`. A test fails if the build is stale.
 

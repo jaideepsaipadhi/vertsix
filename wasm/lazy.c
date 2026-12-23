@@ -52,7 +52,7 @@ static inline void lazy_flip(int32_t *C, const int32_t *CN, const int32_t *ON,
 
 /* One row of one class, for one chain or both. `row` is the state whose
  * output is the value at column 0; parity is that of the class's columns. */
-static inline void lazy_row(int32_t *const *P, int32_t *const *pinned,
+static inline unsigned lazy_row(int32_t *const *P, int32_t *const *pinned,
                             int chains, int parity,
                             const lazy_t *z, u128 row, i64 Wp, i64 i,
                             i64 u0, i64 u1) {
@@ -67,6 +67,7 @@ static inline void lazy_row(int32_t *const *P, int32_t *const *pinned,
         ON[c] = oth + (i - 1) * Wp;  OS[c] = oth + (i + 1) * Wp;
         OC[c] = oth + i * Wp;
     }
+    unsigned flips = 0;
     for (i64 u = u0; u <= u1; u += LAZY_LANES) {
         const unsigned keep = (u1 - u + 1 >= LAZY_LANES)
             ? (1u << LAZY_LANES) - 1 : (1u << (u1 - u + 1)) - 1;
@@ -77,13 +78,31 @@ static inline void lazy_row(int32_t *const *P, int32_t *const *pinned,
             : keep & lazy_mask(CN[1] + u, CS[1] + u,
                                OC[1] + u - 1 + off, OC[1] + u + off,
                                fix + u);
-        for (unsigned m = ma | mb; m; m &= m - 1) {
+        for (unsigned m = ma | mb; m; m &= m - 1, ++flips) {
             const int k = __builtin_ctz(m);
             const i64 w = u + k, j = 2 * w + parity;
             const uint64_t r = pcg_out(z->mj[j] * row + z->cj[j]) >> 11;
             if ((ma >> k) & 1) lazy_flip(C[0], CN[0], ON[0], OS[0], w, off, r, z->thr);
             if ((mb >> k) & 1) lazy_flip(C[1], CN[1], ON[1], OS[1], w, off, r, z->thr);
         }
+    }
+    return flips;
+}
+
+/* M^j and 1 + M + ... + M^(j-1) for j up to n + 1, and the thresholds. */
+static void lazy_tables(i64 n, const double *pu, u128 *mj, u128 *gj,
+                        uint64_t *thr) {
+    mj[0] = 1; gj[0] = 0;
+    for (i64 j = 0; j < n + 1; ++j) {
+        mj[j + 1] = mj[j] * PCG_MULT;
+        gj[j + 1] = gj[j] + mj[j];
+    }
+    /* The reference tests (x >> 11) * 2^-53 < pu. Scaling by 2^53 is exact,
+     * so for the integer x >> 11 that is x >> 11 < ceil(pu * 2^53). */
+    for (int m = 0; m < 16; ++m) {
+        const double y = pu[m] * 9007199254740992.0;
+        thr[m] = (uint64_t)y;
+        if ((double)thr[m] < y) ++thr[m];
     }
 }
 
@@ -109,19 +128,8 @@ static i64 sixvertex_run_lazy(double *Hlo, double *Hhi, const double *pu, i64 n,
     sixvertex_split(Hhi, n, P[2], P[3]);
     if (fixed) sixvertex_split(fixed, n, P[4], P[5]);
 
-    mj[0] = 1; gj[0] = 0;
-    for (i64 j = 0; j < size; ++j) {
-        mj[j + 1] = mj[j] * PCG_MULT;
-        gj[j + 1] = gj[j] + mj[j];
-    }
-    /* The reference tests (x >> 11) * 2^-53 < pu. Scaling by 2^53 is exact,
-     * so for the integer x >> 11 that is x >> 11 < ceil(pu * 2^53). */
     uint64_t thr[16];
-    for (int m = 0; m < 16; ++m) {
-        const double y = pu[m] * 9007199254740992.0;
-        thr[m] = (uint64_t)y;
-        if ((double)thr[m] < y) ++thr[m];
-    }
+    lazy_tables(n, pu, mj, gj, thr);
     const lazy_t z = {mj, cj, thr};
     const i64 eu0 = 1, eu1 = (n - 1) / 2, ou0 = 0, ou1 = (n - 2) / 2;
     int chains = 2;

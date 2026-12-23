@@ -84,7 +84,7 @@
   // while the visitor's own machine sat idle. exact.wasm is the same C, and a
   // seed gives the same sample in either place. The server remains for the
   // sequential method, and for browsers that cannot run this.
-  const LOCAL_VERSION = "4";            // bump with exact.wasm or the worker
+  const LOCAL_VERSION = "5";            // bump with exact.wasm or the worker
   const LOCAL_MAX_CFTP_N = 400, LOCAL_MAX_AZTEC_N = 512;
   let localModule = null;
   const localJobs = new Set();
@@ -99,13 +99,37 @@
     }
   })();
 
+  // One large sample can be shared between threads if the browser lets workers
+  // share memory, which it does only for a page served with the two headers
+  // that server.py adds. The sample is the same either way.
+  let threadModule = null;
+  const threadsReady = (async () => {
+    if (!self.crossOriginIsolated) return;
+    try {
+      const res = await fetch(`exact-threads.wasm?v=${LOCAL_VERSION}`);
+      if (res.ok)
+        threadModule = await WebAssembly.compile(await res.arrayBuffer());
+    } catch (e) {
+      dinfo(`large samples will use one thread (${e.message})`);
+    }
+  })();
+
+  // Below about n = 80 a sample is over before the threads have started.
+  // One core is left for the page, and `jobs` samples share the rest.
+  function threadCount(n, jobs) {
+    if (threadModule === null || n < 80) return 1;
+    const spare = (navigator.hardwareConcurrency || 2) - 1;
+    return Math.max(1, Math.min(8, Math.floor(spare / jobs),
+                                Math.floor(n / 20)));
+  }
+
   function runsHere(w, n) {
     const m = methodFor(w, n);
     return localModule !== null && (m === "cftp" || m === "aztec");
   }
 
   // region: a general domain from domainRegion, or nothing for the square.
-  function drawHere(n, w, seed, onProgress, region) {
+  function drawHere(n, w, seed, onProgress, region, jobs = 1) {
     if (seed === null)
       seed = crypto.getRandomValues(new Uint32Array(1))[0] >>> 1;
     return new Promise((resolve, reject) => {
@@ -129,8 +153,11 @@
         e.preventDefault();
         job.end(reject, new Error(e.message || "the sampler did not start"));
       };
-      worker.postMessage({ module: localModule, n, w, seed,
-                           method: region ? "cftp" : methodFor(w, n),
+      const method = region ? "cftp" : methodFor(w, n);
+      const count = method === "cftp" ? threadCount(n, jobs) : 1;
+      worker.postMessage({ module: localModule, n, w, seed, method,
+                           threads: count > 1
+                             ? { module: threadModule, count } : null,
                            edge: region ? null : boundary.edge, region });
     });
   }
@@ -1906,7 +1933,9 @@
   });
 
   async function fetchExactSample(n, w, seedOverride) {
-    if (runsHere(w, n)) return drawHere(n, w, seedOverride);
+    // (two at once: only the fluctuation view asks for samples this way)
+    if (runsHere(w, n))
+      return drawHere(n, w, seedOverride, null, undefined, 2);
 
     // One exact sample from the server, with the same poll-failure tolerance
     // as the main handler: a long job is many requests and an isolated bad
@@ -2958,7 +2987,7 @@
     .catch(() => {});
   // A browser that can draw the samples itself is not held to the server's
   // limits. After the config, which would otherwise overwrite these.
-  Promise.all([configured, localReady]).then(() => {
+  Promise.all([configured, localReady, threadsReady]).then(() => {
     if (localModule === null) return;
     MAX_CFTP_N = Math.max(MAX_CFTP_N, LOCAL_MAX_CFTP_N);
     MAX_FREE_FERMION_N = Math.max(MAX_FREE_FERMION_N, LOCAL_MAX_AZTEC_N);
