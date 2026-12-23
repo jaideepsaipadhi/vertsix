@@ -663,16 +663,17 @@ def test_a_bad_sample_count_is_refused(local_page, bad):
     assert "from 2 to 10000" in local_page.text("exact-info")
 
 
-def test_averaging_is_off_where_it_cannot_work(server_page, browser, base_url):
-    assert server_page.disabled("btn-average")
-    p = next(_open(browser, base_url, True))
-    assert not p.disabled("btn-average")
-    p.set("a1-weight", 3)                      # outside the monotone region
+def test_averaging_is_off_where_it_cannot_work(server_page, local_page):
+    """Without the browser's sampler there is nothing to average with."""
+    for p, off in ((server_page, True), (local_page, False)):
+        for model in ("dwbc", "stochastic", "boundary"):
+            p.page.select_option("#model", model)
+            time.sleep(0.3)
+            assert p.disabled("btn-average") == off, (model, off)
+    p.page.select_option("#model", "dwbc")
+    p.set("n", 60)
+    p.set("a1-weight", 3)                     # Delta > 1 at this size
     assert p.disabled("btn-average")
-    p.set("a1-weight", 1)
-    p.page.select_option("#model", "stochastic")
-    assert p.disabled("btn-average")
-    p.page.close()
 
 
 def test_each_average_exports_as_the_picture_on_screen(local_page):
@@ -1595,7 +1596,8 @@ def test_every_example_opens(local_page, k):
     from urllib.parse import parse_qs
     p, link = local_page, example_links()[k]
     want = {a: b[0] for a, b in parse_qs(link[1:]).items()}
-    said = "exact stochastic" if want["model"] == "stochastic" else "exact sample"
+    said = ("independent exact" if "average" in want else "exact stochastic"
+            if want["model"] == "stochastic" else "exact sample")
     p.page.select_option("#examples", link)
     wait_drawn(p, said)
     p.page.wait_for_function(
@@ -1718,3 +1720,87 @@ def test_a_new_size_a_sample_and_a_stop(local_page, button):
     assert "Markov chain" in p.text("shown-info")
     p.size(20)
     assert p.sample().startswith("exact sample")
+
+
+# --- averages of the stochastic model -----------------------------------------
+
+def average_stochastic(p, count, n=20, b1=.7, b2=.3, seed=7):
+    p.set("n", n)
+    p.page.select_option("#model", "stochastic")
+    p.set("sb1", b1)
+    p.set("sb2", b2)
+    p.set("seed", seed)
+    p.set("average-count", count)
+    time.sleep(0.4)
+    p.click("btn-average")
+    p.wait_text("exact-info", "independent exact samples")
+
+
+def test_stochastic_averages_are_the_package_s(local_page, browser):
+    from sixvertex import stochastic as S
+    p = local_page
+    average_stochastic(p, 12)
+    per = p.download("btn-avg-samples")
+    seeds = re.search(r"^# seeds: (.*)$", per, re.M).group(1).split()
+    assert len(set(seeds)) == 12
+    drawn = [S.sample(20, .7, .3, seed=int(s)) for s in seeds]
+    H = np.array([S.height_function(h, v)[::-1] for h, v in drawn])
+    assert np.allclose(table(p.download("btn-avg-mean")), H.mean(0), atol=1e-12)
+    assert np.allclose(table(p.download("btn-avg-var")), H.var(0, ddof=1),
+                       atol=1e-12)
+    # vertex types straight from the arrows: in from the left, out at the top...
+    names = {(1, 1, 1, 1): 0, (0, 0, 0, 0): 1, (1, 0, 0, 1): 2,
+             (0, 1, 1, 0): 3, (1, 1, 0, 0): 4, (0, 0, 1, 1): 5}
+    counts, c = np.zeros((12, 6), int), np.zeros((20, 20))
+    for k, (h, v) in enumerate(drawn):
+        for i in range(20):
+            for j in range(20):
+                t = names[h[i, j], v[i + 1, j], v[i, j], h[i, j + 1]]
+                counts[k, t] += 1
+                c[19 - i, j] += t >= 4
+    got = table(per)[:, :6].astype(int)
+    # a1 and a2 are told apart by the page's own table for one sample
+    assert (np.sort(got[:, :2]) == np.sort(counts[:, :2])).all()
+    assert (np.sort(got[:, 2:4]) == np.sort(counts[:, 2:4])).all()
+    assert (got[:, 4:].sum(1) == counts[:, 4:].sum(1)).all()
+    assert np.allclose(table(p.download("btn-avg-c")), c / 12, atol=1e-12)
+    T = table(p.download("btn-save-types")).astype(int)
+    assert (np.bincount(T.ravel(), minlength=7)[1:] == got[0]).all()
+    assert (table(p.download("btn-save-heights")) == H[0]).all()
+    assert (saved_array(p) == H).all()
+    # and by its link
+    url = link_of(p)[0]
+    q = opened(browser, url)
+    wait_drawn(q, "independent exact samples")
+    assert q.download("btn-avg-mean") == p.download("btn-avg-mean")
+    q.page.close()
+
+
+def test_moving_b_discards_a_stochastic_average(local_page):
+    p = local_page
+    p.page.select_option("#model", "stochastic")
+    p.set("n", 300)
+    p.set("average-count", 5000)
+    time.sleep(0.4)
+    p.click("btn-average")
+    p.wait_text("exact-info", "still running")
+    p.set("sb1", 0.5)
+    p.wait_text("exact-info", "discarded", timeout=5)
+    p.set("average-count", 4)
+    p.click("btn-average")
+    p.wait_text("exact-info", "independent")
+    assert "b1 = 0.5," in p.download("btn-avg-mean")
+
+
+def test_b1_is_described_as_what_it_is(local_page):
+    """The page called it the probability of a turn. It is that of going
+    straight on: measured here on what the page draws."""
+    p = local_page
+    average_stochastic(p, 40, n=60, b1=.9, b2=.2)
+    a1, a2, b1, b2, c1, c2 = table(p.download("btn-avg-samples"))[:, :6].sum(0)
+    label = p.page.inner_text("label[for=sb1]")
+    assert "right" in label and "straight" in label and "turn" not in label
+    # b1 vertices: a path going right that meets no other and goes straight on;
+    # the c's among those met alone from the left turned up
+    shares = sorted([b1 / (b1 + c) for c in (c1, c2)], key=lambda x: abs(x - .9))
+    assert abs(shares[0] - .9) < .02

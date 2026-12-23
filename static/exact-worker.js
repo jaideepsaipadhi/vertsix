@@ -565,15 +565,20 @@ function runSeeds(seed, count) {
 
 // Vertex counts of one DWBC sample, [a1, a2, b1, b2, c1, c2], and, if cAt is
 // given, a tally of where the c vertices are.
-function countTypes(H, n, cAt, cells) {
+function countTypes(H, n, cAt, cells, stochastic) {
   const size = n + 1, tally = new Int32Array(16);
   for (let i = 0; i < n; i++) {
     for (let j = 0; j < n; j++) {
       if (cells && !cells[i * n + j]) continue;
       const k = i * size + j;
       const tl = H[k], tr = H[k + 1], bl = H[k + size], br = H[k + size + 1];
-      const f = (bl > tl ? 8 : 0) | (tr > tl ? 4 : 0) |
-                (br > bl ? 2 : 0) | (br > tr ? 1 : 0);
+      // An edge is occupied where the height goes up along it, rightwards or
+      // down the picture; in the stochastic model, where it goes down.
+      const f = !stochastic
+        ? (bl > tl ? 8 : 0) | (tr > tl ? 4 : 0) |
+          (br > bl ? 2 : 0) | (br > tr ? 1 : 0)
+        : (bl < tl ? 8 : 0) | (tr < tl ? 4 : 0) |
+          (br < bl ? 2 : 0) | (br < tr ? 1 : 0);
       tally[f]++;
       if (cAt && (f === 3 || f === 12)) cAt[i * n + j]++;
     }

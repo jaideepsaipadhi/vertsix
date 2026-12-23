@@ -85,7 +85,7 @@
   // seed gives the same sample in either place. The server remains for
   // browsers that cannot run this; with one that can, the page needs no server
   // at all, only its files.
-  const LOCAL_VERSION = "8";            // bump with exact.wasm or the worker
+  const LOCAL_VERSION = "9";            // bump with exact.wasm or the worker
   const LOCAL_MAX_CFTP_N = 1024, LOCAL_MAX_AZTEC_N = 2048;
   let localModule = null;
   const localJobs = new Set();
@@ -189,7 +189,7 @@
         worker.onmessage = ({ data }) => {
           if (data.error) return job.end(reject, new Error(data.error));
           if (!data.done) return;
-          onSample(k, data.done.H, data.done.info);
+          onSample(k, data.done.H, data.done.info, data.done);
           if (++finished === seeds.length) return job.end(resolve);
           give();
         };
@@ -2593,7 +2593,7 @@
       if (!el) continue;
       el.style.display = "";
       if (el.dataset.title === undefined) el.dataset.title = el.title;
-      if (stoch) {
+      if (stoch && id !== "btn-average") {
         el.disabled = true;
         el.title = "This control drives the DWBC model. The stochastic model " +
                    "has free-exit boundary conditions and is sampled in one " +
@@ -2630,10 +2630,11 @@
       updateDeltaDisplay();
     }
     if (stoch && sb1 && sb2) {
+      updateAverageButton();
       const b1 = parseFloat(sb1.value), b2 = parseFloat(sb2.value);
       const d = (b1 + b2) / (2 * Math.sqrt(b1 * b2));
-      document.getElementById("sb1-out").textContent = b1.toFixed(2);
-      document.getElementById("sb2-out").textContent = b2.toFixed(2);
+      document.getElementById("sb1-out").textContent = weightText(b1);
+      document.getElementById("sb2-out").textContent = weightText(b2);
       // AM-GM gives d >= 1 always, with equality exactly at b1 = b2, so the
       // label cannot be a constant: at equal sliders this is the boundary,
       // not the ferroelectric phase.
@@ -2887,9 +2888,18 @@
     const db = document.getElementById("btn-domain");
     if (db) db.addEventListener("click", sampleDomain);
   }
-  if (sb1) sb1.addEventListener("input", updateModelUI);
-  if (sb2) sb2.addEventListener("input", updateModelUI);
+  for (const s of [sb1, sb2]) s.addEventListener("input", () => {
+    bumpParams();              // a sample at the old value is not wanted
+    updateModelUI();
+  });
   updateModelUI();
+
+  // One drawn here. arrows: h and v, as the worker gives them.
+  function acceptStochastic(frame, arrows, { b1, b2 }, average) {
+    frame.getActive = () => false;            // no chain, so nothing can flip
+    showStochastic(frame, arrows, { b1, b2, seed: frame.info.seed,
+      delta: (b1 + b2) / (2 * Math.sqrt(b1 * b2)) }, "in this browser", average);
+  }
 
   const btnStoch = document.getElementById("btn-stoch");
   if (btnStoch) btnStoch.addEventListener("click", async () => {
@@ -2903,9 +2913,7 @@
         const b1 = parseFloat(sb1.value), b2 = parseFloat(sb2.value);
         const frame = await drawHere(n, { b1, b2 }, currentSeed());
         if (paramGen !== requestedGen) return;
-        frame.getActive = () => false;        // no chain, so nothing can flip
-        showStochastic(frame, frame.arrows, { b1, b2, seed: frame.info.seed,
-          delta: (b1 + b2) / (2 * Math.sqrt(b1 * b2)) }, "in this browser");
+        acceptStochastic(frame, frame.arrows, { b1, b2 });
         return;
       }
       const res = await fetch("/api/stochastic", {
@@ -2931,7 +2939,7 @@
     }
   });
 
-  function showStochastic(frame, { h, v }, inf, where) {
+  function showStochastic(frame, { h, v }, inf, where, average) {
       lastFrame = frame;
       // The stochastic model's height function steps by 0 or 1, not +-1, so
       // the DWBC face classifier cannot read it. Keep the arrows and draw the
@@ -2946,7 +2954,7 @@
       viewMode.value = "paths";
       fitCamera(); draw();
       setShown({ model: "stochastic", weights: { b1: inf.b1, b2: inf.b2 },
-                 method: "one sequential sweep", seed: inf.seed });
+                 method: "one sequential sweep", seed: inf.seed, average });
       exactInfo.textContent =
         `exact stochastic sample (one sweep, no Markov chain) - ` +
         `b1=${inf.b1}, b2=${inf.b2}, \u0394=${inf.delta.toFixed(3)}` +
@@ -3012,6 +3020,7 @@
   // when the sequential method was the server's alone: links to averages
   // depend on it.
   function averageMethod(w, n) {
+    if (isStochastic()) return localModule === null ? null : "stochastic";
     if (isDomain())
       return localModule !== null && n <= LOCAL_MAX_CFTP_N &&
              domainWeightsOk(w) ? "cftp" : null;
@@ -3021,12 +3030,14 @@
 
   function updateAverageButton() {
     const ok = averageMethod(currentWeights(), parseInt(nSlider.value, 10));
-    btnAverage.disabled = !ok || exactInFlight || isStochastic();
+    btnAverage.disabled = !ok || exactInFlight;
   }
 
   btnAverage.addEventListener("click", async () => {
     if (exactInFlight) return;
-    const w = currentWeights(), n = parseInt(nSlider.value, 10);
+    const stoch = isStochastic(), n = parseInt(nSlider.value, 10);
+    const w = stoch ? { b1: parseFloat(sb1.value), b2: parseFloat(sb2.value) }
+                    : currentWeights();
     const method = averageMethod(w, n);
     if (!method) return;
     const count = Number(averageCount.value);
@@ -3063,12 +3074,12 @@
         : crypto.getRandomValues(new Uint32Array(1))[0] >>> 1;
       const seeds = runSeeds(seed, count);
       const job = { n, w, method: program(method), region,
-                    edge: region ? null : boundary.edge };
-      await drawMany(job, seeds, (k, H, info) => {
+                    edge: region || stoch ? null : boundary.edge };
+      await drawMany(job, seeds, (k, H, info, whole) => {
         for (let i = 0; i < N; i++) { sum[i] += H[i]; sumSq[i] += H[i] * H[i]; }
-        samples[k] = [...countTypes(H, n, cAt, cells),
+        samples[k] = [...countTypes(H, n, cAt, cells, stoch),
                       centreInside ? H[centre] : NaN];
-        if (k === 0) first = { H, info };
+        if (k === 0) first = whole;
         done++;
         const left = (Date.now() - startTime) / done * (count - done) / 1000;
         btnAverage.textContent = `averaging... ${done} of ${count}`;
@@ -3083,7 +3094,8 @@
       }
       const shownFrame = frameFromHeights(n, w, first.H, region);
       shownFrame.info = first.info;
-      if (domain) acceptDomain(shownFrame, w, domain, count);
+      if (stoch) acceptStochastic(shownFrame, first, w, count);
+      else if (domain) acceptDomain(shownFrame, w, domain, count);
       else acceptExact(shownFrame, w, requestedGen, "this browser", count);
       setAverages({
         n, count, seeds, samples, cells, job,

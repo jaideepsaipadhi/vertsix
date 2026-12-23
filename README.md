@@ -472,6 +472,14 @@ coupling from the past is offered up to 1024. "set Δ" scales c1 and c2 together
 to any Δ the other weights allow. An SVG of a raster view is made from the
 raster on the screen, as rectangles up to n = 512 and as an image above.
 
+**The stochastic model, averaged.** Its averages, variance and cross sections
+come from the same buttons. A check against theory
+(`experiments/kpz_corner.js`), at b1 = 0.8, b2 = 0.2, for the height at the top right
+corner of the picture: its mean over n is 0.386, 0.367, 0.355, 0.347 at
+n = 50, 100, 200, 400, with limit (sqrt(1 - b2) - sqrt(1 - b1))^2 / (b1 - b2)
+= 1/3 (Borodin, Corwin and Gorin), and its standard deviation grows with
+exponents 0.32, 0.28, 0.32 per doubling, where 1/3 is expected.
+
 **Examples.** The list at the top of the panel holds ordinary links, in
 `static/index.html`; a test opens each. "copy link" also carries the view, the
 arctic curve and the cross section (`view`, `arctic`, `section`), which are not
