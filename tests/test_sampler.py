@@ -6259,6 +6259,7 @@ def test_the_two_models_export_different_height_conventions_and_say_so():
          method: "one sequential sweep"}
       : {model: "dwbc", seed: 77, method: "coupling from the past",
          weights: {a1: 0.7, a2: 1.3, b1: 0.5, b2: 1.6, c1: 1.1, c2: 2.3}};
+    function pictureLink() { return null; }
     function describeShown() __DESCRIBE__
     function exportHeader(frame, what) __BODY__
     const frame = {n: 12};

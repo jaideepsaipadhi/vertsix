@@ -327,6 +327,14 @@ a stop button. The server is still used for the sequential method (n ≤ 14)
 and the stochastic model, and for everything but custom boundaries and
 averages if the browser cannot load the module.
 
+**Links.** "copy link to this picture" gives an address that draws the same
+picture again: model, size, weights, boundary or domain, seed, and whether it
+was a sample, an average or a fluctuation field. Every text and SVG export
+carries it. Only exact samples have one, since a state of the live chain also
+depends on what was changed while it ran. A link that cannot be honoured
+exactly draws nothing and says why. The settings follow a `#`, so they are not
+sent to the server.
+
 **Other boundary conditions.** "six-vertex, your own boundary" samples the
 square with any piecewise linear boundary height, typed in side by side. CFTP
 only uses the domain wall boundary for its two starting configurations, so it

@@ -884,3 +884,156 @@ def test_averaging_a_domain_does_not_enable_the_square_s_buttons(local_page):
         assert float(p.page.evaluate(
             "id => getComputedStyle(document.getElementById(id)).opacity",
             el)) <= 0.5, el
+
+
+# --- links that reopen a picture ---------------------------------------------
+
+def link_of(p):
+    """From an export, which is where most people will meet one."""
+    text = p.download("btn-save-heights")
+    return re.search(r"^# link: (.*)$", text, re.M).group(1), text
+
+
+def opened(browser, url, local=True):
+    tab = browser.new_page()
+    errors = []
+    tab.on("pageerror", lambda e: errors.append(str(e)))
+    if not local:
+        tab.route("**/exact.wasm*", lambda route: route.abort())
+    tab.goto(url, wait_until="domcontentloaded")
+    p = Page(tab)
+    p.errors = errors
+    return p
+
+
+def wait_drawn(p, fragment, timeout=40):
+    end = time.time() + timeout
+    while True:
+        said = p.text("exact-info") + p.text("domain-msg")
+        if fragment in said and "Markov" not in p.text("shown-info"):
+            return
+        assert time.time() < end, said
+        time.sleep(0.05)
+
+
+def draw_a(p, kind):
+    p.set("seed", 7)
+    p.size(20)
+    if kind in ("exact", "average", "fluctuations"):
+        p.page.evaluate("document.getElementById('symmetric-check').click()")
+        for k, v in (("a1", .7), ("a2", 1.3), ("c1", 1.5), ("c2", 2.3)):
+            p.set(f"{k}-weight", v)
+    if kind == "exact":
+        p.sample()
+    elif kind == "delta0":
+        p.click("btn-delta0")
+        p.sample()
+    elif kind == "small":
+        p.set("a1-weight", 2.5)
+        p.size(9)
+        p.sample()
+    elif kind == "average":
+        p.set("average-count", 5)
+        p.click("btn-average")
+        p.wait_text("exact-info", "independent exact samples")
+    elif kind == "fluctuations":
+        p.click("btn-fluct")
+        p.wait_text("exact-info", "height fluctuations")
+    elif kind == "boundary":
+        with_boundary(p, "steps")
+        p.sample()
+    elif kind == "domain":
+        p.page.select_option("#model", "domain")
+        p.page.evaluate(
+            "document.querySelectorAll('#domain-grid button')[1].click()")
+        p.set("dom-xcuts", "6, 13")
+        p.set("dom-ycuts", "5, 11")
+        p.click("btn-domain")
+        p.wait_text("domain-msg", "exact sample")
+    elif kind == "stochastic":
+        p.set("sb1", 0.3)
+        stochastic(p)
+
+
+KINDS = {"exact": "exact sample", "delta0": "domino shuffling",
+         "small": "sequential", "average": "independent exact samples",
+         "fluctuations": "height fluctuations", "boundary": "exact sample",
+         "domain": "exact sample", "stochastic": "stochastic sample"}
+
+
+@pytest.mark.parametrize("kind", KINDS)
+def test_a_link_reopens_the_picture(local_page, browser, kind):
+    p = local_page
+    draw_a(p, kind)
+    url, text = link_of(p)
+    assert url.startswith("http://127.0.0.1") and "seed=7" in url
+    svg = p.download("btn-save-svg")
+    q = opened(browser, url)
+    wait_drawn(q, KINDS[kind])
+    time.sleep(0.2)
+    assert link_of(q) == (url, text)         # heights, header and link alike
+    if kind != "stochastic":
+        assert q.download("btn-save-svg") == svg
+    if kind == "average":
+        assert q.download("btn-avg-samples") == p.download("btn-avg-samples")
+    assert q.page.url == url                 # and it can be copied again
+    # moving on takes the link out of the address bar
+    if kind == "exact":
+        q.click("btn-step")
+        assert "#" not in q.page.url
+        q.click("btn-link")
+        assert "Only an exact sample" in q.text("link-out")
+    assert not q.errors
+    q.page.close()
+
+
+def test_a_link_works_without_the_module(local_page, browser):
+    draw_a(local_page, "exact")
+    url, text = link_of(local_page)
+    q = opened(browser, url, local=False)
+    wait_drawn(q, "exact sample")
+    assert link_of(q) == (url, text)
+    q.page.close()
+
+
+GOOD = ("v=1&model=dwbc&n=20&a1=1&a2=1&b1=1&b2=1&c1=2&c2=2&seed=7")
+
+
+@pytest.mark.parametrize("change,message", [
+    (("n=20", "n=9999"), "outside the range"), (("n=20", "n=20.5"), "outside"),
+    (("c1=2", "c1=50"), "outside the range"), (("c1=2&", ""), "c1 is missing"),
+    (("c1=2", "c1=abc"), "not a number"), (("seed=7", "seed=x"), "seed"),
+    (("v=1", "v=2"), "newer version"), (("dwbc", "other"), "model is unknown"),
+    (("seed=7", "seed=7&average=1"), "from 2 to 10000"),
+    (("c1=2", "c1=0.2"), "cannot draw it"),
+    (("model=dwbc", "model=boundary&top=0,1&right=1,0&bottom=1,0&left=0,2"),
+     "disagree"),
+    (("model=dwbc", "model=domain&x=6,12&y=6,12&blocks=11"), "malformed"),
+    (("model=dwbc", "model=%3Cimg%20src%3Dx%20onerror%3Dalert(1)%3E"),
+     "model is unknown")])
+def test_a_bad_link_draws_nothing_and_says_why(browser, base_url, change,
+                                               message):
+    assert change[0] in GOOD
+    q = opened(browser, f"{base_url}#{GOOD.replace(*change)}")
+    q.wait_text("exact-info", "could not be opened", timeout=20)
+    assert message in q.text("exact-info")
+    assert "Markov chain" in q.text("shown-info") and "#" not in q.page.url
+    # and the page still works
+    q.page.select_option("#model", "dwbc")
+    for k in ("a1", "a2", "b1", "b2"):
+        q.set(f"{k}-weight", 1)
+    q.set("c1-weight", 2)
+    q.set("seed", 7)
+    q.size(20)
+    assert q.sample().startswith("exact sample")
+    assert not q.errors
+    q.page.close()
+
+
+def test_following_a_second_link_in_the_same_tab(browser, base_url):
+    q = opened(browser, f"{base_url}#{GOOD.replace('n=20', 'n=300')}")
+    q.wait_text("exact-info", "still running", timeout=20)
+    q.page.evaluate("h => { location.hash = h; }", GOOD)
+    wait_drawn(q, "exact sample")
+    assert "n=20" in q.text("shown-info")
+    q.page.close()

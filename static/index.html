@@ -299,6 +299,10 @@
             <button id="btn-save-svg" title="The complete configuration as vector graphics, regardless of zoom or pan. Use this for figures.">save SVG</button>
           </div>
           <div class="stack" style="margin-top:0.4em;">
+            <button id="btn-link" title="An address that opens this exact picture again: the same model, size, weights, boundary and seed. It is also written into every text and SVG file saved here.">copy link to this picture</button>
+            <span id="link-out" class="note" style="overflow-wrap:anywhere"></span>
+          </div>
+          <div class="stack" style="margin-top:0.4em;">
             <button id="btn-save-heights" title="The height function as an (N+1)x(N+1) table of integers, tab separated. Loads with numpy.loadtxt.">save heights (.txt)</button>
             <button id="btn-save-types" title="Vertex types as an NxN table, 1..6 = a1,a2,b1,b2,c1,c2, tab separated. Loads with numpy.loadtxt.">save types (.txt)</button>
           </div>
@@ -401,6 +405,6 @@
 </script>
 <script src="sixvertex.js?v=3"></script>
 <script src="exact-worker.js?v=4"></script>
-  <script src="draw.js?v=75"></script>
+  <script src="draw.js?v=76"></script>
 </body>
 </html>

@@ -1179,6 +1179,10 @@
     // Any other picture replaces the averages along with it.
     if (!record.average) setAverages(null);
     updateShownNote();
+    // The address bar names the picture on screen or nothing at all.
+    if (location.hash.length > 1 && location.hash !== pictureHash() &&
+        !openingLink)
+      history.replaceState(null, "", location.pathname + location.search);
   }
 
   function describeShown() {
@@ -1218,10 +1222,154 @@
     out.push(`seed: ${shown.seed}`);
     if (shown.seed2 !== undefined)
       out.push(`second sample for the fluctuation field: seed ${shown.seed2}`);
+    const link = pictureLink();
+    if (link) out.push(`link: ${link}`);
     if (shown.average)
       out.push(`averages: over ${shown.average} independent exact samples, ` +
                "of which the seed above names the first");
     return out;
+  }
+
+  // --- links ---------------------------------------------------------------
+  // Everything after the # in an address that draws the picture on screen
+  // again, or null if it is not an exact sample: a state of the live chain
+  // depends on every slider move made while it ran. The part after # is not
+  // sent to the server.
+  // True from the start if the page was opened by a link, so that the picture
+  // it starts with does not clear the address before openLink has read it.
+  let openingLink = location.hash.length > 1;
+
+  function pictureHash() {
+    if (!shown || !shown.method || !lastFrame) return null;
+    const w = shown.weights, q = new URLSearchParams();
+    q.set("v", "1");
+    q.set("model", shown.model);
+    q.set("n", lastFrame.n);
+    for (const [k, x] of Object.entries(w)) q.set(k, x);
+    if (shown.model === "boundary")
+      for (const [k, x] of Object.entries(shown.sides)) q.set(k, x);
+    if (shown.model === "domain") {
+      q.set("x", shown.xCuts.join(","));
+      q.set("y", shown.yCuts.join(","));
+      q.set("blocks", shown.I.flat().join(""));
+    }
+    q.set("seed", shown.seed);
+    if (shown.average) q.set("average", shown.average);
+    if (shown.seed2 !== undefined) q.set("draw", "fluctuations");
+    return "#" + q.toString();
+  }
+
+  function pictureLink() {
+    const hash = pictureHash();
+    return hash && location.origin + location.pathname + hash;
+  }
+
+  // Put a link's settings into the controls. Throws if any of them is missing
+  // or out of range: a link that cannot be honoured exactly must not draw
+  // something close to it.
+  function applyLink(hash) {
+    const q = new URLSearchParams(hash.slice(1));
+    const get = (k) => {
+      if (!q.has(k)) throw new Error(`${k} is missing`);
+      return q.get(k);
+    };
+    const set = (el, value, name) => {
+      if (el.type === "range") {
+        if (!/^[\d.]+(e-?\d+)?$/i.test(value))
+          throw new Error(`${name} is not a number`);
+        // step "any" only for a value off the slider's grid
+        el.value = value;
+        if (Number(el.value) !== Number(value)) {
+          if (name !== "n") el.step = "any";
+          el.value = value;
+        }
+        if (Number(el.value) !== Number(value))
+          throw new Error(`${name} = ${value} is outside the range allowed here`);
+      } else el.value = value;
+    };
+    if (get("v") !== "1")
+      throw new Error("it was made by a newer version of this page");
+    const model = get("model");
+    if (!["dwbc", "boundary", "domain", "stochastic"].includes(model))
+      throw new Error("the model is unknown");
+    if (!/^\d{1,16}$/.test(get("seed")) ||
+        !Number.isSafeInteger(Number(get("seed"))))
+      throw new Error("the seed is not a whole number");
+    const average = q.has("average") ? get("average") : null;
+    if (average !== null && !(/^\d+$/.test(average) && Number(average) >= 2 &&
+                              Number(average) <= 10000))
+      throw new Error("the number of samples must be from 2 to 10000");
+
+    set(nSlider, get("n"), "n");
+    if (model === "stochastic") {
+      set(sb1, get("b1"), "b1");
+      set(sb2, get("b2"), "b2");
+    } else {
+      const w = Object.fromEntries(["a1", "a2", "b1", "b2", "c1", "c2"]
+        .map(k => [k, get(k)]));
+      symmetricCheck.checked =
+        w.a1 === w.a2 && w.b1 === w.b2 && w.c1 === w.c2;
+      for (const [k, slider, out] of [
+        ["a1", a1Slider, a1Out], ["a2", a2Slider, a2Out],
+        ["b1", b1Slider, b1Out], ["b2", b2Slider, b2Out],
+        ["c1", c1Slider, c1Out], ["c2", c2Slider, c2Out]]) {
+        set(slider, w[k], k);
+        out.textContent = weightText(slider.value);
+      }
+    }
+    if (model === "boundary") {
+      document.getElementById("bnd-preset").value = "custom";
+      for (const k of ["top", "right", "bottom", "left"])
+        document.getElementById(`bnd-${k}`).value = get(k);
+    }
+    if (model === "domain") {
+      const bits = get("blocks");
+      if (!/^[01]{9}$/.test(bits)) throw new Error("the blocks are malformed");
+      document.getElementById("dom-xcuts").value = get("x");
+      document.getElementById("dom-ycuts").value = get("y");
+      const buttons = document.getElementById("domain-grid").children;
+      for (let u = 0; u < 3; u++)
+        for (let v = 0; v < 3; v++) {
+          DOMAIN_I[u][v] = Number(bits[3 * u + v]);
+          buttons[3 * v + u].setAttribute("aria-pressed",
+                                          DOMAIN_I[u][v] ? "true" : "false");
+        }
+    }
+    document.getElementById("seed").value = get("seed");
+    if (average !== null) averageCount.value = average;
+    nOut.textContent = nSlider.value;
+    modelSel.value = model;
+    return average !== null ? "btn-average"
+      : q.get("draw") === "fluctuations" ? "btn-fluct"
+      : model === "domain" ? "btn-domain"
+      : model === "stochastic" ? "btn-stoch" : "btn-exact";
+  }
+
+  async function openLink() {
+    if (location.hash.length < 2) return;
+    openingLink = true;
+    let failed = null;
+    try {
+      bumpParams();                       // ends whatever is being drawn
+      while (exactInFlight || busy) await new Promise(r => setTimeout(r, 20));
+      const button = applyLink(location.hash);
+      cancelPendingRebuild();
+      updateModelUI();
+      if (!isStochastic() && !isDomain()) localInit();
+      updateDeltaDisplay();
+      if (boundary.error) throw new Error(boundary.error);
+      const el = document.getElementById(button);
+      if (el.disabled) throw new Error("this browser cannot draw it here");
+      el.click();
+    } catch (e) {
+      failed = e.message;
+      localInit();
+    }
+    openingLink = false;
+    if (failed !== null) {
+      history.replaceState(null, "", location.pathname + location.search);
+      exactInfo.textContent = `this link could not be opened: ${failed}`;
+    }
   }
 
   function sameWeights(u, v) {
@@ -2054,12 +2202,13 @@
     return { xc, yc, blocks, region: domainRegion(n, xc, yc, blocks) };
   }
 
-  function acceptDomain(frame, w, d) {
+  function acceptDomain(frame, w, d, average) {
     sampler = null;
     arrowFrame = null;
     renderFrame(frame);
     setShown({ model: "domain", weights: w, method: methodName(frame.info),
-               seed: frame.info.seed, xCuts: d.xc, yCuts: d.yc, I: d.blocks });
+               seed: frame.info.seed, xCuts: d.xc, yCuts: d.yc, I: d.blocks,
+               average });
   }
 
   async function sampleDomainHere(n, w, xc, yc, blocks) {
@@ -2290,7 +2439,7 @@
   });
 
   // Put a finished exact sample on screen, unless the page has moved on.
-  function acceptExact(frame, w, requestedGen, where) {
+  function acceptExact(frame, w, requestedGen, where, average) {
     const inf = frame.info;
     totalSweeps = 0;
     sweepCount.textContent = totalSweeps;
@@ -2334,7 +2483,7 @@
     }
     renderFrame(frameFromSampler(sampler));
     setShown({ ...squareModel(), weights: w, seed: inf.seed,
-               method: methodName(inf) });
+               method: methodName(inf), average });
     hudDevice.textContent = `in-browser (JS), seeded from an exact sample ` +
                             `drawn ${where === "the server" ? "on" : "in"} ${where}`;
     hudStatus.textContent = "exact sample";
@@ -2414,8 +2563,8 @@
       }
       const shownFrame = frameFromHeights(n, w, first.H, region);
       shownFrame.info = first.info;
-      if (domain) acceptDomain(shownFrame, w, domain);
-      else acceptExact(shownFrame, w, requestedGen, "this browser");
+      if (domain) acceptDomain(shownFrame, w, domain, count);
+      else acceptExact(shownFrame, w, requestedGen, "this browser", count);
       setAverages({
         n, count, seeds, samples, cells,
         inside: (i, j) => cornerInDomain(shownFrame, i, j),
@@ -2424,7 +2573,6 @@
           (x - sum[i] * sum[i] / count) / (count - 1)),
         cDensity: cAt.map(x => x / count),
       });
-      setShown({ ...shown, average: count });
       viewMode.value = "avg-c";
       vertex6Legend.style.display = "none";
       draw();
@@ -2779,6 +2927,21 @@
     URL.revokeObjectURL(url);
   });
 
+  document.getElementById("btn-link").addEventListener("click", async () => {
+    const out = document.getElementById("link-out"), link = pictureLink();
+    if (!link) {
+      out.textContent = "Only an exact sample has a link. This picture is a " +
+        "state of the live chain, which a seed alone does not fix.";
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(link);
+      out.textContent = "Copied. It opens this picture, drawn afresh.";
+    } catch (e) {
+      out.textContent = link;             // no clipboard here: show it instead
+    }
+  });
+
   // Ask the server for the authoritative exact-sampling limit. Non-blocking:
   // the hardcoded default above is used until (or unless) this returns.
   const configured = fetch("/api/config")
@@ -2801,7 +2964,8 @@
     MAX_FREE_FERMION_N = Math.max(MAX_FREE_FERMION_N, LOCAL_MAX_AZTEC_N);
     updateDeltaDisplay();
     document.documentElement.dataset.exact = "browser";
-  });
+  }).then(openLink);
+  window.addEventListener("hashchange", openLink);
 
   sizeStage();
   localInit();
