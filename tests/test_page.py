@@ -379,9 +379,9 @@ def test_domain_exports_after_a_stochastic_sample(page):
     page.click("btn-domain")
     page.wait_text("domain-msg", "exact sample")
     text = page.download("btn-save-types")
-    assert "column cuts 8, 16; row cuts 8, 16" in text and "seed: 7" in text
+    assert "column cuts 12, 18; row cuts 6, 12" in text and "seed: 7" in text
     I = [[1, 1, 1], [0, 1, 1], [0, 0, 1]]
-    mask = domain_mask([0, 8, 16, 24], [0, 8, 16, 24], I)
+    mask = domain_mask([0, 12, 18, 24], [0, 6, 12, 24], I)
     H = np.asarray(cftp_sample(mask, dict(a1=1, a2=1, b1=1, b2=1, c1=2, c2=2),
                                master_seed=7)[0]).astype(int)
     got = table(text)
@@ -762,3 +762,125 @@ def test_run_works_after_coming_back_from_the_stochastic_model(page):
     time.sleep(0.4)
     page.click("btn-play")
     assert int(page.text("sweep-count")) > 0
+
+
+# --- general domains in the browser ------------------------------------------
+
+STAIRCASE = [[1, 1, 1], [0, 1, 1], [0, 0, 1]]
+
+
+def on_domain(p, n=24, c=2, seed=7):
+    p.set("c1-weight", c)
+    p.set("seed", seed)
+    p.size(n)
+    p.page.select_option("#model", "domain")
+    p.set("dom-xcuts", f"{n // 3}, {2 * n // 3}")
+    p.set("dom-ycuts", f"{n // 3}, {2 * n // 3}")
+
+
+def test_domain_samples_stay_in_the_browser_and_match(local_page, browser,
+                                                      base_url):
+    on_domain(local_page)
+    local_page.click("btn-domain")
+    local_page.wait_text("domain-msg", "exact sample")
+    assert not any("/api/domain" in u for u in local_page.posts)
+    remote = next(_open(browser, base_url, False))
+    on_domain(remote)
+    remote.click("btn-domain")
+    remote.wait_text("domain-msg", "exact sample")
+    assert any("/api/domain" in u for u in remote.posts)
+    for el in ("btn-save-types", "btn-save-heights", "btn-save-svg"):
+        assert local_page.download(el) == remote.download(el), el
+    remote.page.close()
+
+
+def test_averages_on_a_domain(local_page):
+    from sixvertex.domains import cftp_sample, corner_mask, domain_mask
+    p = local_page
+    on_domain(p)
+    p.set("average-count", 12)
+    p.click("btn-average")
+    p.wait_text("exact-info", "independent exact samples")
+    stats = p.download("btn-avg-samples")
+    assert "general domain" in stats and "over 12 independent" in stats
+    cuts = [0, 8, 16, 24]
+    mask = domain_mask(cuts, cuts, STAIRCASE)
+    assert f"out of {mask.sum()} vertices" in p.text("exact-info")
+    w = dict(a1=1, a2=1, b1=1, b2=1, c1=2, c2=2)
+    seeds = re.search(r"^# seeds: (.*)$", stats, re.M).group(1).split()
+    H = np.array([cftp_sample(mask, w, master_seed=int(s))[0]
+                  for s in seeds]).astype(float)
+    inside = corner_mask(mask)
+    for el, want in (("btn-avg-mean", H.mean(0)),
+                     ("btn-avg-var", H.var(0, ddof=1))):
+        got = table(p.download(el))
+        assert np.isnan(got[~inside]).all()
+        assert np.allclose(got[inside], want[inside], atol=1e-9)
+    c = ((H[:, :-1, :-1] == H[:, 1:, 1:])
+         & (H[:, :-1, 1:] == H[:, 1:, :-1])) & mask
+    got = table(p.download("btn-avg-c"))
+    assert np.isnan(got[~mask]).all()
+    assert np.allclose(got[mask], c.mean(0)[mask], atol=1e-12)
+    rows = table(stats)
+    assert (rows[:, 4] + rows[:, 5] == c.sum((1, 2))).all()
+    assert (rows[:, :6].sum(1) == mask.sum()).all()
+    # only the domain is drawn
+    assert p.download("btn-save-svg").count("<rect") == mask.sum()
+
+
+def test_a_domain_sample_can_be_stopped_or_superseded(local_page):
+    p = local_page
+    on_domain(p, n=390, c=1)
+    for how, says in ((lambda: p.click("btn-stop"), "stopped"),
+                      (lambda: p.set("dom-xcuts", "100, 200"), "discarded")):
+        p.click("btn-domain")
+        time.sleep(0.6)
+        how()
+        p.wait_text("domain-msg", says, timeout=2)
+        assert not p.disabled("btn-domain")
+
+
+def test_a_domain_outside_the_region_is_refused(local_page):
+    p = local_page
+    on_domain(p, c=1)
+    p.set("a1-weight", 2)
+    p.click("btn-domain")
+    assert "c1c2 >= a1a2" in p.text("domain-msg")
+    assert p.disabled("btn-average")
+
+
+def test_tooltips_survive_changing_models(page):
+    title = "document.getElementById('btn-average').title"
+    before = page.page.evaluate(title)
+    assert "Stopping discards" in before
+    for m in ("stochastic", "dwbc", "domain", "boundary"):
+        page.page.select_option("#model", m)
+        time.sleep(0.05)
+    assert page.page.evaluate(title) == before
+
+
+def test_the_default_domain_works_at_every_size(local_page):
+    p = local_page
+    p.page.select_option("#model", "domain")
+    for n in (8, 9, 10, 11, 13, 50, 51):
+        p.size(n)
+        p.click("btn-domain")
+        p.wait_text("domain-msg", "exact sample", timeout=5)
+        assert f"n = {n}" in p.download("btn-save-types")
+        p.page.evaluate(
+            "document.getElementById('domain-msg').textContent = ''")
+
+
+def test_averaging_a_domain_does_not_enable_the_square_s_buttons(local_page):
+    """Height fluctuations came back on, and would have sampled the square."""
+    p = local_page
+    on_domain(p)
+    p.set("average-count", 3)
+    p.click("btn-average")
+    p.wait_text("exact-info", "independent exact samples")
+    time.sleep(0.2)
+    for el in ("btn-exact", "btn-fluct", "btn-init", "btn-play", "btn-step"):
+        assert p.disabled(el), el
+        assert float(p.page.evaluate(
+            "id => getComputedStyle(document.getElementById(id)).opacity",
+            el)) <= 0.5, el

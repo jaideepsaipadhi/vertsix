@@ -9,7 +9,7 @@
 <link rel="icon" type="image/png" sizes="32x32" href="icons/favicon-32x32.png" />
 <link rel="icon" type="image/png" sizes="16x16" href="icons/favicon-16x16.png" />
 <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png" />
-<link rel="stylesheet" href="style.css?v=35" />
+<link rel="stylesheet" href="style.css?v=36" />
 </head>
 <body>
   <noscript>
@@ -132,10 +132,9 @@
             square with blocks removed. Cuts 0 &lt; X&#8321; &lt; X&#8322; &lt; N
             and 0 &lt; Y&#8321; &lt; Y&#8322; &lt; N split it into a 3&times;3
             grid of blocks; the matrix I says which are kept, and every row and
-            column of I must be a contiguous run. Sampled server-side by exact
-            CFTP. Roughly half of the valid-looking patterns carry no
+            column of I must be a contiguous run. Sampled by exact CFTP. Roughly half of the valid-looking patterns carry no
             configuration at all &mdash; whether one does depends on the cut
-            positions, not only on I &mdash; so the server checks and says so
+            positions, not only on I &mdash; so this is checked first, and says so
             rather than running forever.
           </p>
           <p class="note" id="boundary-note" style="display:none;">
@@ -179,9 +178,9 @@
             <label>blocks kept (I)</label>
             <div id="domain-grid" class="domain-grid"></div>
             <label for="dom-xcuts">column cuts X&#8321;, X&#8322;</label>
-            <input type="text" id="dom-xcuts" value="" placeholder="e.g. 16, 32" />
+            <input type="text" id="dom-xcuts" value="" placeholder="blank = n/2, 3n/4" />
             <label for="dom-ycuts">row cuts Y&#8321;, Y&#8322;</label>
-            <input type="text" id="dom-ycuts" value="" placeholder="e.g. 16, 32" />
+            <input type="text" id="dom-ycuts" value="" placeholder="blank = n/4, n/2" />
             <output id="domain-msg" style="display:block;margin-top:0.4em;"></output>
             <button id="btn-domain" class="exact" style="margin-top:0.5em;">sample (exact)</button>
           </div>
@@ -401,7 +400,7 @@
   });
 </script>
 <script src="sixvertex.js?v=3"></script>
-<script src="exact-worker.js?v=3"></script>
-  <script src="draw.js?v=74"></script>
+<script src="exact-worker.js?v=4"></script>
+  <script src="draw.js?v=75"></script>
 </body>
 </html>

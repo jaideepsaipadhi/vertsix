@@ -323,9 +323,9 @@ a tenth of a CPU, so this is what makes the page usable:
 | n = 200 | -- | 20 s |
 
 It also raises the page's CFTP limit from 250 to 400, with progress shown and
-a stop button. The server is still used for the sequential method (n ≤ 14),
-general domains and the stochastic model, and for everything if the browser
-cannot load the module.
+a stop button. The server is still used for the sequential method (n ≤ 14)
+and the stochastic model, and for everything but custom boundaries and
+averages if the browser cannot load the module.
 
 **Other boundary conditions.** "six-vertex, your own boundary" samples the
 square with any piecewise linear boundary height, typed in side by side. CFTP
@@ -335,6 +335,15 @@ of weights and at the same speed. In Python, `piecewise_boundary` rounds such
 a boundary to the lattice and `cftp_sample(..., boundary=edge)` takes that or
 any other valid rim. `tests/test_boundary.py` checks four boundaries against
 their enumerated laws at n = 4, and the page against Python.
+
+**General domains** run in the browser too, up to n = 400 rather than 160, and
+can be averaged. The kernel is told which corners are pinned; seeds give the
+samples `sixvertex/domains.py` gives. On one 2.3 GHz core, a = b = c, the
+default staircase (cuts at n/2, 3n/4 and n/4, n/2) takes 1.1 s at n = 96 and
+12 s at n = 160, against 3.7 s and 47 s for that module with numba. With all
+cuts at thirds the staircase falls apart into three domain wall squares.
+`tests/test_domain_wasm.py` compares the two over all 512 block patterns at
+four pairs of cuts.
 
 **Averages.** "average over samples" draws 2 to 10000 independent exact
 samples in the browser, one worker per spare core, and shows the density of c

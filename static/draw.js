@@ -84,7 +84,7 @@
   // while the visitor's own machine sat idle. exact.wasm is the same C, and a
   // seed gives the same sample in either place. The server remains for the
   // sequential method, and for browsers that cannot run this.
-  const LOCAL_VERSION = "3";            // bump with exact.wasm or the worker
+  const LOCAL_VERSION = "4";            // bump with exact.wasm or the worker
   const LOCAL_MAX_CFTP_N = 400, LOCAL_MAX_AZTEC_N = 512;
   let localModule = null;
   const localJobs = new Set();
@@ -104,7 +104,8 @@
     return localModule !== null && (m === "cftp" || m === "aztec");
   }
 
-  function drawHere(n, w, seed, onProgress) {
+  // region: a general domain from domainRegion, or nothing for the square.
+  function drawHere(n, w, seed, onProgress, region) {
     if (seed === null)
       seed = crypto.getRandomValues(new Uint32Array(1))[0] >>> 1;
     return new Promise((resolve, reject) => {
@@ -119,9 +120,7 @@
         if (data.progress) { if (onProgress) onProgress(data.progress); }
         else if (data.error) job.end(reject, new Error(data.error));
         else {
-          const chain = new SixVertexJS(n, w, seed >>> 0);
-          chain.H.set(data.done.H);
-          const frame = frameFromSampler(chain);
+          const frame = frameFromHeights(n, w, data.done.H, region);
           frame.info = data.done.info;
           job.end(resolve, frame);
         }
@@ -131,15 +130,16 @@
         job.end(reject, new Error(e.message || "the sampler did not start"));
       };
       worker.postMessage({ module: localModule, n, w, seed,
-                           method: methodFor(w, n), edge: boundary.edge });
+                           method: region ? "cftp" : methodFor(w, n),
+                           edge: region ? null : boundary.edge, region });
     });
   }
 
   // Many samples at once, one worker per spare core. onSample(k, H, info) is
   // called for each, in whatever order they finish.
-  function drawMany(n, w, seeds, method, onSample) {
+  function drawMany(n, w, seeds, method, onSample, region) {
     const cores = navigator.hardwareConcurrency || 2;
-    const edge = boundary.edge;
+    const edge = region ? null : boundary.edge;
     const pool = Math.max(1, Math.min(8, cores - 1, seeds.length));
     return new Promise((resolve, reject) => {
       const workers = [];
@@ -158,7 +158,7 @@
           if (next >= seeds.length) return;
           k = next++;
           worker.postMessage({ module: localModule, n, w, method,
-                               seed: seeds[k], edge });
+                               seed: seeds[k], edge, region });
         };
         worker.onmessage = ({ data }) => {
           if (data.error) return job.end(reject, new Error(data.error));
@@ -237,7 +237,7 @@
   // Colour of a face in one of the average views. The mean runs over its own
   // range; variance and density from zero to their largest value.
   function averageColours(view) {
-    const { n } = averages, field = averages[AVERAGE_VIEWS[view]];
+    const { n, cells } = averages, field = averages[AVERAGE_VIEWS[view]];
     const at = view === "avg-c" ? (i, j) => field[i * n + j]
       : (i, j) => { const k = i * (n + 1) + j;
           return (field[k] + field[k + 1] + field[k + n + 1] +
@@ -245,10 +245,12 @@
     let lo = view === "avg-mean" ? Infinity : 0, hi = -Infinity;
     for (let i = 0; i < n; i++)
       for (let j = 0; j < n; j++) {
+        if (cells && !cells[i * n + j]) continue;
         const v = at(i, j); lo = Math.min(lo, v); hi = Math.max(hi, v);
       }
     const span = hi - lo || 1;
-    return (i, j) => colorFor((at(i, j) - lo) / span).map(Math.round);
+    return (i, j) => cells && !cells[i * n + j] ? [26, 30, 38]
+      : colorFor((at(i, j) - lo) / span).map(Math.round);
   }
   let arrowFrame = null;      // stochastic model: the arrow configuration
 
@@ -593,8 +595,9 @@
           `\u0394 = \u22123, \u22126, \u221210, \u221215. ${advice}`;
       }
     }
-    btnExact.style.opacity = safe ? "1" : "0.4";
-    btnExact.style.cursor = safe ? "pointer" : "not-allowed";
+    btnExact.style.opacity = safe && !isStochastic() && !isDomain() ? "1" : "0.4";
+    btnExact.style.cursor = safe && !isStochastic() && !isDomain()
+      ? "pointer" : "not-allowed";
     exactGateNote.style.display = safe ? "none" : "block";
     const inRegion = C >= A * (1 - 1e-12) && C >= B * (1 - 1e-12);
     const bndMsg = document.getElementById("boundary-msg");
@@ -839,6 +842,27 @@
     // the stochastic mislabelling stayed invisible: a wrong picture rather
     // than a loud one. Name it instead.
     return "invalid";
+  }
+
+  // A picture of heights drawn in this browser. On a general domain the cells
+  // outside it are not part of the model, and neither are their heights.
+  function frameFromHeights(n, w, H, region) {
+    const chain = new SixVertexJS(n, w, 1);
+    chain.H.set(H);
+    const frame = frameFromSampler(chain);
+    if (region) {
+      frame.inDomain = (i, j) => region.cells[i * n + j] === 1;
+      frame.getActive = () => false;
+      frame.min = Infinity; frame.max = -Infinity;
+      for (let i = 0; i <= n; i++)
+        for (let j = 0; j <= n; j++)
+          if (cornerInDomain(frame, i, j)) {
+            const h = H[i * (n + 1) + j];
+            frame.min = Math.min(frame.min, h);
+            frame.max = Math.max(frame.max, h);
+          }
+    }
+    return frame;
   }
 
   function frameFromSampler(s) {
@@ -1849,7 +1873,8 @@
       btnStop.style.display = "none";
       exactInFlight = false;
       busy = false;
-      btnFluct.disabled = false;
+      // not simply back on: the model may have no such view
+      btnFluct.disabled = isStochastic() || isDomain();
       updateDeltaDisplay();
     }
   });
@@ -1920,26 +1945,27 @@
       const el = document.getElementById(id);
       if (!el) continue;
       el.style.display = "";
+      if (el.dataset.title === undefined) el.dataset.title = el.title;
       if (stoch) {
         el.disabled = true;
         el.title = "This control drives the DWBC model. The stochastic model " +
                    "has free-exit boundary conditions and is sampled in one " +
                    "sweep, so there is no chain to run and no separate exact " +
                    "step. Switch the model selector back to use it.";
-      } else if (domain) {
+      } else if (domain && id !== "btn-average") {
         // The in-browser Markov chain runs on a full square. Let loose on a
         // general domain it would flip sites OUTSIDE the region and silently
         // produce configurations that are not in the model, so the chain
-        // controls are off; this model is sampled server-side only.
+        // controls are off; this model has its own exact sampler.
         //
         // This case belongs HERE rather than in a second loop over the same
         // buttons: an earlier version added one, and this block's `else`
         // promptly re-enabled everything it had just disabled.
         el.disabled = true;
-        el.title = "General domains are sampled server-side by exact CFTP. " +
+        el.title = "General domains are sampled by exact CFTP. " +
                    "Use \u201csample (exact)\u201d in the domain panel.";
       } else {
-        el.title = "";
+        el.title = el.dataset.title;
         if (!["btn-exact", "btn-fluct", "btn-average"].includes(id))
           el.disabled = false;
       }
@@ -2012,6 +2038,80 @@
     return parts;
   }
 
+  // Left blank, the cuts are not at thirds: with equal cuts the staircase the
+  // page starts with comes apart into three separate domain wall squares.
+  function readCuts(n) {
+    const at = q => Math.floor(q * n / 4 + 0.5);
+    return [["dom-xcuts", at(2), at(3), "column cuts"],
+            ["dom-ycuts", at(1), at(2), "row cuts"]].map(([id, a, b, label]) =>
+      parseCuts(document.getElementById(id).value || `${a},${b}`, n, label));
+  }
+
+  // The domain the controls describe, or an Error saying what is wrong.
+  function readDomain(n) {
+    const [xc, yc] = readCuts(n);
+    const blocks = DOMAIN_I.map(r => [...r]);
+    return { xc, yc, blocks, region: domainRegion(n, xc, yc, blocks) };
+  }
+
+  function acceptDomain(frame, w, d) {
+    sampler = null;
+    arrowFrame = null;
+    renderFrame(frame);
+    setShown({ model: "domain", weights: w, method: methodName(frame.info),
+               seed: frame.info.seed, xCuts: d.xc, yCuts: d.yc, I: d.blocks });
+  }
+
+  async function sampleDomainHere(n, w, xc, yc, blocks) {
+    const requestedGen = paramGen;
+    const btn = document.getElementById("btn-domain");
+    const msg = document.getElementById("domain-msg");
+    const A = w.a1 * w.a2, B = w.b1 * w.b2, C = w.c1 * w.c2;
+    let region;
+    try {
+      if (n > LOCAL_MAX_CFTP_N)
+        throw new Error(`n must be at most ${LOCAL_MAX_CFTP_N} for a domain`);
+      if (!domainWeightsOk(w))
+        throw new Error(`CFTP needs c1c2 >= a1a2 and c1c2 >= b1b2 (here ` +
+          `A=${+A.toFixed(4)}, B=${+B.toFixed(4)}, C=${+C.toFixed(4)}), and ` +
+          `no other exact method here covers a general domain`);
+      region = domainRegion(n, xc, yc, blocks);
+    } catch (e) {
+      msg.textContent = e.message;
+      return;
+    }
+    exactInFlight = busy = true;
+    btn.disabled = true;
+    btnStop.style.display = "";
+    msg.textContent = "sampling\u2026";
+    hudStatus.textContent = "exact sampling (this browser)...";
+    try {
+      const frame = await drawHere(n, w, currentSeed(), (p) => {
+        msg.textContent = `sampling\u2026 ${Math.floor(100 * p.done / p.T)}%` +
+          (p.attempts > 1 ? ` of attempt ${p.attempts}` : "");
+      }, region);
+      if (paramGen !== requestedGen) return;     // unreachable: bump ends it
+      acceptDomain(frame, w, { xc, yc, blocks });
+      exactInfo.textContent = "";
+      msg.textContent =
+        `exact sample (CFTP, coalesced after ${frame.info.sweeps} sweeps)`;
+    } catch (e) {
+      msg.textContent = e.message;
+    } finally {
+      exactInFlight = busy = false;
+      btn.disabled = false;
+      btnStop.style.display = "none";
+      hudStatus.textContent = "ready";
+      updateDeltaDisplay();
+    }
+  }
+
+  function domainWeightsOk(w) {
+    const A = w.a1 * w.a2, B = w.b1 * w.b2, C = w.c1 * w.c2;
+    const eps = 1e-12 * Math.max(A, B, C);
+    return C >= A - eps && C >= B - eps;
+  }
+
   async function sampleDomain() {
     cancelPendingRebuild();
     const btn = document.getElementById("btn-domain");
@@ -2020,10 +2120,7 @@
     const w = currentWeights();
     let xc, yc;
     try {
-      const nx = document.getElementById("dom-xcuts").value;
-      const ny = document.getElementById("dom-ycuts").value;
-      xc = parseCuts(nx || `${Math.round(n / 3)},${Math.round(2 * n / 3)}`, n, "column cuts");
-      yc = parseCuts(ny || `${Math.round(n / 3)},${Math.round(2 * n / 3)}`, n, "row cuts");
+      [xc, yc] = readCuts(n);
     } catch (e) {
       msg.textContent = e.message;
       return;
@@ -2033,6 +2130,11 @@
     // rather than drawn under controls it does not belong to.
     const requestedGen = paramGen;
     const blocks = DOMAIN_I.map(r => [...r]);
+    if (localModule !== null) {
+      if (exactInFlight) return;
+      await sampleDomainHere(n, w, xc, yc, blocks);
+      return;
+    }
     if (btn) btn.disabled = true;
     msg.textContent = "sampling\u2026";
     hudStatus.textContent = "exact sampling";
@@ -2128,6 +2230,8 @@
     });
   }
   buildDomainGrid();
+  for (const id of ["dom-xcuts", "dom-ycuts"])
+    document.getElementById(id).addEventListener("input", bumpParams);
   {
     const db = document.getElementById("btn-domain");
     if (db) db.addEventListener("click", sampleDomain);
@@ -2241,13 +2345,16 @@
   // The sequential method is server-only, so small n uses CFTP or shuffling
   // here, wherever they are valid.
   function averageMethod(w, n) {
+    if (isDomain())
+      return localModule !== null && n <= LOCAL_MAX_CFTP_N &&
+             domainWeightsOk(w) ? "cftp" : null;
     return localModule === null ? null : isBoundary() ? methodFor(w, n)
       : exactMethod(w, Math.max(n, MAX_EXACT_N + 1));
   }
 
   function updateAverageButton() {
     const ok = averageMethod(currentWeights(), parseInt(nSlider.value, 10));
-    btnAverage.disabled = !ok || exactInFlight || isStochastic() || isDomain();
+    btnAverage.disabled = !ok || exactInFlight || isStochastic();
   }
 
   btnAverage.addEventListener("click", async () => {
@@ -2260,6 +2367,13 @@
       exactInfo.textContent = "the number of samples must be from 2 to 10000";
       return;
     }
+    let domain = null;
+    if (isDomain()) {
+      try { domain = readDomain(n); }
+      catch (e) { exactInfo.textContent = e.message; return; }
+    }
+    const region = domain ? domain.region : undefined;
+    const cells = domain ? region.cells : null;
     cancelPendingRebuild();
     exactInFlight = busy = true;
     playing = false;
@@ -2274,6 +2388,8 @@
     const sum = new Float64Array(N), sumSq = new Float64Array(N);
     const cAt = new Float64Array(n * n), samples = [];
     const centre = (n >> 1) * size + (n >> 1);
+    const centreInside = !cells || [0, 1].some(a => [0, 1].some(b =>
+      cells[((n >> 1) - a) * n + (n >> 1) - b]));
     let first = null, done = 0;
     try {
       const seed = currentSeed() !== null ? currentSeed()
@@ -2281,7 +2397,8 @@
       const seeds = runSeeds(seed, count);
       await drawMany(n, w, seeds, method, (k, H, info) => {
         for (let i = 0; i < N; i++) { sum[i] += H[i]; sumSq[i] += H[i] * H[i]; }
-        samples[k] = [...countTypes(H, n, cAt), H[centre]];
+        samples[k] = [...countTypes(H, n, cAt, cells),
+                      centreInside ? H[centre] : NaN];
         if (k === 0) first = { H, info };
         done++;
         const left = (Date.now() - startTime) / done * (count - done) / 1000;
@@ -2289,19 +2406,19 @@
         exactInfo.textContent = `still running in this browser: ${done} of ` +
           `${count} samples, about ${left < 90 ? Math.ceil(left) + " s"
             : Math.ceil(left / 60) + " min"} left`;
-      });
+      }, region);
       if (paramGen !== requestedGen) {
         exactInfo.textContent =
           "discarded: the chain was reset or its parameters changed";
         return;
       }
-      const frame = new SixVertexJS(n, w, first.info.seed >>> 0);
-      frame.H.set(first.H);
-      const shownFrame = frameFromSampler(frame);
+      const shownFrame = frameFromHeights(n, w, first.H, region);
       shownFrame.info = first.info;
-      acceptExact(shownFrame, w, requestedGen, "this browser");
+      if (domain) acceptDomain(shownFrame, w, domain);
+      else acceptExact(shownFrame, w, requestedGen, "this browser");
       setAverages({
-        n, count, seeds, samples,
+        n, count, seeds, samples, cells,
+        inside: (i, j) => cornerInDomain(shownFrame, i, j),
         mean: sum.map(x => x / count),
         variance: sumSq.map((x, i) =>
           (x - sum[i] * sum[i] / count) / (count - 1)),
@@ -2317,7 +2434,8 @@
       exactInfo.textContent =
         `${count} independent exact samples. c vertices per sample: ` +
         `${m.toFixed(2)} \u00b1 ${Math.sqrt(v / count).toFixed(2)} ` +
-        `(standard error), out of ${n * n} vertices`;
+        `(standard error), out of ` +
+        `${cells ? cells.reduce((a, b) => a + b) : n * n} vertices`;
       hudStatus.textContent = `average of ${count} exact samples`;
     } catch (err) {
       // A stopped run is thrown away, not averaged over what had finished:
@@ -2330,7 +2448,8 @@
       btnAverage.textContent = "average over samples";
       btnStop.style.display = "none";
       exactInFlight = busy = false;
-      btnFluct.disabled = false;
+      // not simply back on: the model may have no such view
+      btnFluct.disabled = isStochastic() || isDomain();
       updateDeltaDisplay();
     }
   });
@@ -2346,7 +2465,7 @@
         "row k is the sample with the k-th seed below; the Python package " +
         "draws the same one with that master_seed",
         `seeds: ${seeds.join(" ")}`);
-      rows = samples;
+      rows = samples.map(r => r.map(v => (Number.isNaN(v) ? "nan" : v)));
     } else {
       const field = averages[{ "mean height": "mean",
         "height variance": "variance", "c-vertex density": "cDensity" }[what]];
@@ -2357,7 +2476,10 @@
       if (what === "height variance")
         lines.push("unbiased: divided by the number of samples minus one");
       rows = Array.from({ length: side }, (_, i) =>
-        Array.from(field.subarray(i * side, (i + 1) * side)));
+        Array.from(field.subarray(i * side, (i + 1) * side), (v, j) =>
+          (side === n ? !averages.cells || averages.cells[i * n + j]
+                      : averages.inside(i, j)) ? v : "nan"));
+      if (averages.cells) lines.push("nan = outside the domain");
     }
     return lines.map(l => `# ${l}\n`).join("") +
            rows.map(x => x.join("\t")).join("\n") + "\n";
@@ -2547,8 +2669,9 @@
       const colour = averageColours(viewMode.value);
       for (let i = 0; i < n; i++)
         for (let j = 0; j < n; j++)
-          rects += `<rect x="${j * cell}" y="${i * cell}" width="${cell}" ` +
-                   `height="${cell}" fill="rgb(${colour(i, j)})"/>`;
+          if (faceInDomain(lastFrame, i, j))
+            rects += `<rect x="${j * cell}" y="${i * cell}" width="${cell}" ` +
+                     `height="${cell}" fill="rgb(${colour(i, j)})"/>`;
     } else if (viewMode.value === "active") {
       for (let i = 0; i < n; i++) {
         for (let j = 0; j < n; j++) {

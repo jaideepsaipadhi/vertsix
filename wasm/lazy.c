@@ -23,14 +23,18 @@
 
 #define LAZY_LANES 4
 
-/* Which of the four sites from u on can flip: N == S == W == E. */
+/* Which of the four sites from u on can flip: N == S == W == E, and not
+ * pinned. On the square nothing inside the rim is pinned; on a domain with
+ * pieces removed, everything outside it and on its boundary is. */
 static inline unsigned lazy_mask(const int32_t *N, const int32_t *S,
-                                 const int32_t *W, const int32_t *E) {
+                                 const int32_t *W, const int32_t *E,
+                                 const int32_t *pinned) {
     const v128_t n = wasm_v128_load(N);
-    const v128_t d = wasm_v128_or(wasm_v128_or(
-        wasm_v128_xor(n, wasm_v128_load(S)),
-        wasm_v128_xor(n, wasm_v128_load(W))),
-        wasm_v128_xor(n, wasm_v128_load(E)));
+    const v128_t ns = wasm_v128_xor(n, wasm_v128_load(S));
+    const v128_t nw = wasm_v128_xor(n, wasm_v128_load(W));
+    const v128_t ne = wasm_v128_xor(n, wasm_v128_load(E));
+    const v128_t d = wasm_v128_or(wasm_v128_or(ns, nw),
+                                  wasm_v128_or(ne, wasm_v128_load(pinned)));
     return wasm_i32x4_bitmask(wasm_i32x4_eq(d, wasm_i32x4_const_splat(0)));
 }
 
@@ -48,10 +52,12 @@ static inline void lazy_flip(int32_t *C, const int32_t *CN, const int32_t *ON,
 
 /* One row of one class, for one chain or both. `row` is the state whose
  * output is the value at column 0; parity is that of the class's columns. */
-static inline void lazy_row(int32_t *const *P, int chains, int parity,
+static inline void lazy_row(int32_t *const *P, int32_t *const *pinned,
+                            int chains, int parity,
                             const lazy_t *z, u128 row, i64 Wp, i64 i,
                             i64 u0, i64 u1) {
     const int off = parity;
+    const int32_t *fix = pinned[parity] + i * Wp;
     int32_t *C[2];
     const int32_t *CN[2], *CS[2], *ON[2], *OC[2], *OS[2];
     for (int c = 0; c < chains; ++c) {
@@ -65,10 +71,12 @@ static inline void lazy_row(int32_t *const *P, int chains, int parity,
         const unsigned keep = (u1 - u + 1 >= LAZY_LANES)
             ? (1u << LAZY_LANES) - 1 : (1u << (u1 - u + 1)) - 1;
         const unsigned ma = keep & lazy_mask(CN[0] + u, CS[0] + u,
-                                      OC[0] + u - 1 + off, OC[0] + u + off);
+                                      OC[0] + u - 1 + off, OC[0] + u + off,
+                                      fix + u);
         const unsigned mb = chains < 2 ? 0
             : keep & lazy_mask(CN[1] + u, CS[1] + u,
-                               OC[1] + u - 1 + off, OC[1] + u + off);
+                               OC[1] + u - 1 + off, OC[1] + u + off,
+                               fix + u);
         for (unsigned m = ma | mb; m; m &= m - 1) {
             const int k = __builtin_ctz(m);
             const i64 w = u + k, j = 2 * w + parity;
@@ -80,24 +88,26 @@ static inline void lazy_row(int32_t *const *P, int chains, int parity,
 }
 
 static i64 sixvertex_run_lazy(double *Hlo, double *Hhi, const double *pu, i64 n, i64 T,
-                       const uint64_t *seeds, i64 check_every) {
+                       const uint64_t *seeds, i64 check_every,
+                       const double *fixed) {
     const i64 size = n + 1, Wp = sixvertex_row_stride(n);
     const size_t pb = (size_t)size * Wp * sizeof(int32_t);
     const size_t tb = (size_t)(size + 1) * sizeof(u128);
     i64 detected = -1;
     if (check_every < 1) check_every = 1;
 
-    int32_t *P[4];
-    for (int k = 0; k < 4; ++k) P[k] = calloc(1, pb);
+    int32_t *P[6];                       /* two chains, and what is pinned */
+    for (int k = 0; k < 6; ++k) P[k] = calloc(1, pb);
     u128 *mj = malloc(tb), *gj = malloc(tb), *cj = malloc(tb);
     u128 *rows = malloc(tb);
-    if (!P[0] || !P[1] || !P[2] || !P[3] || !mj || !gj || !cj || !rows) {
-        for (int k = 0; k < 4; ++k) free(P[k]);
+    if (!P[0] || !P[1] || !P[2] || !P[3] || !P[4] || !P[5] || !mj || !gj || !cj || !rows) {
+        for (int k = 0; k < 6; ++k) free(P[k]);
         free(mj); free(gj); free(cj); free(rows);
         return -2;
     }
     sixvertex_split(Hlo, n, P[0], P[1]);
     sixvertex_split(Hhi, n, P[2], P[3]);
+    if (fixed) sixvertex_split(fixed, n, P[4], P[5]);
 
     mj[0] = 1; gj[0] = 0;
     for (i64 j = 0; j < size; ++j) {
@@ -128,12 +138,12 @@ static i64 sixvertex_run_lazy(double *Hlo, double *Hhi, const double *pu, i64 n,
         i64 r = 1;
         for (i64 i = 2; i <= n + 1; i += 2) {
             if (i <= n - 1) {
-                lazy_row(P, chains, 0, &z, rows[i], Wp, i, eu0, eu1);
-                lazy_row(P, chains, 1, &z, rows[i], Wp, i, ou0, ou1);
+                lazy_row(P, P + 4, chains, 0, &z, rows[i], Wp, i, eu0, eu1);
+                lazy_row(P, P + 4, chains, 1, &z, rows[i], Wp, i, ou0, ou1);
             }
             for (; r <= i - 1 && r <= n - 1; r += 2) {
-                lazy_row(P, chains, 0, &z, rows[r], Wp, r, eu0, eu1);
-                lazy_row(P, chains, 1, &z, rows[r], Wp, r, ou0, ou1);
+                lazy_row(P, P + 4, chains, 0, &z, rows[r], Wp, r, eu0, eu1);
+                lazy_row(P, P + 4, chains, 1, &z, rows[r], Wp, r, ou0, ou1);
             }
         }
         if (chains == 2 && (t + 1) % check_every == 0
@@ -145,7 +155,7 @@ static i64 sixvertex_run_lazy(double *Hlo, double *Hhi, const double *pu, i64 n,
     sixvertex_merge(Hlo, n, P[0], P[1]);
     if (chains == 1) memcpy(Hhi, Hlo, (size_t)size * size * sizeof(double));
     else             sixvertex_merge(Hhi, n, P[2], P[3]);
-    for (int k = 0; k < 4; ++k) free(P[k]);
+    for (int k = 0; k < 6; ++k) free(P[k]);
     free(mj); free(gj); free(cj); free(rows);
     return detected;
 }

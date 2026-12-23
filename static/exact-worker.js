@@ -130,7 +130,117 @@ function extremesOf(n, edge) {
   return { lo, hi };
 }
 
-function drawCftp(x, n, w, seed, progress, edge) {
+// --- general domains: the square with blocks removed ------------------------
+// The parts of sixvertex/domains.py that turn cuts and blocks into a starting
+// pair. A corner is pinned if it is outside the domain or its height is forced
+// by the boundary; every other one must be surrounded by four cells, or the
+// coupling is not known to be monotone.
+function domainRegion(n, xCuts, yCuts, I) {
+  const X = [0, ...xCuts, n], Y = [0, ...yCuts, n], size = n + 1;
+  for (const [name, lines] of [["row", I],
+                               ["column", I[0].map((_, v) => I.map(r => r[v]))]])
+    lines.forEach((line, k) => {
+      const at = line.map((x, q) => (x ? q : -1)).filter(q => q >= 0);
+      if (at.length && at[at.length - 1] - at[0] + 1 !== at.length)
+        throw new Error(`I is not convex: ${name} ${k} = [${line.join(", ")}] ` +
+                        "is not a contiguous block of ones");
+    });
+  const cells = new Uint8Array(n * n);
+  for (let u = 0; u < 3; u++)
+    for (let v = 0; v < 3; v++)
+      if (I[u][v])
+        for (let i = Y[v]; i < Y[v + 1]; i++)
+          cells.fill(1, i * n + X[u], i * n + X[u + 1]);
+  const cell = (i, j) => i >= 0 && j >= 0 && i < n && j < n &&
+                         cells[i * n + j] === 1;
+
+  // The four boundary rules, as height steps from corner p to corner q.
+  const steps = new Map();
+  const force = (p, q, d) => {
+    for (const [a, b, e] of [[p, q, d], [q, p, -d]]) {
+      if (!steps.has(a)) steps.set(a, []);
+      steps.get(a).push([b, e]);
+    }
+  };
+  let first = -1;
+  for (let i = 0; i < n; i++) {
+    let a = 0, b = n - 1;
+    while (a < n && !cell(i, a)) a++;
+    if (a === n) throw new Error("every row must contain at least one cell " +
+                                 "(a path enters each row)");
+    while (!cell(i, b)) b--;
+    if (i === 0) first = a;
+    force(i * size + a, (i + 1) * size + a, 1);
+    force(i * size + b + 1, (i + 1) * size + b + 1, -1);
+  }
+  for (let j = 0; j < n; j++) {
+    let a = 0, b = n - 1;
+    while (a < n && !cell(a, j)) a++;
+    if (a === n) throw new Error("every column must contain at least one " +
+                                 "cell (a path leaves each column)");
+    while (!cell(b, j)) b--;
+    force(a * size + j, a * size + j + 1, 1);
+    force((b + 1) * size + j, (b + 1) * size + j + 1, -1);
+  }
+  const none = () => new Error(
+    "this domain carries no valid configuration -- about half of the convex " +
+    "patterns do not, and whether one does depends on the cut positions as " +
+    "well as on I. Try moving a cut or filling in a block.");
+  const known = new Map([[first, 0]]);
+  for (const stack = [first]; stack.length;) {
+    const p = stack.pop();
+    for (const [q, d] of steps.get(p) || []) {
+      const h = known.get(p) + d;
+      if (!known.has(q)) { known.set(q, h); stack.push(q); }
+      else if (known.get(q) !== h) throw none();
+    }
+  }
+
+  // lo and hi, along edges that bound a cell. Passes until nothing moves.
+  const N = size * size, FAR = 1e9;
+  const lo = new Int32Array(N).fill(-FAR), hi = new Int32Array(N).fill(FAR);
+  for (const [p, h] of known) lo[p] = hi[p] = h;
+  const across = (i, j) => cell(i, j) || cell(i - 1, j);      // to (i, j + 1)
+  const down = (i, j) => cell(i, j) || cell(i, j - 1);        // to (i + 1, j)
+  let moved = true;
+  const pull = (k, m) => {
+    if (lo[m] - 1 > lo[k]) { lo[k] = lo[m] - 1; moved = true; }
+    if (hi[m] + 1 < hi[k]) { hi[k] = hi[m] + 1; moved = true; }
+  };
+  while (moved) {
+    moved = false;
+    for (let i = 0; i <= n; i++)
+      for (let j = 0; j <= n; j++) {
+        if (i > 0 && down(i - 1, j)) pull(i * size + j, (i - 1) * size + j);
+        if (j > 0 && across(i, j - 1)) pull(i * size + j, i * size + j - 1);
+      }
+    for (let i = n; i >= 0; i--)
+      for (let j = n; j >= 0; j--) {
+        if (i < n && down(i, j)) pull(i * size + j, (i + 1) * size + j);
+        if (j < n && across(i, j)) pull(i * size + j, i * size + j + 1);
+      }
+  }
+  for (const [p, h] of known) if (lo[p] !== h || hi[p] !== h) throw none();
+
+  const fixed = new Uint8Array(N).fill(1);
+  for (let i = 0; i <= n; i++)
+    for (let j = 0; j <= n; j++) {
+      const k = i * size + j;
+      const around = cell(i, j) + cell(i - 1, j) + cell(i, j - 1) +
+                     cell(i - 1, j - 1);
+      if (!around) { lo[k] = hi[k] = 0; continue; }
+      if (known.has(k)) continue;
+      if (around !== 4 || lo[k] <= -FAR / 2 || hi[k] >= FAR / 2 ||
+          lo[k] > hi[k] || (hi[k] - lo[k]) % 2)
+        throw new Error("exact sampling is not justified on this domain: " +
+          `corner (${i}, ${j}) is free but not surrounded by four cells ` +
+          "joined to the boundary");
+      fixed[k] = 0;
+    }
+  return { lo, hi, fixed, cells };
+}
+
+function drawCftp(x, n, w, seed, progress, edge, region) {
   const size = n + 1, N = size * size;
   x.vt_reset();
   const lo = need(x.vt_alloc(N * 8)), hi = need(x.vt_alloc(N * 8));
@@ -143,9 +253,17 @@ function drawCftp(x, n, w, seed, progress, edge) {
   doubles(tbl, 16).set(FACE_ORDER.map(k => (k ? w[k] : 0)));
   x.vt_build_pu(tbl, pu);
 
-  const start = edge ? extremesOf(n, edge) : null;
+  const start = region || (edge ? extremesOf(n, edge) : null);
+  let fixed = 0;
+  if (region) {
+    fixed = need(x.vt_alloc(N * 8));
+    doubles(fixed, N).set(region.fixed);
+  }
+  // Domains meet much sooner than the square's first window allows for. The
+  // window does not affect the sample, only how long finding it takes.
+  const first = region ? Math.max(16, Math.ceil(n * n / 8)) : firstWindow(n, w);
   let count = 64;
-  for (let T = firstWindow(n, w), attempts = 1; T <= MAX_T; T *= 2, attempts++) {
+  for (let T = first, attempts = 1; T <= MAX_T; T *= 2, attempts++) {
     const L = doubles(lo, N), U = doubles(hi, N);
     if (start) { L.set(start.lo); U.set(start.hi); }
     else for (let i = 0; i <= n; i++) {
@@ -156,7 +274,7 @@ function drawCftp(x, n, w, seed, progress, edge) {
     }
     for (let k = T; k > 0;) {
       const take = Math.min(count, k), t0 = Date.now();
-      if (x.vt_sweeps(lo, hi, pu, n, sd, words.length, k, take)) need(0);
+      if (x.vt_sweeps(lo, hi, pu, n, sd, words.length, k, take, fixed)) need(0);
       k -= take;
       // pieces of roughly a tenth of a second, in whole coalescence checks
       const ms = Date.now() - t0;
@@ -186,10 +304,11 @@ function drawAztec(x, n, w, seed) {
            info: { sweeps: 0, attempts: 1, method: "aztec-shuffling" } };
 }
 
-function draw(x, { n, w, seed, method, edge }, progress) {
+function draw(x, { n, w, seed, method, edge, region }, progress) {
   const s = normaliseSeed(seed);
   const got = method === "aztec" ? drawAztec(x, n, w, s)
-                                 : drawCftp(x, n, w, s, progress || (() => {}), edge);
+                                 : drawCftp(x, n, w, s, progress || (() => {}),
+                                            edge, region);
   got.info.seed = Number(s);
   return got;
 }
@@ -217,10 +336,11 @@ function runSeeds(seed, count) {
 
 // Vertex counts of one DWBC sample, [a1, a2, b1, b2, c1, c2], and, if cAt is
 // given, a tally of where the c vertices are.
-function countTypes(H, n, cAt) {
+function countTypes(H, n, cAt, cells) {
   const size = n + 1, tally = new Int32Array(16);
   for (let i = 0; i < n; i++) {
     for (let j = 0; j < n; j++) {
+      if (cells && !cells[i * n + j]) continue;
       const k = i * size + j;
       const tl = H[k], tr = H[k + 1], bl = H[k + size], br = H[k + size + 1];
       const f = (bl > tl ? 8 : 0) | (tr > tl ? 4 : 0) |

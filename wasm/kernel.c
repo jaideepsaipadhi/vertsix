@@ -83,16 +83,17 @@ EXPORT(vt_build_pu) void vt_build_pu(const double *tbl, double *pu) {
 }
 
 /* Sweeps k = k_from, k_from - 1, ..., k_from - count + 1 of the coupled pair,
- * in place. seed is the master seed as uint32 words, as numpy splits it.
+ * in place. fixed, if not null, is nonzero at the corners that must not move,
+ * beyond the rim of the square, which never does. seed is the master seed as uint32 words, as numpy splits it.
  * Returns 0, or -2 if memory ran out. Scratch is released on return. */
 EXPORT(vt_sweeps) int vt_sweeps(double *lo, double *hi, const double *pu,
                                 int n, const uint32_t *seed, int seed_words,
-                                int k_from, int count) {
+                                int k_from, int count, const double *fixed) {
     const size_t mark = heap_at;
     uint64_t *sched = malloc((size_t)count * 32);
     if (!sched) return -2;
     fill_schedule_from(seed, seed_words, k_from, count, sched);
-    const i64 rc = sixvertex_run_lazy(lo, hi, pu, n, count, sched, 64);
+    const i64 rc = sixvertex_run_lazy(lo, hi, pu, n, count, sched, 64, fixed);
     heap_at = mark;
     return rc == -2 ? -2 : 0;
 }

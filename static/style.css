@@ -543,3 +543,9 @@ button.exact:disabled {
   background: var(--accent, #e8a05c);
   border-color: var(--accent, #e8a05c);
 }
+
+/* A disabled control must not look like one that works. */
+button:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
