@@ -69,7 +69,7 @@ __int128 __multi3(__int128 a, __int128 b) {
 
 #include "../sixvertex/_sweep2.c"
 #include "lazy.c"
-#include "../sixvertex/_bits.c"
+#include "../sixvertex/_loops.c"        /* which includes _bits.c */
 #define PCG_MULT aztec_PCG_MULT         /* both files define these two */
 #define pcg_out  aztec_pcg_out
 #include "../sixvertex/_aztec.c"
@@ -181,6 +181,19 @@ EXPORT(vt_shuffle) int vt_shuffle(int n, double p, const uint32_t *seed,
     heap_at = mark;
     return rc;
 }
+
+/* Approximate samples (sixvertex/_loops.c), a step at a time. */
+EXPORT(vt_grow_open) loops_t *vt_grow_open(int n, double aa, double bb, double cc,
+                                           const uint32_t *seed, int seed_words) {
+    int why;
+    return loops_open(n, aa, bb, cc, seed, seed_words, &why);
+}
+/* 1 when done, 0 if not yet, -2 if out of memory. What a size used for its
+ * flips is not given back until the end; all sizes together take little more
+ * than the last. */
+EXPORT(vt_grow_go) int vt_grow_go(loops_t *s) { return loops_go(s); }
+EXPORT(vt_grow_share) double vt_grow_share(const loops_t *s) { return loops_share(s); }
+EXPORT(vt_grow_heights) const int32_t *vt_grow_heights(const loops_t *s) { return s->H; }
 
 /* The live chain: `count` sweeps on H, after `at` earlier ones. */
 EXPORT(vt_chain) int vt_chain(double *H, int n, double aa, double bb, double cc,

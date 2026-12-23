@@ -36,6 +36,7 @@
   const btnSaveSvg = document.getElementById("btn-save-svg");
   const btnExact = document.getElementById("btn-exact");
   const btnAverage = document.getElementById("btn-average");
+  const btnGrow = document.getElementById("btn-grow");
   const averageCount = document.getElementById("average-count");
   const btnStop = document.getElementById("btn-stop");
   const viewMode = document.getElementById("viewmode");
@@ -85,7 +86,7 @@
   // seed gives the same sample in either place. The server remains for
   // browsers that cannot run this; with one that can, the page needs no server
   // at all, only its files.
-  const LOCAL_VERSION = "15";            // bump with exact.wasm or the worker
+  const LOCAL_VERSION = "16";            // bump with exact.wasm or the worker
   const LOCAL_MAX_CFTP_N = 1024, LOCAL_MAX_AZTEC_N = 2048;
   let localModule = null;
   const localJobs = new Set();
@@ -211,10 +212,11 @@
   }
 
   // region: a general domain from domainRegion, or nothing for the square.
-  function drawHere(n, w, seed, onProgress, region) {
+  // how: a method to use whatever the weights are.
+  function drawHere(n, w, seed, onProgress, region, how) {
     if (seed === null)
       seed = crypto.getRandomValues(new Uint32Array(1))[0] >>> 1;
-    const method = program(region ? "cftp"
+    const method = how || program(region ? "cftp"
       : isStochastic() ? "stochastic" : methodFor(w, n));
     const task = { n, w, seed, method, edge: region ? null : boundary.edge,
                    region };
@@ -759,7 +761,8 @@
   }
 
   function methodName(info) {
-    return { "exact-sequential": "sequential transfer-matrix method",
+    return { "grown": "grown from size 64 by doubling, with loops of arrows flipped",
+             "exact-sequential": "sequential transfer-matrix method",
              "aztec-shuffling": "domino shuffling on the Aztec diamond",
              "cftp-bits": "coupling from the past, bit sampler",
              "shuffle-bits":
@@ -868,6 +871,7 @@
     // it live there would quietly hand back a picture of the wrong region.
     // updateModelUI disables it on switching models, but this function runs
     // on every slider move and would undo that.
+    updateGrowButton();
     btnExact.disabled = !safe || exactInFlight || isStochastic() || isDomain();
     updateAverageButton();
 
@@ -1715,7 +1719,9 @@
                  `${shown.yCuts.join(", ")}; blocks kept I[column][row] = ` +
                  JSON.stringify(shown.I));
     }
-    if (shown.method) {
+    if (shown.approximate) {
+      out.push(`APPROXIMATE sample, NOT exact: ${shown.method}`);
+    } else if (shown.method) {
       out.push(`exact sample: ${shown.method}`);
     } else {
       out.push(`Markov chain state, NOT an exact sample: ${shown.sweeps} ` +
@@ -1748,7 +1754,7 @@
   function pictureHash() {
     if (!shown || !shown.method || !lastFrame) return null;
     const w = shown.weights, q = new URLSearchParams();
-    q.set("v", shown.method.endsWith("bit sampler") ? "2" : "1");
+    q.set("v", shown.method.endsWith("bit sampler") || shown.approximate ? "2" : "1");
     q.set("model", shown.model);
     q.set("n", lastFrame.n);
     for (const [k, x] of Object.entries(w)) q.set(k, x);
@@ -1762,6 +1768,7 @@
     q.set("seed", shown.seed);
     if (shown.average) q.set("average", shown.average);
     if (shown.seed2 !== undefined) q.set("draw", "fluctuations");
+    if (shown.approximate) q.set("draw", "grown");
     return "#" + q.toString();
   }
 
@@ -1917,6 +1924,7 @@
     modelSel.value = model;
     return average !== null ? "btn-average"
       : q.get("draw") === "fluctuations" ? "btn-fluct"
+      : q.get("draw") === "grown" ? "btn-grow"
       : model === "domain" ? "btn-domain"
       : model === "stochastic" ? "btn-stoch" : "btn-exact";
   }
@@ -1991,6 +1999,7 @@
     let text = `picture: n=${lastFrame ? lastFrame.n : "?"}, ${params}, ` +
                `seed ${shown.seed}` +
                (shown.average ? `, ${shown.average} exact samples`
+                : shown.approximate ? ", APPROXIMATE"
                 : shown.method ? ", exact" : ", Markov chain");
     // A running chain picks new weights up on its next step; a still picture
     // does not, and must not look as though it had.
@@ -2785,7 +2794,8 @@
     const rec = shown.method
       ? { ...squareModel(), weights: shown.weights, method: null, sweeps: 0,
           retargeted: false, seed: sampler.seed,
-          from: `the exact sample with seed ${shown.seed} (${shown.method})` }
+          from: `the ${shown.approximate ? "approximate" : "exact"} sample ` +
+                `with seed ${shown.seed} (${shown.method})` }
       : { ...shown };
     if (!sameWeights(rec.weights, now)) {
       // moved before the first step: the chain simply ran at the new weights
@@ -2977,6 +2987,7 @@
       document.getElementById(id).style.display =
         isBoundary() ? "block" : "none";
 
+    updateGrowButton();
     if (stochParams) stochParams.style.display = stoch ? "block" : "none";
     if (stochNote) stochNote.style.display = stoch ? "block" : "none";
     const badge = document.getElementById("mixing-badge");
@@ -3408,7 +3419,13 @@
       hudStatus.textContent = "ready";
       return;
     }
-    if (inf.method === "exact-sequential") {
+    const approximate = inf.method === "grown";
+    if (approximate) {
+      exactInfo.textContent =
+        `approximate sample, not exact: ${methodName(inf)}. It has agreed ` +
+        `with exact samples wherever they were compared, but is not ` +
+        `guaranteed to.`;
+    } else if (inf.method === "exact-sequential") {
       exactInfo.textContent =
         `exact sample (sequential transfer-matrix method \u2014 valid for all weights)`;
     } else if (/shuffl/.test(inf.method)) {
@@ -3442,11 +3459,11 @@
     }
     renderFrame(frameFromSampler(sampler));
     setShown({ ...squareModel(), weights: w, seed: inf.seed,
-               method: methodName(inf), average });
+               method: methodName(inf), average, approximate });
     hudDevice.textContent = where === "the server"
       ? "drawn on the server" : inf.card
       ? "drawn on your graphics card" : "drawn in this browser";
-    hudStatus.textContent = "exact sample";
+    hudStatus.textContent = approximate ? "approximate sample" : "exact sample";
   }
 
   // --- averages over many exact samples -----------------------------------
@@ -3735,6 +3752,45 @@
   });
 
   btnStop.addEventListener("click", () => stopLocal("stopped"));
+
+  function updateGrowButton() {
+    btnGrow.disabled = exactInFlight || localModule === null || isStochastic() ||
+      isDomain() || isBoundary() || !canGrow(currentWeights());
+  }
+
+  // Fast and approximate. Everything it writes, on the page and in files, says
+  // so: exact samples are what this page is for.
+  btnGrow.addEventListener("click", async () => {
+    const w = currentWeights();
+    if (exactInFlight || btnGrow.disabled) return;
+    cancelPendingRebuild();
+    exactInFlight = busy = true;
+    playing = false;
+    btnPlay.classList.remove("active");
+    btnPlay.textContent = "run";
+    btnExact.disabled = btnFluct.disabled = btnAverage.disabled = true;
+    btnGrow.disabled = true;
+    btnStop.style.display = "";
+    hudStatus.textContent = "approximate sampling (this browser)...";
+    exactInfo.textContent = "";
+    const requestedGen = paramGen, n = parseInt(nSlider.value, 10);
+    try {
+      const frame = await drawHere(n, w, currentSeed(), (p) => {
+        btnGrow.textContent = `growing... ${Math.floor(100 * p.done)}%`;
+      }, undefined, "grown");
+      acceptExact(frame, w, requestedGen, "this browser");
+    } catch (e) {
+      exactInfo.textContent = e.stopped ? e.message : `failed: ${e.message}`;
+      hudStatus.textContent = "ready";
+    } finally {
+      btnGrow.textContent = "fast approximate sample";
+      btnStop.style.display = "none";
+      exactInFlight = busy = false;
+      btnFluct.disabled = isStochastic() || isDomain();
+      updateDeltaDisplay();
+      catchUpWithSize();
+    }
+  });
 
   btnExact.addEventListener("click", async () => {
     if (exactInFlight) return;

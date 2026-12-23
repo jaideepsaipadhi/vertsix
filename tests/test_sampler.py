@@ -6016,15 +6016,22 @@ def test_every_server_result_is_discarded_if_the_parameters_moved():
 
     # Every place that SNAPSHOTS the generation must also check it: a
     # snapshot with no check is the shape the domain handler would have had
-    # if someone had added half the guard.
-    n_snap = code.count("requestedGen = paramGen")
-    n_check = code.count("paramGen !== requestedGen")
-    assert n_snap >= 3, (
-        f"only {n_snap} handlers snapshot paramGen; the two exact paths and "
-        f"the domain path all outlive their parameters")
-    assert n_check == n_snap, (
-        f"{n_snap} snapshots of paramGen but {n_check} checks -- a result is "
-        f"being rendered without comparing the generation it was started at")
+    # if someone had added half the guard. A handler checks it itself, or
+    # hands its snapshot to acceptExact, which does. Looked at one handler at
+    # a time (up to the next snapshot), with acceptExact's own check taken
+    # out so that it is not counted for whichever handler is above it.
+    accept = _js_function_body(code, "function acceptExact(")
+    check = "paramGen !== requestedGen"
+    assert check in accept
+    handlers = code.replace(accept, "").split("requestedGen = paramGen")[1:]
+    assert len(handlers) >= 3, (
+        f"only {len(handlers)} handlers snapshot paramGen; the two exact paths "
+        f"and the domain path all outlive their parameters")
+    for k, body in enumerate(handlers):
+        assert check in body or re.search(
+            r"acceptExact\([^;]*\brequestedGen\b", body), (
+            f"snapshot {k + 1} of paramGen is never compared -- a result is "
+            f"being rendered without the generation it was started at")
 
     # the domain handler specifically, since it is the one that lacked both
     dom = _js_function_body(code, "function sampleDomain(")

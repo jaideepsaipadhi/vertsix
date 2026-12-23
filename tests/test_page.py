@@ -2107,3 +2107,74 @@ def test_turning_the_surface(local_page):
     assert tab.evaluate(STILL) == first
     tab.uncheck("#surface-check")
     assert tab.evaluate(STILL) == flat
+
+
+def test_the_approximate_sample_says_so_everywhere(local_page):
+    p, tab = local_page, local_page.page
+    p.size(70)
+    p.set("seed", 9)
+    p.click("btn-grow")
+    tab.wait_for_function("document.getElementById('hud-status').textContent "
+                          "=== 'approximate sample'")
+    assert "not exact" in p.text("exact-info")
+    assert "APPROXIMATE" in p.text("shown-info")
+    for button in ("btn-save-heights", "btn-save-types"):
+        text = p.download(button)
+        assert "APPROXIMATE sample, NOT exact" in text and "exact sample:" not in text
+    assert "NOT exact" in p.download("btn-save-svg")
+    from sixvertex import grown_sample
+    want = grown_sample(70, dict(a1=1, a2=1, b1=1, b2=1, c1=1, c2=1), master_seed=9)
+    assert (table(p.download("btn-save-heights")) == want[0]).all()
+    # the chain goes on from it, and no longer calls itself a sample
+    p.click("btn-step")
+    assert "from the approximate sample" in p.download("btn-save-heights")
+    p.sample()
+    assert "exact sample:" in p.download("btn-save-heights")
+
+
+def test_a_link_to_an_approximate_sample(local_page):
+    tab = local_page.page
+    tab.evaluate("location.hash = '#v=2&model=dwbc&n=80&a1=1&a2=1&b1=1&b2=1&c1=0.7"
+                 "&c2=0.7&seed=4&draw=grown&view=vertex6'")         # Delta = 0.755
+    tab.wait_for_function("document.getElementById('hud-status').textContent "
+                          "=== 'approximate sample'")
+    tab.wait_for_function("document.getElementById('viewmode').value === 'vertex6'")
+    assert "draw=grown" in tab.evaluate("location.hash")
+    assert local_page.page.is_disabled("#btn-exact")                # none there
+
+
+def test_when_there_is_an_approximate_sample(local_page):
+    p, tab = local_page, local_page.page
+    grow = lambda: tab.is_enabled("#btn-grow")
+    assert grow()
+    p.set("c1-weight", .3)                                          # Delta = 0.955
+    assert not grow()
+    p.set("c1-weight", 1)
+    for model in ("stochastic", "domain", "boundary"):
+        tab.select_option("#model", model)
+        assert not grow(), model
+    tab.select_option("#model", "dwbc")
+    assert grow()
+    follow = "#v=2&model=dwbc&n=2048&a1=1&a2=1&b1=1&b2=1&c1=2&c2=2&seed=4&draw=grown"
+    tab.evaluate("h => { location.hash = h; }", follow)             # and stopped
+    time.sleep(.8)
+    assert "growing" in p.text("btn-grow")
+    p.click("btn-stop")
+    time.sleep(.3)
+    assert "stopped" in p.text("exact-info")
+    p.size(30)
+    assert grow() and "coalesced" in p.sample()
+
+
+def test_an_approximate_sample_for_old_weights_is_dropped(local_page):
+    p, tab = local_page, local_page.page
+    tab.evaluate("location.hash = '#v=2&model=dwbc&n=1024&a1=1&a2=1&b1=1&b2=1&c1=2"
+                 "&c2=2&seed=4&draw=grown'")
+    tab.wait_for_function("document.getElementById('btn-grow').textContent"
+                          ".includes('growing')")
+    p.set("c1-weight", 1.5)
+    tab.wait_for_function("document.getElementById('btn-grow').textContent"
+                          " === 'fast approximate sample'", timeout=60000)
+    time.sleep(.3)
+    assert p.text("hud-status") != "approximate sample"
+    assert "APPROXIMATE" not in p.text("shown-info")

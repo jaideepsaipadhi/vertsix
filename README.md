@@ -207,6 +207,46 @@ Exact sampling now works as follows:
 
 See [ALGORITHM.md](ALGORITHM.md) for the full specification of both methods.
 
+## The fast approximate sample
+
+**This one is not exact.** "fast approximate sample" on the page, and
+`grown_sample` in Python (`sixvertex/_loops.c`), give up the guarantee for
+speed. The page, the link and every file saved from it say so.
+
+It flips whole loops of arrows (the algorithm of Evertz, Lana and Marcu, 1993)
+with single flips in between. Loops settle fluctuations of every size in a few
+steps but move the mean shape slowly, so the shape is found at size 64 or less
+and doubled until it reaches n, with more steps at every size. The work grows
+like `n^2`, against `n^4` for coupling from the past. One thread, in a browser's
+engine, seconds:
+
+| n | Δ | exact | approximate |
+|---|---|---|---|
+| 128 | 1/2 | 0.03 | 0.05 |
+| 256 | 1/2 | 0.39 | 0.14 |
+| 400 | 1/2 | 3.2 | 0.32 |
+| 256 | -1 | 2.2 | 0.29 |
+
+So below n = 150 or so, and at any n when Δ = 0 (where the exact shuffle is much
+faster), use the exact sample. n = 1000 takes about 3 s and n = 2048 about 13 s.
+It also covers `|a - b| <= c` up to Δ = 0.9, part of which no exact method
+reaches; at Δ = 0.95 it did not agree with long runs, so it is refused.
+
+What was checked (`tests/test_loops.py`):
+
+- one step keeps the law: against all 42 configurations at n = 4;
+- whole samples against exact ones: the numbers of vertices of each kind, the
+  heights at the centre and quarter points, the mean height, the frozen edge,
+  and the spread of each, at n = 96 to 512 and Δ from -1 to 1/2;
+- the mean heights that symmetry fixes exactly, over 8,500 samples at n = 100 to
+  256: none of 20 was off by more than 1.4 standard errors.
+
+What was not: anything beyond n = 512, and finer statistics such as the law of
+the edge. For 1/2 < Δ <= 0.9 it was compared only with long runs of a Markov
+chain at n = 96. For Δ well below -2 the height of the flat middle is
+decided at the small size and hardly changes afterwards. For a result in print,
+use the exact sample.
+
 ## CFTP details
 
 For a precise, line-by-line-checkable specification of exactly what this

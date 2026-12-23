@@ -593,6 +593,7 @@ function draw(x, job, progress) {
   const s = normaliseSeed(job.seed);
   const got = job.method === "aztec" ? drawAztec(x, job.n, job.w, s)
     : job.method === "sequential" ? drawSequential(x, job, s)
+    : job.method === "grown" ? drawGrown(x, job, progress || (() => {}))
     : job.method === "stochastic" ? drawStochastic(x, job, s)
     : job.method === "shuffle-bits" ? drawShuffled(x, job, s)
     : job.method === "cftp-bits" ? drawBits(x, job, s, progress || (() => {}))
@@ -753,6 +754,35 @@ class Segment {
 function same(a, b, at = 0) {
   for (let i = 0; i < a.length; i++) if (a[i] !== b[at + i]) return false;
   return true;
+}
+
+// An approximate sample, grown from a small size (sixvertex/_loops.c). For the
+// weights it can do see canGrow.
+function drawGrown(x, { n, w, seed }, progress) {
+  x.vt_reset();
+  const words = seedWords(normaliseSeed(seed));
+  const sd = need(x.vt_alloc(4 * words.length));
+  new Uint32Array(x.memory.buffer, sd, words.length).set(words);
+  const s = need(x.vt_grow_open(n, w.a1 * w.a2, w.b1 * w.b2, w.c1 * w.c2, sd,
+                                words.length));
+  let rc = 0, told = 0;
+  while (!rc) {
+    rc = x.vt_grow_go(s);
+    if (performance.now() - told > 100) {
+      told = performance.now();
+      progress({ done: x.vt_grow_share(s), T: 1, attempts: 1 });
+    }
+  }
+  if (rc !== 1) throw new Error("not enough memory for this size");
+  return { H: Int16Array.from(new Int32Array(
+             x.memory.buffer, x.vt_grow_heights(s), (n + 1) * (n + 1))),
+           info: { method: "grown", seed: Number(normaliseSeed(seed)) } };
+}
+function canGrow(w) {
+  const A = w.a1 * w.a2, B = w.b1 * w.b2, C = w.c1 * w.c2;
+  const a = Math.sqrt(A), b = Math.sqrt(B), c = Math.sqrt(C);
+  return A > 0 && B > 0 && C > 0 && a <= b + c && b <= a + c &&
+         A + B - C <= 0.9 * 2 * a * b;
 }
 
 // Samples added up as an average needs them, by wasm/tally.c. The sums live in

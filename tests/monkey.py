@@ -72,7 +72,7 @@ def actions(r, p):
         (f"n = {n}", lambda: p.set("n", n)),
         *[slider(f"{k}-weight", .1, 3) for k in ("a1", "b1", "c1", "c2")],
         ("c = 2.4", lambda: p.set("c1-weight", 2.4)),
-        press("symmetric-check"), press("btn-delta0"), press("btn-exact"),
+        press("symmetric-check"), press("btn-delta0"), press("btn-grow"), press("btn-exact"),
         press("btn-exact"), press("btn-exact"), press("btn-play"),
         press("btn-step"), press("btn-init"), press("btn-average"),
         press("btn-stop"), press("btn-fluct"), press("btn-domain"),

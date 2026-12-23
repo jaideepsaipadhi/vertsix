@@ -1,0 +1,139 @@
+"""The fast approximate sampler (sixvertex/_loops.c). A step of it keeps the
+exact law, which is tested on all configurations of a small square. A whole
+sample is near it, which is tested against exact ones."""
+import json
+import pathlib
+import shutil
+import subprocess
+
+import numpy as np
+import pytest
+
+from sixvertex import bits_sample, grown_sample, shuffle_sample
+from sixvertex.grown import loop_steps
+
+ROOT = pathlib.Path(__file__).parent.parent
+
+
+def weights(a, b, c):
+    return {"a1": a, "a2": a, "b1": b, "b2": b, "c1": c, "c2": c}
+
+
+def kinds(H):
+    """Which faces are a, b and c, by the diagonals that differ."""
+    H = np.asarray(H, dtype=int)
+    fall = H[:-1, :-1] == H[1:, 1:]
+    rise = H[:-1, 1:] == H[1:, :-1]
+    return ~fall, ~rise, fall & rise
+
+
+def configurations(n):
+    rim = lambda i, j: (j if i == 0 else i if j == 0 else n - j if i == n else n - i)
+    out, H = [], np.zeros((n + 1, n + 1), dtype=int)
+
+    def fill(k):
+        if k == (n + 1) ** 2:
+            out.append(H.copy())
+            return
+        i, j = divmod(k, n + 1)
+        fixed = i in (0, n) or j in (0, n)
+        for h in [rim(i, j)] if fixed else [H[i, j - 1] - 1, H[i, j - 1] + 1]:
+            if (j and abs(h - H[i, j - 1]) != 1) or (i and abs(h - H[i - 1, j]) != 1):
+                continue
+            H[i, j] = h
+            fill(k + 1)
+    fill(0)
+    return out
+
+
+@pytest.mark.parametrize("a, b, c", [
+    (1, 1, 1), (1, 1, 2), (1, 1, 3), (1, 1.7, 1.2), (1.5, .8, 3.1), (1, 1, .5)])
+def test_a_step_keeps_the_law(a, b, c):
+    """From each of the 42 configurations of n = 4 as often as the law has it,
+    one step must give the law again."""
+    states = configurations(4)
+    assert len(states) == 42
+    p = np.array([np.prod([float(w) ** k.sum() for w, k in zip((a, b, c), kinds(H))])
+                  for H in states])
+    p /= p.sum()
+    index = {H.tobytes(): k for k, H in enumerate(states)}
+    runs, seen = 12000, np.zeros(42)
+    start = np.floor(np.cumsum(np.r_[0, p]) * runs + .5).astype(int)
+    rng = np.random.default_rng(5)
+    for k in range(42):
+        for _ in range(start[k + 1] - start[k]):
+            H = loop_steps(states[k], weights(a, b, c), int(rng.integers(2 ** 60)))
+            seen[index[H.astype(int).tobytes()]] += 1
+    chi = ((seen - runs * p) ** 2 / (runs * p)).sum()
+    assert chi < 41 + 4 * np.sqrt(82)          # smaller than independent draws
+
+
+def numbers(H):
+    n = len(H) - 1
+    a, b, c = kinds(H)
+    d = np.diagonal(np.asarray(H, dtype=int))
+    q, m = n // 4, n // 2
+    return [c.sum(), a.sum() - b.sum(), H[m, m], H[q, q], H[q, n - q],
+            np.argmax(np.diff(d) == 0), H.mean()]
+
+
+@pytest.mark.parametrize("n, w, runs", [
+    (128, weights(1, 1, 2 ** .5), 150), (256, weights(1, 1, 2 ** .5), 60),
+    (128, weights(1, 1, 1), 100), (100, weights(1, 1, 2), 100),
+    (100, weights(1, 1.4, 1.7), 100),
+    (96, dict(a1=1, a2=2, b1=.5, b2=1, c1=1, c2=3), 100)])
+def test_it_agrees_with_exact_samples(n, w, runs):
+    """Means within five standard errors, and spreads within a third."""
+    free = abs(w["a1"] * w["a2"] + w["b1"] * w["b2"] - w["c1"] * w["c2"]) < 1e-9
+    exact = shuffle_sample if free else bits_sample
+    X = np.array([numbers(exact(n, w, master_seed=1000 + s)[0]) for s in range(runs)])
+    Y = np.array([numbers(grown_sample(n, w, master_seed=s)[0]) for s in range(runs)])
+    frozen = (X == X[0]).all(0)
+    assert (Y[:, frozen] == X[0, frozen]).all()
+    X, Y = X[:, ~frozen], Y[:, ~frozen]
+    sx, sy = X.std(0, ddof=1), Y.std(0, ddof=1)
+    z = (X.mean(0) - Y.mean(0)) / np.sqrt((sx ** 2 + sy ** 2) / runs)
+    assert np.abs(z).max() < 5, z
+    assert (sy / sx < 1.6).all() and (sy / sx > .6).all(), sy / sx
+
+
+@pytest.mark.parametrize("n", [2, 3, 5, 63, 64, 65, 127, 129, 200])
+@pytest.mark.parametrize("w", [weights(1, 1, 1), weights(1, 1.5, 1), weights(1, 1, 4),
+                               weights(1, 1, .5)])
+def test_it_gives_height_functions(n, w):
+    H = grown_sample(n, w, master_seed=n)[0].astype(int)
+    k = np.arange(n + 1)
+    assert (H[0] == k).all() and (H[:, 0] == k).all()
+    assert (H[n] == n - k).all() and (H[:, n] == n - k).all()
+    for axis in (0, 1):
+        assert (np.abs(np.diff(H, axis=axis)) == 1).all()
+
+
+def test_seeds_and_refusals():
+    w = weights(1, 1, 1)
+    one, info = grown_sample(70, w, master_seed=1)
+    assert info["exact"] is False
+    assert (one == grown_sample(70, w, master_seed=1)[0]).all()
+    assert (one != grown_sample(70, w, master_seed=2)[0]).any()
+    for bad in (weights(1, 3, 1), weights(1, 1, .4), weights(0, 1, 1)):
+        with pytest.raises(ValueError):
+            grown_sample(20, bad, master_seed=1)
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
+def test_the_browser_draws_the_same():
+    jobs = [dict(n=n, w=w, seed=s) for n in (9, 64, 97, 150) for s, w in (
+        (1, weights(1, 1, 1)), (2 ** 40, weights(1, 1.3, 2.6)))]
+    script = r"""
+const fs = require("fs"), vm = require("vm"), root = process.argv[1];
+vm.runInThisContext(fs.readFileSync(root + "/static/exact-worker.js", "utf8"));
+const x = new WebAssembly.Instance(new WebAssembly.Module(
+  fs.readFileSync(root + "/static/exact.wasm")), {}).exports;
+console.log(JSON.stringify(JSON.parse(fs.readFileSync(0, "utf8")).map(j =>
+  Array.from(draw(x, { ...j, method: "grown" }).H))));"""
+    r = subprocess.run(["node", "-e", script, str(ROOT)], input=json.dumps(jobs),
+                       capture_output=True, text=True, timeout=100)
+    assert r.returncode == 0, r.stderr
+    for j, H in zip(jobs, json.loads(r.stdout)):
+        want = grown_sample(j["n"], j["w"], master_seed=j["seed"])[0]
+        assert (np.reshape(H, want.shape) == want).all(), j

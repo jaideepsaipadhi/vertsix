@@ -1,0 +1,75 @@
+"""Large samples in a moment, which are approximate and not exact.
+
+The method and what is wrong with it are in _loops.c. A sample is grown from
+size 64 by doubling, with loops of arrows flipped at every size. It takes work
+in proportion to n^2, where coupling from the past takes n^4, and it does all
+weights with |a - b| <= c, Delta <= 0.9, for domain walls. Against exact
+samples the numbers of vertices, the heights and their spread and the frozen
+edge agree within the errors of some hundreds of samples (tests/test_loops.py),
+but nothing guarantees it, and for a result in print the exact samplers are
+the ones to use.
+"""
+from __future__ import annotations
+
+import ctypes
+import pathlib
+
+import numpy as np
+
+from sixvertex import _cbuild
+from sixvertex.bits import _doubles, _products, _seed
+
+_lib = _status = None
+
+
+def _configure(lib):
+    D = ctypes.POINTER(ctypes.c_double)
+    U = ctypes.POINTER(ctypes.c_uint32)
+    d, i = ctypes.c_double, ctypes.c_int
+    lib.sixvertex_grown_sample.restype = i
+    lib.sixvertex_grown_sample.argtypes = [i, d, d, d, U, i, D]
+    lib.sixvertex_loops.restype = i
+    lib.sixvertex_loops.argtypes = [
+        ctypes.POINTER(ctypes.c_int32), i, d, d, d, U, i, i]
+
+
+def _load():
+    global _lib, _status
+    if _status is None:
+        _lib, _status = _cbuild.build_and_load(
+            pathlib.Path(__file__).with_name("_loops.c"), "loops",
+            [_cbuild.REQUIRED_FLAGS + _cbuild.TUNING_FLAGS,
+             _cbuild.REQUIRED_FLAGS], _configure)
+    if _lib is None:
+        raise RuntimeError(f"the grown sampler did not build: {_status}")
+    return _lib
+
+
+def grown_sample(n, weights, master_seed=None):
+    """One approximate sample with domain walls: (heights, info)."""
+    if master_seed is None:
+        master_seed = int(np.random.randint(0, 2 ** 31 - 1))
+    words, count = _seed(master_seed)
+    out = np.empty((n + 1, n + 1))
+    rc = _load().sixvertex_grown_sample(n, *_products(weights), words, count,
+                                        _doubles(out))
+    if rc == -1:
+        raise ValueError("growing needs positive weights with |a - b| <= c, "
+                         "where a = sqrt(a1 a2) and so on, Delta <= 0.9 "
+                         "and 2 <= n <= 8192")
+    if rc:
+        raise MemoryError("the grown sampler could not allocate its buffers")
+    return out.astype(np.int16), {"master_seed": int(master_seed),
+                                  "method": "grown", "exact": False}
+
+
+def loop_steps(H, weights, seed, count=1):
+    """``count`` steps of the loop algorithm from H. Keeps the measure."""
+    H = np.array(H, dtype=np.int32, order="C")
+    words, k = _seed(seed)
+    a, b, c = (p ** .5 for p in _products(weights))
+    if _load().sixvertex_loops(
+            H.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            H.shape[0] - 1, a, b, c, words, k, count):
+        raise ValueError("the loops need |a - b| <= c")
+    return H

@@ -99,6 +99,7 @@
               <option value="#v=2&amp;model=dwbc&amp;n=100&amp;a1=1&amp;a2=1&amp;b1=1&amp;b2=1&amp;c1=1.414213562373&amp;c2=1.414213562373&amp;seed=1&amp;average=300&amp;view=avg-var&amp;section=up">height variance over 300 samples</option>
               <option value="#v=2&amp;model=dwbc&amp;n=200&amp;a1=1&amp;a2=1&amp;b1=1&amp;b2=1&amp;c1=1&amp;c2=1&amp;seed=1&amp;view=height&amp;arctic=1&amp;surface=325,50,0.45">the height function as a surface</option>
               <option value="#v=2&amp;model=dwbc&amp;n=300&amp;a1=1&amp;a2=1&amp;b1=1&amp;b2=1&amp;c1=1.414213562373&amp;c2=1.414213562373&amp;seed=1&amp;draw=fluctuations&amp;view=fluct&amp;surface=35,50,0.25">height fluctuations as a surface</option>
+              <option value="#v=2&amp;model=dwbc&amp;n=1000&amp;a1=1&amp;a2=1&amp;b1=1&amp;b2=1&amp;c1=2&amp;c2=2&amp;seed=1&amp;draw=grown&amp;view=vertex6&amp;arctic=1">n = 1000 at &Delta; = -1, fast and approximate</option>
             </select>
           </div>
         </div>
@@ -241,6 +242,7 @@
 
           <div class="stack">
             <button id="btn-exact" class="exact">exact sample</button>
+            <button id="btn-grow" title="NOT exact. Grown from size 64 by doubling, flipping whole loops of arrows at every size. Takes work like n^2, not n^4, and also does 1/2 &lt; &Delta; &le; 0.9, for domain walls. Vertex counts, heights and the frozen edge agree with exact samples as far as tested, but nothing guarantees it.">fast approximate sample</button>
             <button id="btn-stop" style="display:none">stop</button>
             <button id="btn-fluct" class="exact" title="Draw two independent exact samples, subtract their height functions and divide by sqrt(2). That normalisation preserves the variance of a single height function, so what you see is the fluctuation field.">height fluctuations</button>
           </div>
@@ -469,7 +471,7 @@
 <script src="arctic.js?v=1"></script>
 <script src="tracy-widom.js?v=1"></script>
 <script src="surface.js?v=1"></script>
-<script src="exact-worker.js?v=15"></script>
-  <script src="draw.js?v=99"></script>
+<script src="exact-worker.js?v=16"></script>
+  <script src="draw.js?v=100"></script>
 </body>
 </html>

@@ -120,7 +120,7 @@ def test_the_committed_build_is_current():
     for f in ("wasm/kernel.c", "wasm/lazy.c", "wasm/sequential.c", "wasm/tally.c",
               "wasm/stochastic.c", "wasm/team.c", "wasm/bands.c",
               "sixvertex/_sweep2.c",
-              "sixvertex/_aztec.c", "sixvertex/_bits.c", "sixvertex/_seed.h"):
+              "sixvertex/_aztec.c", "sixvertex/_bits.c", "sixvertex/_loops.c", "sixvertex/_seed.h"):
         h.update((ROOT / f).read_bytes())
     assert (ROOT / "wasm/sources.sha256").read_text().strip() == h.hexdigest(), (
         "run wasm/build.sh, then raise LOCAL_VERSION in static/draw.js")
