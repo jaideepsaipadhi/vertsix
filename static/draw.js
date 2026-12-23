@@ -85,7 +85,7 @@
   // seed gives the same sample in either place. The server remains for
   // browsers that cannot run this; with one that can, the page needs no server
   // at all, only its files.
-  const LOCAL_VERSION = "10";            // bump with exact.wasm or the worker
+  const LOCAL_VERSION = "11";            // bump with exact.wasm or the worker
   const LOCAL_MAX_CFTP_N = 1024, LOCAL_MAX_AZTEC_N = 2048;
   let localModule = null;
   const localJobs = new Set();
@@ -104,11 +104,53 @@
     else worker.terminate();
   }
 
+  // For one large sample at a time: a worker that leads, and others that share
+  // the sample with it. Needs memory they all see, which a browser allows only
+  // to a page served with the two headers server.py sets; elsewhere, and until
+  // the module is here, one worker does it. The sample is the same.
+  const TEAM_N = 160;                    // below this one thread is as fast
+  let teamModule = null, team = null;    // { leader, helpers, busy }
+  function takeTeam() {
+    if (!teamModule || (team && team.busy)) return null;
+    if (!team) {
+      const threads = Math.min(12, (navigator.hardwareConcurrency || 2) - 1);
+      const open = () => new Worker(`exact-worker.js?v=${LOCAL_VERSION}`);
+      const memory = new WebAssembly.Memory({ initial: 64, maximum: 2048,
+                                              shared: true });
+      const shared = { module: teamModule, memory, threads };
+      team = { leader: open(), helpers: [], shared };
+      for (let k = 1; k < threads; k++) {
+        const helper = open();
+        // without it the others do its share
+        helper.onerror = (e) => e.preventDefault();
+        helper.postMessage({ ...shared, help: k });
+        team.helpers.push(helper);
+      }
+    }
+    team.busy = true;
+    return team;
+  }
+  function returnTeam(done) {
+    team.leader.onmessage = team.leader.onerror = null;
+    team.busy = false;
+    if (done) return;
+    [team.leader, ...team.helpers].forEach(x => x.terminate());
+    team = null;
+  }
+  async function loadTeam() {
+    if (!self.crossOriginIsolated || (navigator.hardwareConcurrency || 2) < 3) return;
+    try {
+      const res = await fetch(`exact-mt.wasm?v=${LOCAL_VERSION}`);
+      if (res.ok) teamModule = await WebAssembly.compile(await res.arrayBuffer());
+    } catch (e) { /* one worker, then */ }
+  }
+
   const localReady = (async () => {
     try {
       const res = await fetch(`exact.wasm?v=${LOCAL_VERSION}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       localModule = await WebAssembly.compile(await res.arrayBuffer());
+      loadTeam();
     } catch (e) {
       dinfo(`exact samples will come from the server (${e.message})`);
     }
@@ -132,10 +174,14 @@
   function drawHere(n, w, seed, onProgress, region) {
     if (seed === null)
       seed = crypto.getRandomValues(new Uint32Array(1))[0] >>> 1;
+    const method = program(region ? "cftp"
+      : isStochastic() ? "stochastic" : methodFor(w, n));
     return new Promise((resolve, reject) => {
-      const worker = takeWorker();
+      const shared = method === "cftp-bits" && n >= TEAM_N && takeTeam();
+      const worker = shared ? shared.leader : takeWorker();
       const job = { end(settle, value) {
-        returnWorker(worker, settle === resolve);
+        if (shared) returnTeam(settle === resolve);
+        else returnWorker(worker, settle === resolve);
         localJobs.delete(job);
         settle(value);
       }, reject };
@@ -154,9 +200,8 @@
         e.preventDefault();
         job.end(reject, new Error(e.message || "the sampler did not start"));
       };
-      const method = program(region ? "cftp"
-        : isStochastic() ? "stochastic" : methodFor(w, n));
-      worker.postMessage({ module: localModule, n, w, seed, method,
+      worker.postMessage({ module: localModule, ...(shared && shared.shared),
+                           n, w, seed, method,
                            edge: region ? null : boundary.edge, region });
     });
   }

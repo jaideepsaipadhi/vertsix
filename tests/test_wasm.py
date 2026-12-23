@@ -118,7 +118,7 @@ def test_the_committed_build_is_current():
     the old code while every other test passed."""
     h = hashlib.sha256()
     for f in ("wasm/kernel.c", "wasm/lazy.c", "wasm/sequential.c", "wasm/tally.c",
-              "wasm/stochastic.c",
+              "wasm/stochastic.c", "wasm/team.c",
               "sixvertex/_sweep2.c",
               "sixvertex/_aztec.c", "sixvertex/_bits.c", "sixvertex/_seed.h"):
         h.update((ROOT / f).read_bytes())

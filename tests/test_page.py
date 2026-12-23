@@ -111,8 +111,15 @@ def browser():
         b.close()
 
 
+def pretend_cores(tab, count):
+    tab.add_init_script("Object.defineProperty(navigator, 'hardwareConcurrency',"
+                        f" {{ get: () => {count} }})")
+
+
 def _open(browser, base_url, local):
     tab = browser.new_page()
+    if os.environ.get("VERTSIX_CORES"):            # to try all of it with a team
+        pretend_cores(tab, int(os.environ["VERTSIX_CORES"]))
     errors, posts = [], []
     tab.on("pageerror", lambda e: errors.append(str(e)))
     tab.on("request", lambda r: posts.append(r.url)
@@ -1901,3 +1908,32 @@ def test_the_edge_law_is_claimed_at_delta_zero_only(local_page):
         timeout=90000)
     note = p.text("histogram-note")
     assert "the limit as n grows" in note and "comparison" not in note
+
+
+def test_a_large_sample_is_shared_between_workers(browser, base_url):
+    """And is what one worker draws; and can be stopped, and drawn again."""
+    seen = {}
+    for cores in (2, 5):
+        tab = browser.new_page()
+        pretend_cores(tab, cores)
+        workers, errors = [], []
+        tab.on("worker", lambda w: workers.append(w))
+        tab.on("pageerror", lambda e: errors.append(str(e)))
+        tab.goto(base_url + "?blank", wait_until="domcontentloaded")
+        tab.wait_for_function("document.documentElement.dataset.exact")
+        assert tab.evaluate("crossOriginIsolated")
+        tab.wait_for_load_state("networkidle")
+        p = Page(tab)
+        p.set("seed", 3)
+        p.size(300)
+        p.click("btn-exact")
+        time.sleep(0.3)
+        p.click("btn-stop")
+        p.size(170)
+        p.sample()
+        seen[cores] = [p.text("exact-info"), tab.evaluate(
+            "document.querySelector('canvas').toDataURL()")]
+        assert ("coalesced" in seen[cores][0]) and not errors
+        assert len(workers) == (2 if cores == 2 else 8)     # 1 + 3, twice
+        tab.close()
+    assert seen[2] == seen[5]

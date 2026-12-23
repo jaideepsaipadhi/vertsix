@@ -22,6 +22,17 @@ from sixvertex import domains as _domains
 
 app = Flask(__name__, static_folder="static", static_url_path="")
 
+
+@app.after_request
+def allow_shared_memory(response):
+    """Browsers let a page's workers share memory, as the threaded sampler
+    needs, only if it is cut off from other sites by these two headers. The
+    page loads nothing from any."""
+    response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
+    response.headers["Cross-Origin-Embedder-Policy"] = "require-corp"
+    return response
+
+
 _lock = threading.Lock()
 
 # Session-scoped sampler state.

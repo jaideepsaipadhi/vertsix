@@ -102,6 +102,10 @@ EXPORT(vt_sweeps) int vt_sweeps(double *lo, double *hi, const double *pu,
     return rc == -2 ? -2 : 0;
 }
 
+#ifdef VT_THREADS
+#include "team.c"
+#endif
+
 /* The bit sampler (sixvertex/_bits.c), a piece at a time: open once, start
  * for each attempt, run blocks, and write the sample over a copy of lo. */
 EXPORT(vt_bits_open) bits_t *vt_bits_open(int n, double aa, double bb,
@@ -115,7 +119,11 @@ EXPORT(vt_bits_start) void vt_bits_start(bits_t *z, const double *lo,
 /* Returns 1 once the chains have met. */
 EXPORT(vt_bits_run) int vt_bits_run(bits_t *z, const uint32_t *seed,
                                     int seed_words, int from, int count) {
+#ifdef VT_THREADS
+    team_run(z, seed, seed_words, from, count);
+#else
     bits_run(z, seed, seed_words, from, count);
+#endif
     return z->chains == 1;
 }
 EXPORT(vt_bits_result) void vt_bits_result(const bits_t *z, double *lo) {

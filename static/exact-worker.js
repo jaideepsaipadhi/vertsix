@@ -308,6 +308,45 @@ function firstBlocks(gap, w, share) {
   return Math.max(1, Math.ceil(share * perSite * gap * gap / BLOCK));
 }
 
+// How many bands to cut a sample into, found out by trying. The sample is the
+// same for any number (wasm/team.c), so they can be timed on the sample itself.
+// How many are best depends on the size and the weights, on how many cores are
+// real, and on what else the computer is doing; and with too many threads for
+// the cores there are, one is several times faster than all.
+class Bands {
+  constructor(x, z) {
+    Object.assign(this, { x, z, met: 0, wait: 100 });
+    this.sizes = [1, 2, 3, 4, 6, 8, 12, 16].filter(k =>
+      k <= x.threads && x.vt_team_bands(z, k) === k);
+    this.cost = {};                                  // ms a block, by size
+    this.best = 1;
+    this.try();
+  }
+  try() { this.queue = this.sizes.slice(); this.tried = performance.now(); }
+
+  run(sd, length, from) {
+    // again from time to time, at first soon: helpers may still be starting
+    if (!this.queue.length && performance.now() - this.tried > this.wait) {
+      this.wait = Math.min(1000, 2 * this.wait);
+      this.try();
+    }
+    const trial = this.queue.length > 0, k = trial ? this.queue.shift() : this.best;
+    this.x.vt_team_bands(this.z, k);
+    const guess = this.cost[k] || this.cost[this.best] || Infinity;
+    const blocks = Math.max(1, Math.min(from, Math.round((trial ? 2 : 50) / guess)));
+    const t = performance.now();
+    const met = this.x.vt_bits_run(this.z, sd, length, from, blocks);
+    this.cost[k] = (performance.now() - t) / blocks;
+    // A larger number has to be worth it.
+    if (trial && !this.queue.length)
+      this.best = this.sizes.reduce((a, b) =>
+        this.cost[b] < 0.95 * this.cost[a] ? b : a);
+    if (met && !this.met) this.try();                // half the work from here
+    this.met = met;
+    return { met, blocks };
+  }
+}
+
 function drawBits(x, { n, w, edge, region }, seed, progress) {
   const size = n + 1, N = size * size;
   x.vt_reset();
@@ -329,6 +368,7 @@ function drawBits(x, { n, w, edge, region }, seed, progress) {
     }
   let gap = 1;
   for (let k = 0; k < N; k++) gap = Math.max(gap, U[k] - L[k]);
+  const team = x.threads > 1 && new Bands(x, z);
   let count = 1, attempts = 1;
   for (let from = firstBlocks(gap, w, edge ? 0.6 : 1); from * BLOCK <= 1 << 24;
        from *= 2, attempts++) {
@@ -336,6 +376,13 @@ function drawBits(x, { n, w, edge, region }, seed, progress) {
     let met = 0;
     for (let b = from; b > 0;) {
       const take = Math.min(count, b), t0 = Date.now();
+      if (team) {
+        const took = team.run(sd, words.length, b);
+        met = took.met;
+        b -= took.blocks;
+        progress({ T: from * BLOCK, attempts, done: (from - b) * BLOCK });
+        continue;
+      }
       met = x.vt_bits_run(z, sd, words.length, b, take);
       b -= take;
       const ms = Date.now() - t0;
@@ -649,12 +696,22 @@ function countTypes(H, n, cAt, cells, stochastic) {
 
 if (typeof self !== "undefined" && typeof window === "undefined") {
   let ready = null;                   // kept, so one worker can draw many
+  // With `memory`, one of several workers on the same memory (wasm/team.c).
+  const start = async ({ module, memory, threads }) => {
+    const { exports } = await WebAssembly.instantiate(module,
+      memory ? { env: { memory } } : {});
+    return memory ? { ...exports, memory, threads } : exports;
+  };
   let tally = null;
   const answer = async (e) => {
     try {
       const progress = p => self.postMessage({ progress: p });
-      if (!ready) ready = WebAssembly.instantiate(e.data.module, {});
-      const { exports } = await ready;
+      if (!ready) ready = start(e.data);
+      const exports = await ready;
+      if (e.data.help) {                // one of a team, from now on
+        exports.__stack_pointer.value = exports.vt_help_stack(e.data.help);
+        exports.vt_help(e.data.help);
+      }
       if (e.data.tally === "open") {
         tally = new Tally(exports, e.data);
         return;

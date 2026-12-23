@@ -301,11 +301,20 @@ bv bits_settle(const bits_t *z, bv up, bv s, bv xp, bv xm, bv yp, bv ym,
     return up;
 }
 
-/* Rows [r0, r1) of parity rp, both parities of column. Everything about the
- * weights is a compile-time constant in the copies made below. */
+/* Stores the lanes of x that belong to rows below r1, one at a time if that is
+ * not all of them: the others may be another thread's. */
 static inline __attribute__((always_inline))
-void bits_rows(bits_t *z, int chains, int kind, uint32_t sweep, uint32_t count0,
-               int rp, i64 r0, i64 r1) {
+void bits_put(uint32_t *p, bv x, int lanes) {
+    if (__builtin_expect(lanes >= BV_LANES, 1)) bv_store(p, x);
+    else for (int l = 0; l < lanes; ++l) p[l] = x[l];
+}
+
+/* Rows [r0, r1) of parity rp, both parities of column. Everything about the
+ * weights is a compile-time constant in the copies made below. With `cut`
+ * nothing is written outside those rows; without, only up to the padding. */
+static inline __attribute__((always_inline))
+void bits_rows(bits_t *z, int chains, int kind, int cut, uint32_t sweep,
+               uint32_t count0, int rp, i64 r0, i64 r1) {
     const i64 S = z->stride;
     uint32_t *ga = z->rng + (size_t)rp * 3 * S, *gb = ga + S, *gc = gb + S;
     const int levels = kind == 0 ? 0 : kind == 1 ? 3 : 4;
@@ -314,16 +323,19 @@ void bits_rows(bits_t *z, int chains, int kind, uint32_t sweep, uint32_t count0,
         /* a diagonal or a new height is up if its bit is v's, or its
          * complement, according to the parity of v */
         const bv turn = bv_all(((z->parity + rp + cp + 1) & 1) ? 0u : ~0u);
-        for (i64 w = 0; w < z->busy_words; ++w) {
-            const size_t me = bits_at(z, rp, cp, w);
-            const size_t up_ = bits_at(z, !rp, cp, w), ot_ = bits_at(z, rp, !cp, w);
-            const size_t di_ = bits_at(z, !rp, !cp, w);
-            const i64 no = rp ? 0 : -1;          /* the row above, in the other
+        const i64 no = rp ? 0 : -1;              /* the row above, in the other
                                                   * parity; below is one on */
-            const uint32_t from = count;
-            for (i64 r = r0; r < r1; r += BV_LANES) {
-                count = from;
-                bv ra = bv_load(ga + r), rb = bv_load(gb + r), rc = bv_load(gc + r);
+        const uint32_t from = count;
+        for (i64 r = r0; r < r1; r += BV_LANES) {
+            /* along the rows, so that a generator stays in registers */
+            const int own = cut && r1 - r < BV_LANES ? (int)(r1 - r) : BV_LANES;
+            bv ra = bv_load(ga + r), rb = bv_load(gb + r), rc = bv_load(gc + r);
+            size_t me = bits_at(z, rp, cp, 0);
+            size_t up_ = bits_at(z, !rp, cp, 0), ot_ = bits_at(z, rp, !cp, 0);
+            size_t di_ = bits_at(z, !rp, !cp, 0);
+            count = from;
+            for (i64 w = 0; w < z->busy_words;
+                    ++w, me += S, up_ += S, ot_ += S, di_ += S) {
                 bv s, E[4], open[4];
                 DRAW(s);
                 if (levels) {
@@ -346,7 +358,6 @@ void bits_rows(bits_t *z, int chains, int kind, uint32_t sweep, uint32_t count0,
                     if (kind == 1) { E[1] = E[0]; open[1] = open[0]; }
                     if (levels < 4) { E[3] = open[3] = (bv){0}; }
                 }
-                bv_store(ga + r, ra); bv_store(gb + r, rb); bv_store(gc + r, rc);
 
                 const bv may = bv_load(z->free_ + me + r);
                 for (int c = 0; c < chains; ++c) {
@@ -389,9 +400,11 @@ void bits_rows(bits_t *z, int chains, int kind, uint32_t sweep, uint32_t count0,
                                              sweep, rp, cp, w, r);
                     }
                     const bv C = bv_load(X + me + r);
-                    bv_store(X + me + r, C ^ (can & (C ^ up ^ v)));
+                    bits_put(X + me + r, C ^ (can & (C ^ up ^ v)), own);
                 }
             }
+            bits_put(ga + r, ra, own); bits_put(gb + r, rb, own);
+            bits_put(gc + r, rc, own);
         }
     }
 }
@@ -401,9 +414,11 @@ static inline uint32_t bits_words(const bits_t *z) {
     return (uint32_t)(2 * z->busy_words * (1 + (z->coin ? 0 : PLANES)));
 }
 
-/* Sweep t of the block, for the rows of parity rp. */
-static void bits_pass(bits_t *z, int t, int rp) {
-#define GO(ch, k) bits_rows(z, ch, k, (uint32_t)t, z->count, rp, 0, z->busy_rows)
+/* Sweep t of the block, for rows [r0, r1) of parity rp; count is that of the
+ * generators when the sweep begins. */
+static inline __attribute__((always_inline))
+void bits_some(bits_t *z, int cut, int t, uint32_t count, int rp, i64 r0, i64 r1) {
+#define GO(ch, k) bits_rows(z, ch, k, cut, (uint32_t)t, count, rp, r0, r1)
     if (z->chains == 2) {
         if (z->coin) GO(2, 0); else if (z->same) GO(2, 1); else GO(2, 2);
     } else {
@@ -411,6 +426,61 @@ static void bits_pass(bits_t *z, int t, int rp) {
         else if (z->ordered) GO(1, 2); else GO(1, 3);
     }
 #undef GO
+}
+
+static void bits_pass(bits_t *z, int t, int rp) {
+    bits_some(z, 0, t, z->count, rp, 0, z->busy_rows);
+}
+
+/* SWEEPS IN BANDS, so that threads can share a sample and seldom meet.
+ *
+ * A row's next state depends on itself and the rows on either side, and its
+ * random numbers are its own. So a band of rows can be taken `deep` sweeps on
+ * without its neighbours, if it gives up a row at each edge every half sweep;
+ * what is left between two bands is then a wedge that widens at the same rate.
+ * Rows of parity 0 go first, and row r of parity 0 lies between rows r - 1 and
+ * r of parity 1. In sweep t of the `deep`, a band [a, b) does
+ *      parity 0:  [a + t, b - t)          parity 1:  [a + t, b - t - 1)
+ * and the wedge at an edge e, when the bands on both sides are done,
+ *      parity 0:  [e - t, e + t)          parity 1:  [e - t - 1, e + t).
+ * Together those are every row once, each after what it depends on. */
+typedef struct { int bands, deep; } bits_cut;
+
+/* No band may be used up: it needs more than 2 * deep rows. */
+static bits_cut bits_plan(const bits_t *z, int threads) {
+    bits_cut c = {threads, 32};
+    while (c.bands > 1 && z->busy_rows / c.bands < 18) --c.bands;
+    while (c.deep > 4 && z->busy_rows / c.bands < 3 * c.deep) c.deep /= 2;
+    return c;
+}
+
+static inline i64 bits_edge(const bits_t *z, bits_cut c, int k) {
+    return z->busy_rows * k / c.bands;
+}
+
+static __attribute__((noinline))
+void bits_band(bits_t *z, bits_cut c, int k, int t0) {
+    const i64 a = bits_edge(z, c, k), b = bits_edge(z, c, k + 1);
+    const int first = k == 0, last = k == c.bands - 1;
+    const uint32_t words = bits_words(z);
+    for (int t = 0; t < c.deep; ++t) {
+        const i64 from = first ? a : a + t, to = last ? b : b - t;
+        const uint32_t count = z->count + (uint32_t)(t0 + t) * words;
+        bits_some(z, 1, t0 + t, count, 0, from, to);
+        bits_some(z, 1, t0 + t, count, 1, from, last ? b : to - 1);
+    }
+}
+
+/* The wedge between bands k and k + 1. */
+static __attribute__((noinline))
+void bits_wedge(bits_t *z, bits_cut c, int k, int t0) {
+    const i64 e = bits_edge(z, c, k + 1);
+    const uint32_t words = bits_words(z);
+    for (int t = 0; t < c.deep; ++t) {
+        const uint32_t count = z->count + (uint32_t)(t0 + t) * words;
+        if (t) bits_some(z, 1, t0 + t, count, 0, e - t, e + t);
+        bits_some(z, 1, t0 + t, count, 1, e - t - 1, e + t);
+    }
 }
 
 static void bits_sweeps(bits_t *z, int t0, int t1) {
