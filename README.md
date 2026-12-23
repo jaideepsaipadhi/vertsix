@@ -474,6 +474,16 @@ headers Cross-Origin-Opener-Policy and Cross-Origin-Embedder-Policy.
 `server.py` and `render.yaml` set them. Without them, or on a
 single core, one thread draws the same samples.
 
+**On the graphics card.** From n = 256 the page also gives a CFTP sample to
+the graphics card, through WebGPU (`static/gpu-worker.js`), while the cores
+work on it, and shows whichever is done first; the corner of the picture says
+which. The program is `_bits.c` again, integers only, with the same random
+numbers, so the samples are the same, and `tests/test_gpu.py` compares them on
+Chrome's emulated card. An invocation takes a row, and a workgroup a band of
+them for eight sweeps at a time. Without WebGPU, or if anything goes wrong
+there, the cores do it as before. How much faster it is on a real card has not
+been measured.
+
 **The sequential method** has its backward pass in `wasm/sequential.c`, and
 walks only the rows that fit under the one above, a few thousand of 184756.
 

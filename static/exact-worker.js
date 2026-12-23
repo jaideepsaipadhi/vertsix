@@ -326,6 +326,7 @@ class Bands {
   try() { this.queue = this.sizes.slice(); this.tried = performance.now(); }
 
   run(sd, length, from) {
+    if (Atomics.load(this.x.halt, 0)) throw new Error("not needed any more");
     // again from time to time, at first soon: helpers may still be starting
     if (!this.queue.length && performance.now() - this.tried > this.wait) {
       this.wait = Math.min(1000, 2 * this.wait);
@@ -348,7 +349,8 @@ class Bands {
   }
 }
 
-function drawBits(x, { n, w, edge, region }, seed, progress) {
+// The sampler opened, with its two extreme configurations.
+function openBits(x, { n, w, edge, region, seed }) {
   const size = n + 1, N = size * size;
   x.vt_reset();
   const lo = need(x.vt_alloc(N * 8)), hi = need(x.vt_alloc(N * 8));
@@ -369,6 +371,14 @@ function drawBits(x, { n, w, edge, region }, seed, progress) {
     }
   let gap = 1;
   for (let k = 0; k < N; k++) gap = Math.max(gap, U[k] - L[k]);
+  Object.assign(x, { seedAt: sd, seedLength: words.length });
+  return { z, lo, hi, gap, sd, words };
+}
+
+function drawBits(x, job, seed, progress) {
+  const { n, w, edge } = job, N = (n + 1) * (n + 1);
+  const { z, lo, hi, gap, sd, words } = openBits({ ...x }, { ...job, seed });
+  const doubles = (p) => new Float64Array(x.memory.buffer, p, N);
   const team = x.threads > 1 && new Bands(x, z);
   let count = 1, attempts = 1;
   for (let from = firstBlocks(gap, w, edge ? 0.6 : 1); from * BLOCK <= 1 << 24;
@@ -698,10 +708,10 @@ function countTypes(H, n, cAt, cells, stochastic) {
 if (typeof self !== "undefined" && typeof window === "undefined") {
   let ready = null;                   // kept, so one worker can draw many
   // With `memory`, one of several workers on the same memory (wasm/team.c).
-  const start = async ({ module, memory, threads }) => {
+  const start = async ({ module, memory, threads, halt }) => {
     const { exports } = await WebAssembly.instantiate(module,
       memory ? { env: { memory } } : {});
-    return memory ? { ...exports, memory, threads } : exports;
+    return memory ? { ...exports, memory, threads, halt } : exports;
   };
   let tally = null;
   const answer = async (e) => {

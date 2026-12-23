@@ -85,7 +85,7 @@
   // seed gives the same sample in either place. The server remains for
   // browsers that cannot run this; with one that can, the page needs no server
   // at all, only its files.
-  const LOCAL_VERSION = "12";            // bump with exact.wasm or the worker
+  const LOCAL_VERSION = "13";            // bump with exact.wasm or the worker
   const LOCAL_MAX_CFTP_N = 1024, LOCAL_MAX_AZTEC_N = 2048;
   let localModule = null;
   const localJobs = new Set();
@@ -117,7 +117,8 @@
       const open = () => new Worker(`exact-worker.js?v=${LOCAL_VERSION}`);
       const memory = new WebAssembly.Memory({ initial: 64, maximum: 2048,
                                               shared: true });
-      const shared = { module: teamModule, memory, threads };
+      const halt = new Int32Array(new SharedArrayBuffer(4));
+      const shared = { module: teamModule, memory, threads, halt };
       team = { leader: open(), helpers: [], shared };
       for (let k = 1; k < threads; k++) {
         const helper = open();
@@ -137,6 +138,45 @@
     [team.leader, ...team.helpers].forEach(x => x.terminate());
     team = null;
   }
+  // The team at work on something nobody waits for any more: it notices within
+  // a twentieth of a second, and is then free for the next sample.
+  function haltTeam() {
+    const { leader, shared } = team;
+    Atomics.store(shared.halt, 0, 1);
+    leader.onmessage = ({ data }) => {
+      if (data.progress) return;
+      Atomics.store(shared.halt, 0, 0);
+      returnTeam(true);
+    };
+  }
+
+  // The graphics card draws the same samples too (gpu-worker.js), large ones
+  // much faster if it is a good one. That is not known beforehand, so it is
+  // started along with the cores, and whichever is done first is taken.
+  const CARD_N = 256;
+  let card = null, cardFails = !navigator.gpu;
+  function askCard(job, onDone, onProgress) {
+    if (cardFails) return null;
+    if (!card) card = new Worker(`gpu-worker.js?v=${LOCAL_VERSION}`);
+    const mine = card, fail = () => {
+      cardFails = true;                       // and the cores do it
+      mine.terminate();
+      if (card === mine) card = null;
+    };
+    mine.onmessage = ({ data }) => {
+      if (data.progress) onProgress(data.progress);
+      else if (data.done) onDone(data.done);
+      else fail();
+    };
+    mine.onerror = (e) => { e.preventDefault(); fail(); };
+    mine.postMessage({ module: localModule, ...job });
+    return () => {
+      if (cardFails) return;
+      mine.onmessage = null;
+      mine.postMessage({ stop: true });
+    };
+  }
+
   async function loadTeam() {
     if (!self.crossOriginIsolated || !(navigator.hardwareConcurrency > 1)) return;
     try {
@@ -176,33 +216,52 @@
       seed = crypto.getRandomValues(new Uint32Array(1))[0] >>> 1;
     const method = program(region ? "cftp"
       : isStochastic() ? "stochastic" : methodFor(w, n));
+    const task = { n, w, seed, method, edge: region ? null : boundary.edge,
+                   region };
     return new Promise((resolve, reject) => {
       const shared = method === "cftp-bits" && n >= TEAM_N && takeTeam();
       const worker = shared ? shared.leader : takeWorker();
+      let stopCard = null, byCard = false;
       const job = { end(settle, value) {
-        if (shared) returnTeam(settle === resolve);
-        else returnWorker(worker, settle === resolve);
+        if (byCard && shared) haltTeam();
+        else if (shared) returnTeam(settle === resolve);
+        else returnWorker(worker, settle === resolve && !byCard);
+        if (stopCard && !byCard) stopCard();
         localJobs.delete(job);
         settle(value);
       }, reject };
       localJobs.add(job);
+      const finish = (done) => {
+        const frame = frameFromHeights(n, w, done.H, region);
+        frame.info = done.info;
+        frame.arrows = done;              // h and v, for the stochastic model
+        job.end(resolve, frame);
+      };
+      // of the two, whichever is further
+      let far = 0;
+      const advance = (p) => {
+        const share = p.attempts + p.done / p.T;
+        if (share < far || !onProgress) return;
+        far = share;
+        onProgress(p);
+      };
       worker.onmessage = ({ data }) => {
-        if (data.progress) { if (onProgress) onProgress(data.progress); }
+        if (data.progress) advance(data.progress);
         else if (data.error) job.end(reject, new Error(data.error));
-        else {
-          const frame = frameFromHeights(n, w, data.done.H, region);
-          frame.info = data.done.info;
-          frame.arrows = data.done;       // h and v, for the stochastic model
-          job.end(resolve, frame);
-        }
+        else finish(data.done);
       };
       worker.onerror = (e) => {
         e.preventDefault();
         job.end(reject, new Error(e.message || "the sampler did not start"));
       };
       worker.postMessage({ module: localModule, ...(shared && shared.shared),
-                           n, w, seed, method,
-                           edge: region ? null : boundary.edge, region });
+                           ...task });
+      if (method === "cftp-bits" && n >= CARD_N)
+        stopCard = askCard(task, (done) => {
+          if (!localJobs.has(job)) return;
+          byCard = true;
+          finish(done);
+        }, advance);
     });
   }
 
@@ -3129,7 +3188,8 @@
     setShown({ ...squareModel(), weights: w, seed: inf.seed,
                method: methodName(inf), average });
     hudDevice.textContent = where === "the server"
-      ? "drawn on the server" : "drawn in this browser";
+      ? "drawn on the server" : inf.card
+      ? "drawn on your graphics card" : "drawn in this browser";
     hudStatus.textContent = "exact sample";
   }
 

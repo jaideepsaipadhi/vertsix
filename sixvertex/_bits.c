@@ -229,17 +229,22 @@ static void bits_merge(const bits_t *z, const uint32_t *X, double *H) {
 #define FOR_SHUFFLE 0x73687566u
 #define FOR_CHAIN   0x6c697665u
 
-/* Start every row's generator for a block. */
-static void bits_seed(bits_t *z, const uint32_t *seed, int seed_words, i64 block,
-                      uint32_t purpose) {
+static void bits_block_words(const uint32_t *seed, int seed_words, i64 block,
+                             uint32_t purpose, uint64_t w4[4]) {
     uint32_t ent[20], pool[4];
-    uint64_t w4[4];
     if (seed_words > 16) seed_words = 16;
     for (int i = 0; i < seed_words; ++i) ent[i] = seed[i];
     ent[seed_words] = (uint32_t)block;
     ent[seed_words + 1] = purpose;
     ss_mix_entropy(pool, ent, seed_words + 2);
     ss_state4(pool, w4);
+}
+
+/* Start every row's generator for a block. */
+static void bits_seed(bits_t *z, const uint32_t *seed, int seed_words, i64 block,
+                      uint32_t purpose) {
+    uint64_t w4[4];
+    bits_block_words(seed, seed_words, block, purpose, w4);
     z->key[0] = w4[2]; z->key[1] = w4[3];
     for (int rp = 0; rp < 2; ++rp) {
         uint32_t *a = z->rng + (size_t)rp * 3 * z->stride,
@@ -375,22 +380,32 @@ void bits_rows(bits_t *z, int chains, int kind, uint32_t sweep, uint32_t count0,
                     const bv v = N ^ turn;
                     if (levels) {
                         NW ^= v; NE ^= v; SW ^= v; SE ^= v;
-                        const bv xp = NW & SE, xm = ~(NW | SE);
-                        const bv yp = NE & SW, ym = ~(NE | SW);
-                        const bv x0 = ~(xp | xm), y0 = ~(yp | ym);
-                        const bv plus[4] = {xp & y0, x0 & yp, xp & yp, xp & ym},
-                                 minus[4] = {xm & y0, x0 & ym, xm & ym, xm & yp};
-                        bv pos = {0}, neg = {0};         /* q > 0, q < 0 and V < |q| */
-                        for (int k = 0; k < levels; ++k) {
-                            const int flip = (k == 3 || kind == 3) && z->flip[k];
-                            pos |= E[k] & (flip ? minus[k] : plus[k]);
-                            neg |= E[k] & (flip ? plus[k] : minus[k]);
+                        /* x and y are 0 where the two diagonals differ;
+                         * which |q| it is, then its sign; and s stands unless
+                         * V < |q| and it is against the sign */
+                        const bv x0 = NW ^ SE, y0 = NE ^ SW;
+                        const bv both = ~(x0 | y0), apart = NW ^ NE;
+                        bv less, left;           /* V < |q|; or not yet known */
+                        if (levels == 3) {
+                            less = ((x0 ^ y0) & E[0]) | (both & ~apart & E[2]);
+                            left = open[0] | open[2];
+                        } else {
+                            less = (y0 & ~x0 & E[0]) | (x0 & ~y0 & E[1])
+                                 | (both & ((~apart & E[2]) | (apart & E[3])));
+                            left = open[0] | open[1] | open[2] | open[3];
                         }
-                        up = (s & ~neg) | (~s & pos);
-                        if (__builtin_expect(
-                                bv_any(can & (open[0] | open[1] | open[2] | open[3])), 0))
+                        bv sign = NW ^ (x0 & apart);     /* NW, or NE if x = 0 */
+                        if (levels == 4) sign ^= both & apart & bv_all(-(uint32_t)z->flip[3]);
+                        if (kind == 3) sign ^= (y0 & ~x0 & bv_all(-(uint32_t)z->flip[0]))
+                                             ^ (x0 & ~y0 & bv_all(-(uint32_t)z->flip[1]))
+                                             ^ (both & ~apart & bv_all(-(uint32_t)z->flip[2]));
+                        up = s ^ (less & (s ^ sign));
+                        if (__builtin_expect(bv_any(can & left), 0)) {
+                            const bv xp = NW & SE, xm = ~(NW | SE);
+                            const bv yp = NE & SW, ym = ~(NE | SW);
                             up = bits_settle(z, up, s, xp, xm, yp, ym, open, can,
                                              sweep, rp, cp, w, r);
+                        }
                     }
                     const bv C = bv_load(X + me + r);
                     bv_store(X + me + r, C ^ (can & (C ^ up ^ v)));

@@ -126,6 +126,35 @@ EXPORT(vt_bits_run) int vt_bits_run(bits_t *z, const uint32_t *seed,
 #endif
     return z->chains == 1;
 }
+/* For static/gpu-worker.js, which runs the sweeps elsewhere: where the arrays
+ * are and what the weights came to. */
+EXPORT(vt_bits_look) void vt_bits_look(const bits_t *z, uint32_t *out) {
+    const uint32_t head[] = {
+        (uint32_t)z->words, (uint32_t)z->stride, (uint32_t)z->busy_words,
+        (uint32_t)z->busy_rows, (uint32_t)z->parity, (uint32_t)z->coin,
+        (uint32_t)(uintptr_t)z->chain[0], (uint32_t)(uintptr_t)z->chain[1],
+        (uint32_t)(uintptr_t)z->free_, PAD, PLANES, BLOCK};
+    memcpy(out, head, sizeof head);
+    out += sizeof head / sizeof *head;
+    for (int k = 0; k < 4; ++k) {
+        uint32_t bits = 0;
+        for (int b = 0; b < PLANES; ++b) bits |= (uint32_t)z->plane[k][b] << b;
+        *out++ = bits;
+        *out++ = (uint32_t)z->rest[k];
+        *out++ = (uint32_t)(z->rest[k] >> 32);
+        *out++ = (uint32_t)(z->sure[k] | z->flip[k] << 1);
+    }
+}
+/* What bits_seed starts a block's generators from: 8 words for each of the
+ * blocks from, from - 1, ... */
+EXPORT(vt_bits_words) void vt_bits_words(const uint32_t *seed, int seed_words,
+                                         int from, int count, uint32_t *out) {
+    for (int b = from; b > from - count; --b, out += 8) {
+        uint64_t w4[4];
+        bits_block_words(seed, seed_words, b, FOR_CFTP, w4);
+        memcpy(out, w4, 32);
+    }
+}
 EXPORT(vt_bits_result) void vt_bits_result(const bits_t *z, double *lo) {
     bits_merge(z, z->chain[0], lo);
 }

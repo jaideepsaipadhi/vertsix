@@ -29,7 +29,8 @@ if (!isMainThread) {
   const alone = new WebAssembly.Instance(load("exact.wasm"), {}).exports;
   const module = load("exact-mt.wasm");
   const memory = new WebAssembly.Memory({ initial: 64, maximum: 2048, shared: true });
-  const team = { ...start(module, memory), memory, threads: bands };
+  const team = { ...start(module, memory), memory, threads: bands,
+                 halt: new Int32Array(1) };
   const workers = [];
   for (let me = 1; me <= helpers; me++) {
     const w = new Worker(__filename, { workerData: { module, memory, me },

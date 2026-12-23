@@ -1917,7 +1917,7 @@ def test_a_large_sample_is_shared_between_workers(browser, base_url):
         tab = browser.new_page()
         pretend_cores(tab, cores)
         workers, errors = [], []
-        tab.on("worker", lambda w: workers.append(w))
+        tab.on("worker", lambda w: "exact-worker" in w.url and workers.append(w))
         tab.on("pageerror", lambda e: errors.append(str(e)))
         tab.goto(base_url + "?blank", wait_until="domcontentloaded")
         tab.wait_for_function("document.documentElement.dataset.exact")
