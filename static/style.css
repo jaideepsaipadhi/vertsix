@@ -25,7 +25,7 @@
   text-align: center;
   padding: 14vh 0 11vh;
   background: var(--bg);
-  transition: opacity 0.4s ease;
+  transition: opacity 0.25s ease;
 }
 #loading-screen.hidden {
   opacity: 0;
@@ -596,3 +596,8 @@ output[data-for]:focus { outline: 1px solid var(--accent); background: #17120e; 
 /* Part of what it stands under, so not hidden with the notes on a low screen. */
 .caption { margin: 0.3em 0; font-size: 0.78em; line-height: 1.45; color: var(--text-dim); }
 input[type="range"]:disabled { opacity: 0.3; }
+
+/* A number to tap has to be the size of a fingertip. */
+@media (pointer: coarse) {
+  output[data-for] { min-height: 40px; min-width: 5em; line-height: 38px; }
+}

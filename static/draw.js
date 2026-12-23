@@ -2030,7 +2030,7 @@
   // sampling speed, and this tool's first review complaint was that it felt
   // slow. A short floor keeps the animation from flickering without making
   // the tool feel sluggish.
-  const MIN_LOADING_MS = 600;
+  const MIN_LOADING_MS = 200;
 
   function hideLoadingScreen() {
     const el = document.getElementById("loading-screen");
@@ -2039,7 +2039,7 @@
     const remaining = Math.max(0, MIN_LOADING_MS - elapsed);
     setTimeout(() => {
       el.classList.add("hidden");
-      setTimeout(() => el.remove(), 500);
+      setTimeout(() => el.remove(), 250);
     }, remaining);
   }
 
