@@ -85,7 +85,7 @@
   // seed gives the same sample in either place. The server remains for
   // browsers that cannot run this; with one that can, the page needs no server
   // at all, only its files.
-  const LOCAL_VERSION = "13";            // bump with exact.wasm or the worker
+  const LOCAL_VERSION = "14";            // bump with exact.wasm or the worker
   const LOCAL_MAX_CFTP_N = 1024, LOCAL_MAX_AZTEC_N = 2048;
   let localModule = null;
   const localJobs = new Set();
@@ -218,6 +218,14 @@
       : isStochastic() ? "stochastic" : methodFor(w, n));
     const task = { n, w, seed, method, edge: region ? null : boundary.edge,
                    region };
+    const need = method === "cftp-bits" ? sweepsToMeet(n, w, task.edge ? 0.6 : 1) : 0;
+    if (need > LONG * n * n && manyCores() > 1)
+      return inSegments(task, need, onProgress).then((done) => {
+        const frame = frameFromHeights(n, w, done.H, region);
+        frame.info = done.info;
+        frame.arrows = done;
+        return frame;
+      });
     return new Promise((resolve, reject) => {
       const shared = method === "cftp-bits" && n >= TEAM_N && takeTeam();
       const worker = shared ? shared.leader : takeWorker();
@@ -262,6 +270,123 @@
           byCard = true;
           finish(done);
         }, advance);
+    });
+  }
+
+  // One sample by segments of time (Segment in exact-worker.js has the method),
+  // for Delta well below -2, where the chains wait long for a chance to meet.
+  const LONG = 4;                        // times n^2 sweeps
+  const WAY_OUT = 16 * MOST_SWEEPS;      // several cores go further back
+  const manyCores = () => Math.min(16, (navigator.hardwareConcurrency || 2) - 1);
+  function inSegments(task, need, onProgress) {
+    const pool = manyCores(), n2 = task.n * task.n, BLOCK = 64;
+    // Long enough for the paths to settle, and for some twice as many segments
+    // as workers; each is looked at 48 times on the way.
+    const marks = 48, every = Math.max(1, Math.round(
+      Math.max(3 * n2, 1.5 * n2 + need / (2 * pool)) / (marks * BLOCK)));
+    const length = every * marks;
+    const most = Math.max(1, Math.floor(WAY_OUT / (length * BLOCK)));
+    return new Promise((resolve, reject) => {
+      // ran[j]: { paths, ends } for the segments finished. An end, or whatever
+      // else is come upon at the end of a segment, is { j, state, next }: next
+      // is what it becomes in segment j - 1.
+      const workers = [], ran = [], ends = [];
+      let next = 0, over = false;
+      const job = { end(settle, value) {
+        over = true;
+        workers.forEach(w => returnWorker(w, settle === resolve && !w.task));
+        localJobs.delete(job);
+        settle(value);
+      }, reject };
+      localJobs.add(job);
+      const same = (a, b) => a.every((v, i) => v === b[i]);
+      const known = (j, state) => {
+        ends[j] = ends[j] || [];
+        let e = ends[j].find(e => same(e.state, state));
+        if (!e) ends[j].push(e = { j, state, next: null, asked: false });
+        return e;
+      };
+      // Follow both ends of segment j, for each j in turn. Gives the sample's
+      // state if they come together, and what has to be mended to know more.
+      const follow = () => {
+        const wanted = [];
+        for (let j = 0; ran[j]; j++) {
+          let [a, b] = ran[j].ends;
+          while (a !== b && a.next && b.next) { a = a.next; b = b.next; }
+          if (a === b) {
+            while (a.next) a = a.next;
+            if (a.j === 0) return { sample: a.state, from: j };
+            return { wanted: a.asked ? [] : [a], met: true };
+          }
+          for (const e of [a, b])
+            if (e.j > 0 && !e.next && !e.asked && !wanted.includes(e))
+              wanted.push(e);
+        }
+        return { wanted };
+      };
+      const place = j => ({ from: (j + 1) * length, marks, every });
+      const work = () => {
+        if (over) return;
+        const { sample, from, wanted, met } = follow();
+        if (sample) {
+          // whoever is free, or the first, once it is
+          const w = workers.find(x => !x.task) || workers[0];
+          over = true;
+          job.from = from;
+          w.task = { last: true };
+          return w.postMessage({ module: localModule, segment: { heights: sample } });
+        }
+        for (const w of workers) {
+          if (w.task) continue;
+          const e = wanted.shift();
+          if (e) {
+            e.asked = true;
+            w.task = { mend: e };
+            w.postMessage({ module: localModule, segment: { mend: {
+              ...place(e.j - 1), paths: ran[e.j - 1].paths, state: e.state } } });
+          } else if (!met && next < most) {
+            w.task = { run: next };
+            w.postMessage({ module: localModule, segment: { run: place(next++) } });
+          }
+        }
+        if (workers.every(w => !w.task))
+          job.end(reject, new Error(`did not coalesce within ${WAY_OUT} sweeps`));
+      };
+      for (const w of Array.from({ length: pool }, takeWorker)) {
+        workers.push(w);
+        w.task = null;
+        w.onmessage = ({ data }) => {
+          if (data.error) return job.end(reject, new Error(data.error));
+          if (data.heights) {
+            w.task = null;
+            return job.end(resolve, { H: data.heights, info: {
+              sweeps: (job.from + 1) * length * BLOCK, attempts: 1,
+              method: "cftp-bits", seed: Number(normaliseSeed(task.seed)) } });
+          }
+          if (over) { if (!w.task.last) w.task = null; return; }
+          if (data.ran) {
+            const { paths } = data.ran, j = w.task.run;
+            const size = paths.length / (2 * marks);
+            ran[j] = { paths, ends: [-2, -1].map(k =>
+              known(j, paths.slice(paths.length + k * size,
+                                   paths.length + (k + 1) * size))) };
+            const count = ran.filter(Boolean).length * length * BLOCK;
+            if (onProgress) onProgress({ attempts: 1, done: count,
+              T: Math.round(Math.max(1.05 * count, 0.7 * need)) });
+          } else {
+            const e = w.task.mend, { path, state } = data.mended;
+            e.next = state ? known(e.j - 1, state) : ran[e.j - 1].ends[path];
+          }
+          w.task = null;
+          work();
+        };
+        w.onerror = (e) => {
+          e.preventDefault();
+          job.end(reject, new Error(e.message || "the sampler did not start"));
+        };
+        w.postMessage({ module: localModule, segment: { open: task } });
+      }
+      work();
     });
   }
 
@@ -1660,7 +1785,13 @@
     // Only coupling from the past and shuffling come in two versions.
     if (!/coupling|shuffling/.test(shown.method) && q.has("v"))
       q.set("v", new URLSearchParams(own.slice(1)).get("v"));
-    return "#" + q.toString() === own;
+    // A link written by hand may give a weight more digits than are kept.
+    const mine = new URLSearchParams(own.slice(1));
+    for (const k of ["a1", "a2", "b1", "b2", "c1", "c2"])
+      if (q.has(k) && mine.has(k) &&
+          Math.abs(q.get(k) - mine.get(k)) <= 1e-11 * mine.get(k))
+        q.set(k, mine.get(k));
+    return q.toString() === mine.toString();
   }
 
   // Once the picture is there: some views exist only then. A link that says
@@ -3509,13 +3640,23 @@
       }
     }
 
+    // At strongly negative Delta the number of sweeps grows exponentially.
+    const need = here && program(methodFor(w, n)) === "cftp-bits"
+      ? sweepsToMeet(n, w, isBoundary() ? 0.6 : 1) : 0;
+    const furthest = manyCores() > 1 ? WAY_OUT : MOST_SWEEPS;
+    const hopeless = need <= furthest ? "" :
+      `At this \u0394 the two chains need some ${need.toExponential(0)
+        .replace("e+", "\u00b710^")} sweeps to meet at n = ${n}, and this page ` +
+      `stops at ${furthest.toLocaleString("en")}: it will most likely not ` +
+      `finish. The number grows exponentially with n, so try a smaller one. `;
+    if (hopeless) exactInfo.textContent = hopeless;
     try {
       if (here) {
         btnStop.style.display = "";
         const frame = await drawHere(n, w, currentSeed(), (p) => {
           btnExact.textContent = `sampling... ${Math.floor(100 * p.done / p.T)}%`;
           if (Date.now() - startTime > 2000)
-            exactInfo.textContent =
+            exactInfo.textContent = hopeless +
               `still running in this browser: ${p.done} of ${p.T} sweeps` +
               (p.attempts > 1 ? `, attempt ${p.attempts}. The two chains had ` +
                `not met, so the window was doubled` : ``);

@@ -1937,3 +1937,97 @@ def test_a_large_sample_is_shared_between_workers(browser, base_url):
         assert len(workers) == 2 * cores              # stopped, so twice
         tab.close()
     assert seen[1] == seen[5]
+
+
+ROOT = pathlib.Path(__file__).parent.parent
+STILL = """(() => { const c = document.querySelector("canvas");
+                  return c.toDataURL(); })()"""
+
+
+def follow_link(tab, n, c, seed):
+    tab.evaluate(f"location.hash = '#v=2&model=dwbc&n={n}&a1=1&a2=1&b1=1&b2=1"
+                 f"&c1={c}&c2={c}&seed={seed}&view=vertex6'")
+
+
+@pytest.mark.parametrize("n, c, long", [
+    (40, 12 ** .5, "4"), (30, 4, "4"), (64, 8 ** .5, "0"), (50, 1, "0"),
+    (45, 2.2, "0")])
+def test_a_sample_cut_in_time_is_the_same(browser, base_url, n, c, long):
+    """Delta = -5, -7, -3, 1/2 and -1.4. The last three would not be cut."""
+    script = (ROOT / "static/draw.js").read_text()
+    assert script.count("const LONG = 4;") == 1
+    seen = {}
+    for cores in (1, 3, 6):
+        tab = browser.new_page()
+        pretend_cores(tab, cores)
+        tab.route("**/draw.js*", lambda r: r.fulfill(
+            body=script.replace("const LONG = 4;", f"const LONG = {long};"),
+            content_type="text/javascript"))
+        workers = []
+        tab.on("worker", lambda w: workers.append(w))
+        tab.goto(base_url + "?blank", wait_until="domcontentloaded")
+        tab.wait_for_function("document.documentElement.dataset.exact")
+        p = Page(tab)
+        for seed in (1, 2, 3):
+            follow_link(tab, n, c, seed)
+            tab.wait_for_function("/coalesced after/.test("
+                                  "document.getElementById('exact-info').textContent)")
+            tab.wait_for_function(                   # the link's view is set last
+                "document.getElementById('viewmode').value === 'vertex6'")
+            seen.setdefault(seed, []).append(tab.evaluate(STILL))
+            tab.evaluate("document.getElementById('viewmode').value = 'height'")
+            tab.evaluate("document.getElementById('exact-info').textContent = ''")
+        # some may have been let go in the middle of something, and replaced
+        assert len(workers) == 1 if cores == 1 else len(workers) >= cores - 1
+        tab.close()
+    assert all(len(set(v)) == 1 for v in seen.values())
+    assert len({v[0] for v in seen.values()}) == 3
+
+
+def test_a_sample_cut_in_time_can_be_stopped(browser, base_url):
+    tab = browser.new_page()
+    pretend_cores(tab, 4)
+    tab.goto(base_url + "?blank", wait_until="domcontentloaded")
+    tab.wait_for_function("document.documentElement.dataset.exact")
+    p = Page(tab)
+    follow_link(tab, 120, 4, 1)                       # Delta = -7: hopeless
+    time.sleep(.6)
+    assert "exponentially" in p.text("exact-info")
+    p.click("btn-stop")
+    follow_link(tab, 30, 2, 1)
+    tab.wait_for_function("/coalesced after/.test("
+                          "document.getElementById('exact-info').textContent)")
+    assert "exponentially" not in p.text("exact-info")
+    tab.close()
+
+
+@pytest.mark.parametrize("link", [
+    "model=domain&n=48&a1=1&a2=1&b1=1&b2=1&c1=2.5&c2=2.5&x=16,32&y=16,32"
+    "&blocks=111111110",
+    "model=boundary&n=45&a1=1&a2=1&b1=1&b2=1&c1=2.5&c2=2.5&top=0,0,1/3,1/3"
+    "&right=1/3,1/3,0,0&bottom=1/3,1/3,0,0&left=0,0,1/3,1/3"])
+def test_other_shapes_cut_in_time_are_the_same(browser, base_url, link):
+    script = (ROOT / "static/draw.js").read_text()
+    seen = []
+    for cores in (1, 4):
+        tab = browser.new_page()
+        pretend_cores(tab, cores)
+        tab.route("**/draw.js*", lambda r: r.fulfill(
+            body=script.replace("const LONG = 4;", "const LONG = 0;"),
+            content_type="text/javascript"))
+        workers = []
+        tab.on("worker", lambda w: workers.append(w))
+        tab.goto(f"{base_url}#v=2&{link}&seed=4&view=vertex6",
+                 wait_until="domcontentloaded")
+        tab.wait_for_function("/coalesced after/.test(document.body.textContent)")
+        seen.append(tab.evaluate(STILL))
+        assert (len(workers) > 1) == (cores > 1)
+        tab.close()
+    assert seen[0] == seen[1]
+
+
+def test_a_link_with_more_digits_than_are_kept_sets_the_view(local_page):
+    tab = local_page.page
+    follow_link(tab, 30, 8 ** .5, 1)
+    tab.wait_for_function("document.getElementById('viewmode').value === 'vertex6'")
+    tab.wait_for_function("location.hash.includes('c1=2.82')")

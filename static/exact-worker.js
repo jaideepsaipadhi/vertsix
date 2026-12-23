@@ -299,13 +299,20 @@ function runCftp(x, { n, w, edge, region }, seed, progress) {
 // seed names a different sample. That one stays for links made with it.
 const BLOCK = 64;                         // sweeps
 
-function firstBlocks(gap, w, share) {
+const MOST_SWEEPS = 1 << 24;
+function sweepsToMeet(gap, w, share) {
   const A = w.a1 * w.a2, B = w.b1 * w.b2, C = w.c1 * w.c2;
   const d = (A + B - C) / (2 * Math.sqrt(A * B));
+  const kappa = Math.max(0, 0.019 * (-d - 2), 0.036 * (-d - 2.6));
+  const level = 0.4 / (1 + 0.3 * Math.max(0, -d - 5)) *
+                Math.expm1(Math.min(60, kappa * gap));
   const perSite = 1.2 + 0.12 * Math.max(0, Math.log2(gap / 64)) +
-                  2.8 * Math.max(0, d) ** 2 +
-                  1.4 * Math.min(2, Math.max(0, -2 - d));
-  return Math.max(1, Math.ceil(share * perSite * gap * gap / BLOCK));
+                  2.8 * Math.max(0, d) ** 2 + level;
+  return share * perSite * gap * gap;
+}
+function firstBlocks(gap, w, share) {
+  return Math.max(1, Math.min(MOST_SWEEPS / BLOCK,
+                              Math.ceil(sweepsToMeet(gap, w, share) / BLOCK)));
 }
 
 // How many bands to cut a sample into, found out by trying. The sample is the
@@ -381,7 +388,7 @@ function drawBits(x, job, seed, progress) {
   const doubles = (p) => new Float64Array(x.memory.buffer, p, N);
   const team = x.threads > 1 && new Bands(x, z);
   let count = 1, attempts = 1;
-  for (let from = firstBlocks(gap, w, edge ? 0.6 : 1); from * BLOCK <= 1 << 24;
+  for (let from = firstBlocks(gap, w, edge ? 0.6 : 1); from * BLOCK <= MOST_SWEEPS;
        from *= 2, attempts++) {
     x.vt_bits_start(z, lo, hi);
     let met = 0;
@@ -407,7 +414,7 @@ function drawBits(x, job, seed, progress) {
                info: { sweeps: from * BLOCK, attempts, method: "cftp-bits" } };
     }
   }
-  throw new Error(`did not coalesce within ${1 << 24} sweeps`);
+  throw new Error(`did not coalesce within ${MOST_SWEEPS} sweeps`);
 }
 
 function drawAztec(x, n, w, seed) {
@@ -631,6 +638,73 @@ function frozenDiagonal(H, n) {
   return k;
 }
 
+// A SAMPLE CUT IN TIME, for where the chains take many times n^2 sweeps to meet.
+//
+// The past is cut in segments, and workers run them side by side, each from the
+// two extremes (run). What everything ends up as after segments j, j - 1, ..., 0
+// lies between what the two ends of segment j become in segments j - 1, ..., 0.
+// Taking an end through the next segment (mend) is short work: it soon falls in
+// with one of the two paths already run there, and stays with it, so where that
+// path ends is where it goes. This can be done for all segments at once; and
+// what is left is to follow both ends of ever earlier segments through a table,
+// until they come to the same place, which is the sample. The random numbers
+// belong to times, so it is the one that a single run from far enough back
+// would give.
+class Segment {
+  constructor(x, job) {
+    this.x = x;
+    const { z, lo, hi } = openBits(x, { ...job, seed: normaliseSeed(job.seed) });
+    Object.assign(this, { z, lo, hi, n: job.n });
+    const look = need(x.vt_alloc(4 * 28));
+    x.vt_bits_start(z, lo, hi);
+    x.vt_bits_look(z, look);
+    const [words, stride, , , , , a, b] = new Uint32Array(x.memory.buffer, look, 8);
+    this.size = 4 * (words + 2) * stride;
+    this.at = [a, b];
+  }
+  chain(c) { return new Uint32Array(this.x.memory.buffer, this.at[c], this.size); }
+
+  // Blocks from, from - 1, ... in `marks` steps of `every`: both paths, as
+  // they are at the end of each step.
+  run({ from, marks, every }) {
+    const { x, z, size } = this, paths = new Uint32Array(2 * marks * size);
+    x.vt_bits_start(z, this.lo, this.hi);
+    let met = 0;
+    for (let k = 0; k < marks; k++) {
+      met = x.vt_bits_run(z, x.seedAt, x.seedLength, from - k * every, every);
+      paths.set(this.chain(0), 2 * k * size);
+      paths.set(this.chain(met ? 0 : 1), (2 * k + 1) * size);
+    }
+    return { met, paths };
+  }
+
+  // Where `state` is at the end of the segment: with path 0 or 1, or the state.
+  mend({ from, marks, every, paths, state }) {
+    const { x, z, size } = this;
+    this.chain(0).set(state);
+    x.vt_bits_single(z);
+    for (let k = 0; k < marks; k++) {
+      x.vt_bits_run(z, x.seedAt, x.seedLength, from - k * every, every);
+      const now = this.chain(0);
+      for (const c of [0, 1]) {
+        const at = (2 * k + c) * size;
+        let i = 0;
+        while (i < size && now[i] === paths[at + i]) i++;
+        if (i === size) return { path: c };
+      }
+    }
+    return { state: this.chain(0).slice() };
+  }
+
+  heights(state) {
+    const { x, n } = this;
+    this.chain(0).set(state);
+    x.vt_bits_result(this.z, this.lo);
+    return Int16Array.from(
+      new Float64Array(x.memory.buffer, this.lo, (n + 1) * (n + 1)));
+  }
+}
+
 // Samples added up as an average needs them, by wasm/tally.c. The sums live in
 // the module's memory, below what each sample uses and gives up again.
 class Tally {
@@ -713,7 +787,7 @@ if (typeof self !== "undefined" && typeof window === "undefined") {
       memory ? { env: { memory } } : {});
     return memory ? { ...exports, memory, threads, halt } : exports;
   };
-  let tally = null;
+  let tally = null, segment = null;
   const answer = async (e) => {
     try {
       const progress = p => self.postMessage({ progress: p });
@@ -722,6 +796,19 @@ if (typeof self !== "undefined" && typeof window === "undefined") {
       if (e.data.help) {                // one of a team, from now on
         exports.__stack_pointer.value = exports.vt_help_stack(e.data.help);
         exports.vt_help(e.data.help);
+      }
+      if (e.data.segment) {
+        const { open, run, mend, heights } = e.data.segment;
+        if (open) segment = new Segment({ ...exports }, open);
+        if (run) {
+          const got = segment.run(run);
+          self.postMessage({ ran: got }, [got.paths.buffer]);
+        }
+        if (mend) {
+          self.postMessage({ mended: segment.mend(mend) });
+        }
+        if (heights) self.postMessage({ heights: segment.heights(heights) });
+        return;
       }
       if (e.data.tally === "open") {
         tally = new Tally(exports, e.data);

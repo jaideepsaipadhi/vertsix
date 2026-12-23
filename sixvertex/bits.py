@@ -68,16 +68,20 @@ def first_window(gap, w, share=1.0) -> int:
     """How many blocks to go back at first. Does not affect the sample.
 
     ``gap`` is the largest difference between the two starting heights, n for
-    domain walls. Fitted to the smallest number of sweeps that works, measured
-    at Delta from 0.5 to -3.5 and n from 32 to 192: about gap^2 of them, a
-    little more for each doubling, more near Delta = 1/2 and more below -2.
+    domain walls. Fitted to the number of sweeps the chains take to meet,
+    measured at Delta from 0.5 to -10. Down to about -2 that is about gap^2, a
+    little more for each doubling and near Delta = 1/2. Below, there is a flat
+    region whose level single flips change only by moving a wall across it, and
+    the number grows like exp(kappa gap) as well (experiments/meeting_time.c).
     Other shapes follow the gap within a factor of two or three, and other
     boundaries of the square need about 0.6 as many.
     """
     A, B, C = w["a1"] * w["a2"], w["b1"] * w["b2"], w["c1"] * w["c2"]
     d = (A + B - C) / (2 * math.sqrt(A * B))
-    per_site = (1.2 + 0.12 * max(0.0, math.log2(gap / 64)) + 2.8 * max(0.0, d) ** 2
-                + 1.4 * min(2.0, max(0.0, -2 - d)))
+    kappa = max(0.0, 0.019 * (-d - 2), 0.036 * (-d - 2.6))
+    level = 0.4 / (1 + 0.3 * max(0.0, -d - 5)) * math.expm1(min(60.0, kappa * gap))
+    per_site = (1.2 + 0.12 * max(0.0, math.log2(gap / 64))
+                + 2.8 * max(0.0, d) ** 2 + level)
     return max(1, math.ceil(share * per_site * gap * gap / BLOCK))
 
 
@@ -143,6 +147,8 @@ def bits_sample(n, weights, master_seed=None, boundary=None, mask=None,
     first = (math.ceil(initial_T / BLOCK) if initial_T else
              first_window(max(1, int((hi - lo).max())), weights,
                           1.0 if boundary is None else 0.6))
+    if not initial_T:
+        first = min(first, max(1, max_T // BLOCK))
     out, attempts = np.empty_like(lo), ctypes.c_int()
     used = lib.sixvertex_bits_sample(
         _doubles(lo), _doubles(hi), _doubles(out), n, *_products(weights),

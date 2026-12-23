@@ -341,7 +341,7 @@ async function drawOnCard(x, job, progress, stopped) {
 
     let attempts = 1, blocks = 1;
     for (let from = firstBlocks(gap, weight, edge ? 0.6 : 1);
-         from * block <= 1 << 24; from *= 2, attempts++) {
+         from * block <= MOST_SWEEPS; from *= 2, attempts++) {
       x.vt_bits_start(z, lo, hi);
       d.queue.writeBuffer(grid[0], 0, take(chain0));
       d.queue.writeBuffer(grid[0], 4 * state, take(chain1));
@@ -397,7 +397,7 @@ async function drawOnCard(x, job, progress, stopped) {
                info: { sweeps: from * block, attempts, method: "cftp-bits",
                        seed: Number(normaliseSeed(seed)), card: true } };
     }
-    throw new Error(`did not coalesce within ${1 << 24} sweeps`);
+    throw new Error(`did not coalesce within ${MOST_SWEEPS} sweeps`);
   } finally {
     made.forEach(b => b.destroy());
   }

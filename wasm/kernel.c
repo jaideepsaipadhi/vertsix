@@ -126,6 +126,8 @@ EXPORT(vt_bits_run) int vt_bits_run(bits_t *z, const uint32_t *seed,
 #endif
     return z->chains == 1;
 }
+/* For Segment in static/exact-worker.js: after writing to chain 0. */
+EXPORT(vt_bits_single) void vt_bits_single(bits_t *z) { z->chains = 1; }
 /* For static/gpu-worker.js, which runs the sweeps elsewhere: where the arrays
  * are and what the weights came to. */
 EXPORT(vt_bits_look) void vt_bits_look(const bits_t *z, uint32_t *out) {
