@@ -78,6 +78,8 @@ def actions(r, p):
         press("btn-stop"), press("btn-fluct"), press("btn-domain"),
         press("btn-stoch"), press("arctic-check"), press("section-check"),
         pick("model", ["dwbc", "dwbc", "boundary", "domain", "stochastic"]),
+        ("surface", lambda: p.page.evaluate(
+            "document.getElementById('surface-check').click()")),
         pick("viewmode", ["height", "active", "vertex6", "paths", "fluct",
                           "avg-c", "avg-mean", "avg-var"]),
         pick("section-line", ["row", "column", "down", "up"]),

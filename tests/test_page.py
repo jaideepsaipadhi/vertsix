@@ -2020,6 +2020,9 @@ def test_other_shapes_cut_in_time_are_the_same(browser, base_url, link):
         tab.goto(f"{base_url}#v=2&{link}&seed=4&view=vertex6",
                  wait_until="domcontentloaded")
         tab.wait_for_function("/coalesced after/.test(document.body.textContent)")
+        tab.wait_for_function(
+            "document.getElementById('viewmode').value === 'vertex6'")
+        time.sleep(.2)
         seen.append(tab.evaluate(STILL))
         assert (len(workers) > 1) == (cores > 1)
         tab.close()
@@ -2031,3 +2034,76 @@ def test_a_link_with_more_digits_than_are_kept_sets_the_view(local_page):
     follow_link(tab, 30, 8 ** .5, 1)
     tab.wait_for_function("document.getElementById('viewmode').value === 'vertex6'")
     tab.wait_for_function("location.hash.includes('c1=2.82')")
+
+
+PIXEL = """([x, y]) => { const c = document.getElementById("canvas");
+  const k = Math.min(c.width, c.height) * 0.7;
+  return Array.from(c.getContext("2d").getImageData(
+    Math.round(c.width / 2 + (x - 0.5) * k),
+    Math.round(c.height / 2 + (y - 0.5) * k), 1, 1).data).slice(0, 3); }"""
+COLOURS = {1: (0xe8, 0x5c, 0x5c), 2: (0xe8, 0xa0, 0x5c), 3: (0xe8, 0xdc, 0x5c),
+           4: (0xb4, 0x5c, 0xe8), 5: (0x7f, 0xd8, 0xe8), 6: (0x5c, 0x8c, 0xe8)}
+
+
+def look(tab, extra):
+    tab.evaluate("document.getElementById('exact-info').textContent = ''")
+    tab.evaluate("h => { location.hash = h; }",
+                 "#v=2&model=dwbc&n=24&a1=1&a2=1&b1=1&b2=1&c1=1&c2=1&seed=3&" + extra)
+    tab.wait_for_function("/coalesced after/.test("
+                          "document.getElementById('exact-info').textContent)")
+    time.sleep(.3)
+
+
+def test_the_surface_from_above_is_the_picture(local_page):
+    p, tab = local_page, local_page.page
+    look(tab, "view=vertex6&surface=0,0,0.5")
+    types = table(p.download("btn-save-types")).astype(int)
+    for i in range(24):
+        for j in range(0, 24, 3):
+            got = tab.evaluate(PIXEL, [(j + .5) / 24, (i + .5) / 24])
+            assert np.abs(np.subtract(got, COLOURS[types[i, j]])).max() <= 2
+    # a quarter turn takes the top left corner to the top right
+    look(tab, "view=vertex6&surface=90,0,0.5")
+    for i, j in ((2, 5), (20, 3), (11, 12)):
+        got = tab.evaluate(PIXEL, [1 - (i + .5) / 24, (j + .5) / 24])
+        assert np.abs(np.subtract(got, COLOURS[types[i, j]])).max() <= 2
+
+
+def test_the_surface_stands_as_high_as_the_heights(local_page):
+    """Seen from the side it is a profile: along the edge j = 0 of the picture
+    the height is i, and nothing in the back is above n."""
+    p, tab = local_page, local_page.page
+    look(tab, "surface=0,88,1")
+    lit = tab.evaluate("""() => { const c = document.getElementById("canvas");
+      const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+      let top = c.height, bottom = 0;
+      for (let y = 0; y < c.height; y++) for (let x = 0; x < c.width; x++) {
+        const k = 4 * (y * c.width + x);
+        if (d[k] + d[k + 1] + d[k + 2] > 90) {
+          top = Math.min(top, y); bottom = Math.max(bottom, y); } }
+      return (bottom - top) / Math.min(c.width, c.height); }""")
+    assert .6 < lit < .78                             # 0.7 of the picture's side
+
+
+def test_turning_the_surface(local_page):
+    p, tab = local_page, local_page.page
+    look(tab, "view=height")
+    flat = tab.evaluate(STILL)
+    tab.check("#surface-check")
+    first = tab.evaluate(STILL)
+    box = tab.locator("#canvas").bounding_box()
+    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    tab.mouse.move(x, y)
+    tab.mouse.down()
+    tab.mouse.move(x + 50, y - 25)
+    tab.mouse.up()
+    assert "turned 305" in p.text("hud-zoom") and "tilted 60" in p.text("hud-zoom")
+    assert len({flat, first, tab.evaluate(STILL)}) == 3
+    tab.select_option("#viewmode", "paths")           # which stay flat
+    assert "%" in p.text("hud-zoom") and p.text("hud-drag") == "pan"
+    tab.select_option("#viewmode", "height")
+    assert p.text("hud-drag") == "turn"
+    tab.locator("#canvas").dblclick()
+    assert tab.evaluate(STILL) == first
+    tab.uncheck("#surface-check")
+    assert tab.evaluate(STILL) == flat

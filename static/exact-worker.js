@@ -643,57 +643,102 @@ function frozenDiagonal(H, n) {
 // The past is cut in segments, and workers run them side by side, each from the
 // two extremes (run). What everything ends up as after segments j, j - 1, ..., 0
 // lies between what the two ends of segment j become in segments j - 1, ..., 0.
-// Taking an end through the next segment (mend) is short work: it soon falls in
-// with one of the two paths already run there, and stays with it, so where that
-// path ends is where it goes. This can be done for all segments at once; and
-// what is left is to follow both ends of ever earlier segments through a table,
-// until they come to the same place, which is the sample. The random numbers
-// belong to times, so it is the one that a single run from far enough back
-// would give.
+// Taking a state through a segment (mend) is short work if a path has been run
+// there with which it soon falls in, and then stays: where that path ends is
+// where it goes. The extremes are not enough for that. There is a flat region
+// that can lie at several levels and seldom changes them, so each segment is
+// also run from configurations flat at each of the likely ones. All of this
+// can be done for all segments at once; and what is left is to follow the ends
+// of ever earlier segments through a table, until they come to the same place,
+// which is the sample. The random numbers belong to times, so it is the one
+// that a single run from far enough back would give.
 class Segment {
   constructor(x, job) {
     this.x = x;
     const { z, lo, hi } = openBits(x, { ...job, seed: normaliseSeed(job.seed) });
-    Object.assign(this, { z, lo, hi, n: job.n });
-    const look = need(x.vt_alloc(4 * 28));
+    Object.assign(this, { z, lo, n: job.n });
+    const N = (job.n + 1) ** 2, look = need(x.vt_alloc(4 * 28));
     x.vt_bits_start(z, lo, hi);
     x.vt_bits_look(z, look);
-    const [words, stride, , , , , a, b] = new Uint32Array(x.memory.buffer, look, 8);
+    const [words, stride] = new Uint32Array(x.memory.buffer, look, 2);
     this.size = 4 * (words + 2) * stride;
-    this.at = [a, b];
-  }
-  chain(c) { return new Uint32Array(this.x.memory.buffer, this.at[c], this.size); }
-
-  // Blocks from, from - 1, ... in `marks` steps of `every`: both paths, as
-  // they are at the end of each step.
-  run({ from, marks, every }) {
-    const { x, z, size } = this, paths = new Uint32Array(2 * marks * size);
-    x.vt_bits_start(z, this.lo, this.hi);
-    let met = 0;
-    for (let k = 0; k < marks; k++) {
-      met = x.vt_bits_run(z, x.seedAt, x.seedLength, from - k * every, every);
-      paths.set(this.chain(0), 2 * k * size);
-      paths.set(this.chain(met ? 0 : 1), (2 * k + 1) * size);
+    // the level in the middle of what is possible, where most is
+    const L = new Float64Array(x.memory.buffer, lo, N).slice();
+    const U = new Float64Array(x.memory.buffer, hi, N).slice();
+    let most = -1, sum = 0, sites = 0;
+    for (let i = 0; i < N; i++) {
+      if (U[i] - L[i] > most) { most = U[i] - L[i]; sum = sites = 0; }
+      if (U[i] - L[i] === most) { sum += U[i] + L[i]; sites++; }
     }
-    return { met, paths };
+    const middle = Math.round(sum / sites) / 2;    // flat ones are at m and m + 1
+    const from = Number.isInteger(middle) ? [-2, -1, 0, 1] : [-1.5, -0.5, 0.5];
+    const flat = from.map(d => {
+      const m = middle + d;
+      return L.map((v, i) => Math.min(U[i],
+        Math.max(v, (v - m) % 2 === 0 ? m : m + 1)));
+    });
+    this.starts = [L, ...flat, U].map((H, c) => {
+      need(x.vt_bits_chain(z, c));
+      const at = need(x.vt_alloc(8 * N));
+      new Float64Array(x.memory.buffer, at, N).set(H);
+      x.vt_bits_put(z, c, at);
+      return this.chain(c).slice();
+    });
+  }
+  chain(c) {
+    return new Uint32Array(this.x.memory.buffer,
+                           this.x.vt_bits_chain(this.z, c), this.size);
   }
 
-  // Where `state` is at the end of the segment: with path 0 or 1, or the state.
-  mend({ from, marks, every, paths, state }) {
+  // Blocks from, from - 1, ... in `marks` steps of `every`, for some states at
+  // once, which after a step in which two are the same go on as one. After each
+  // step seen(k, states) says which need not go on.
+  go({ from, marks, every }, states, seen) {
     const { x, z, size } = this;
-    this.chain(0).set(state);
-    x.vt_bits_single(z);
+    let where = states.map((_, c) => c), slots = states.map((_, c) => c);
+    states.forEach((state, c) => this.chain(c).set(state));
     for (let k = 0; k < marks; k++) {
-      x.vt_bits_run(z, x.seedAt, x.seedLength, from - k * every, every);
-      const now = this.chain(0);
-      for (const c of [0, 1]) {
-        const at = (2 * k + c) * size;
-        let i = 0;
-        while (i < size && now[i] === paths[at + i]) i++;
-        if (i === size) return { path: c };
-      }
+      x.vt_bits_chains(z, slots.length);
+      const met = x.vt_bits_run(z, x.seedAt, x.seedLength, from - k * every, every);
+      if (slots.length === 2 && met) this.chain(1).set(this.chain(0));
+      let now = slots.map((_, c) => this.chain(c).slice());
+      const first = now.map((a, c) => now.findIndex((b, d) =>
+        d === c || same(a, b)));
+      where = where.map(c => (c < 0 ? c : first[c]));
+      const done = seen(k, where.map(c => (c < 0 ? null : now[c])));
+      where = where.map((c, i) => (done && done[i] ? -1 : c));
+      const kept = [...new Set(where.filter(c => c >= 0))].sort((a, b) => a - b);
+      if (!kept.length) return;
+      kept.forEach((c, d) => { if (c !== d) this.chain(d).set(now[c]); });
+      where = where.map(c => (c < 0 ? c : kept.indexOf(c)));
+      slots = kept;
     }
-    return { state: this.chain(0).slice() };
+  }
+
+  // All the paths of a segment, as they are at the end of each step.
+  run(place) {
+    const { starts, size } = this, count = starts.length;
+    const paths = new Uint32Array(place.marks * count * size);
+    this.go(place, starts, (k, states) => {
+      states.forEach((s, c) => paths.set(s, (k * count + c) * size));
+    });
+    return { paths, count };
+  }
+
+  // Where states are at the end of a segment: with which path, or by themselves.
+  mend({ paths, count, states, ...place }) {
+    const { size } = this, out = states.map(() => null);
+    this.go(place, states, (k, now) => now.map((state, i) => {
+      if (!state) return true;
+      for (let c = 0; c < count; c++)
+        if (same(state, paths, (k * count + c) * size)) {
+          out[i] = { path: c };
+          return true;
+        }
+      if (k === place.marks - 1) out[i] = { state };
+      return false;
+    }));
+    return out;
   }
 
   heights(state) {
@@ -703,6 +748,11 @@ class Segment {
     return Int16Array.from(
       new Float64Array(x.memory.buffer, this.lo, (n + 1) * (n + 1)));
   }
+}
+
+function same(a, b, at = 0) {
+  for (let i = 0; i < a.length; i++) if (a[i] !== b[at + i]) return false;
+  return true;
 }
 
 // Samples added up as an average needs them, by wasm/tally.c. The sums live in

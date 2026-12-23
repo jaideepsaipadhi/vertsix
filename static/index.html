@@ -76,7 +76,7 @@
         </div>
         <div class="hud hud-right">
           <span>scroll: zoom</span>
-          <span>drag: pan</span>
+          <span>drag: <span id="hud-drag">pan</span></span>
           <span>double-click: reset view</span>
         </div>
         <div class="hud hud-probe"><span id="hud-probe"></span></div>
@@ -97,6 +97,8 @@
               <option value="#v=2&amp;model=stochastic&amp;n=150&amp;b1=0.8&amp;b2=0.2&amp;seed=1&amp;average=2000&amp;view=avg-var&amp;histogram=corner">stochastic, 2000 samples: KPZ fluctuations</option>
               <option value="#v=2&amp;model=dwbc&amp;n=200&amp;a1=1&amp;a2=1&amp;b1=1&amp;b2=1&amp;c1=1.414213562373&amp;c2=1.414213562373&amp;seed=1&amp;average=2000&amp;view=avg-var&amp;arctic=1&amp;histogram=edge">2000 samples: Tracy&ndash;Widom at the frozen edge</option>
               <option value="#v=2&amp;model=dwbc&amp;n=100&amp;a1=1&amp;a2=1&amp;b1=1&amp;b2=1&amp;c1=1.414213562373&amp;c2=1.414213562373&amp;seed=1&amp;average=300&amp;view=avg-var&amp;section=up">height variance over 300 samples</option>
+              <option value="#v=2&amp;model=dwbc&amp;n=200&amp;a1=1&amp;a2=1&amp;b1=1&amp;b2=1&amp;c1=1&amp;c2=1&amp;seed=1&amp;view=height&amp;arctic=1&amp;surface=325,50,0.45">the height function as a surface</option>
+              <option value="#v=2&amp;model=dwbc&amp;n=300&amp;a1=1&amp;a2=1&amp;b1=1&amp;b2=1&amp;c1=1.414213562373&amp;c2=1.414213562373&amp;seed=1&amp;draw=fluctuations&amp;view=fluct&amp;surface=35,50,0.25">height fluctuations as a surface</option>
             </select>
           </div>
         </div>
@@ -119,6 +121,15 @@
               <label for="arctic-check" style="margin:0;display:inline;" title="Where the frozen corners end in the limit of large n, for domain wall boundary conditions: Colomo and Pronko, arXiv:0907.1264, and with Zinn-Justin, arXiv:1001.2189. At finite n the edge wanders about it. Below &Delta; = &minus;1 there is a second, inner curve, which is not drawn.">show the arctic curve</label>
             </div>
             <span id="arctic-note" class="caption"></span>
+            <div style="display:flex;align-items:center;gap:0.5em;margin-top:0.5em;">
+              <input type="checkbox" id="surface-check" style="width:auto;" />
+              <label for="surface-check" style="margin:0;display:inline;" title="Lays the picture, in the colours of the view above, over the heights, or over the fluctuations or the mean if it shows those. Not for lattice paths.">show as a surface</label>
+            </div>
+            <div id="surface-box" style="display:none">
+              <input type="range" id="surface-relief" min="0.05" max="1.5" step="0.05" value="0.45" aria-label="how high the surface is" title="how high" />
+              <p class="caption">Drag to turn it, scroll to zoom, double-click to start again. The .png is as seen; other files are of the flat picture.</p>
+            </div>
+            <span id="surface-note" class="caption"></span>
             <div style="display:flex;align-items:center;gap:0.5em;margin-top:0.5em;">
               <input type="checkbox" id="section-check" style="width:auto;" />
               <label for="section-check" style="margin:0;display:inline;">show a cross section</label>
@@ -457,7 +468,8 @@
 <script src="sixvertex.js?v=4"></script>
 <script src="arctic.js?v=1"></script>
 <script src="tracy-widom.js?v=1"></script>
-<script src="exact-worker.js?v=14"></script>
-  <script src="draw.js?v=98"></script>
+<script src="surface.js?v=1"></script>
+<script src="exact-worker.js?v=15"></script>
+  <script src="draw.js?v=99"></script>
 </body>
 </html>

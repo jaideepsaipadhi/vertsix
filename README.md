@@ -481,15 +481,21 @@ chains need to meet grows exponentially: at Δ = -3 on average 1.6, 2.8, 4.0 and
 (`experiments/meeting_time.c`). The first window follows a fit to this, and the
 page says beforehand when a sample is out of reach. The waiting is done by all
 cores at once: the past is cut in segments, run side by side from the two
-extremes, and what the ends of one become in the next is worked out side by side
-too, because they soon fall in with a path already run (`Segment` in
-`static/exact-worker.js`, `inSegments` in `static/draw.js`). It is the same
-sample as a single run gives. The growth stays exponential.
+extremes and from configurations flat at each likely level, and what the ends of
+one become in the next is worked out side by side too, because they soon fall
+in with a path already run (`Segment` in `static/exact-worker.js`, `inSegments`
+in `static/draw.js`). It is the same sample as a single run gives, which
+`tests/test_segments.py` checks against Python. The growth stays exponential.
 
 What did not help: flipping loops of arrows (Evertz, Lana and Marcu), which
 keeps the measure. The flat region is nearly always tied to the boundary by
 some cluster, and at n = 256, Δ = -3 its level changed 3 times in 2000 steps.
 It would not have been exact either, as nothing says when to stop.
+
+**As a surface.** "show as a surface" lays the flat picture, in whatever colours
+it has, over the heights, or over the fluctuations or the mean if it shows
+those (`static/surface.js`, WebGL). From straight above it is the flat picture,
+and a test compares the two. Links carry its angles, and the .png is as seen.
 
 **On the graphics card.** From n = 256 the page also gives a CFTP sample to
 the graphics card, through WebGPU (`static/gpu-worker.js`), while the cores

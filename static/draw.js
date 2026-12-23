@@ -85,7 +85,7 @@
   // seed gives the same sample in either place. The server remains for
   // browsers that cannot run this; with one that can, the page needs no server
   // at all, only its files.
-  const LOCAL_VERSION = "14";            // bump with exact.wasm or the worker
+  const LOCAL_VERSION = "15";            // bump with exact.wasm or the worker
   const LOCAL_MAX_CFTP_N = 1024, LOCAL_MAX_AZTEC_N = 2048;
   let localModule = null;
   const localJobs = new Set();
@@ -219,7 +219,7 @@
     const task = { n, w, seed, method, edge: region ? null : boundary.edge,
                    region };
     const need = method === "cftp-bits" ? sweepsToMeet(n, w, task.edge ? 0.6 : 1) : 0;
-    if (need > LONG * n * n && manyCores() > 1)
+    if (need > LONG * (n < TEAM_N ? 1 : 2) * n * n && manyCores() > 1)
       return inSegments(task, need, onProgress).then((done) => {
         const frame = frameFromHeights(n, w, done.H, region);
         frame.info = done.info;
@@ -275,21 +275,23 @@
 
   // One sample by segments of time (Segment in exact-worker.js has the method),
   // for Delta well below -2, where the chains wait long for a chance to meet.
-  const LONG = 4;                        // times n^2 sweeps
+  const LONG = 4;                        // times n^2 sweeps, or twice that
+                                         // for a team, which does well too
   const WAY_OUT = 16 * MOST_SWEEPS;      // several cores go further back
   const manyCores = () => Math.min(16, (navigator.hardwareConcurrency || 2) - 1);
   function inSegments(task, need, onProgress) {
     const pool = manyCores(), n2 = task.n * task.n, BLOCK = 64;
-    // Long enough for the paths to settle, and for some twice as many segments
-    // as workers; each is looked at 48 times on the way.
-    const marks = 48, every = Math.max(1, Math.round(
-      Math.max(3 * n2, 1.5 * n2 + need / (2 * pool)) / (marks * BLOCK)));
+    // Long enough for the paths to settle, and for all the workers together to
+    // do most samples with a segment each, which is looked at 24 times.
+    const marks = 24, every = Math.max(1, Math.round(
+      Math.max(3 * n2, 1.5 * n2 + 0.8 * need / pool) / (marks * BLOCK)));
     const length = every * marks;
     const most = Math.max(1, Math.floor(WAY_OUT / (length * BLOCK)));
     return new Promise((resolve, reject) => {
-      // ran[j]: { paths, ends } for the segments finished. An end, or whatever
-      // else is come upon at the end of a segment, is { j, state, next }: next
-      // is what it becomes in segment j - 1.
+      // ran[j]: { paths, count, ends } for the segments finished, the ends of
+      // the two extremes being first and last. An end, or whatever else is come
+      // upon at the end of a segment, is { j, state, next }: next is what it
+      // becomes in segment j - 1.
       const workers = [], ran = [], ends = [];
       let next = 0, over = false;
       const job = { end(settle, value) {
@@ -299,52 +301,56 @@
         settle(value);
       }, reject };
       localJobs.add(job);
-      const same = (a, b) => a.every((v, i) => v === b[i]);
       const known = (j, state) => {
         ends[j] = ends[j] || [];
         let e = ends[j].find(e => same(e.state, state));
         if (!e) ends[j].push(e = { j, state, next: null, asked: false });
         return e;
       };
-      // Follow both ends of segment j, for each j in turn. Gives the sample's
-      // state if they come together, and what has to be mended to know more.
+      // Follow both extremes of segment j, for each j in turn. Gives the
+      // sample's state if they come together.
+      let found = Infinity;
       const follow = () => {
-        const wanted = [];
-        for (let j = 0; ran[j]; j++) {
-          let [a, b] = ran[j].ends;
+        for (let j = 0; ran[j] && j <= found; j++) {
+          let a = ran[j].ends[0], b = ran[j].ends[ran[j].count - 1];
           while (a !== b && a.next && b.next) { a = a.next; b = b.next; }
-          if (a === b) {
-            while (a.next) a = a.next;
-            if (a.j === 0) return { sample: a.state, from: j };
-            return { wanted: a.asked ? [] : [a], met: true };
-          }
-          for (const e of [a, b])
-            if (e.j > 0 && !e.next && !e.asked && !wanted.includes(e))
-              wanted.push(e);
+          if (a !== b) continue;
+          found = j;
+          while (a.next) a = a.next;
+          return a.j === 0 ? a.state : null;
         }
-        return { wanted };
+        return null;
+      };
+      // All that is known at the end of a segment and has not been taken
+      // through the next, nearest to 0 first.
+      const toMend = () => {
+        for (let j = 1; j < ends.length && j <= found; j++) {
+          const all = ran[j - 1] && ends[j] && ends[j].filter(e => !e.asked);
+          if (all && all.length) return all.slice(0, 6);
+        }
+        return null;
       };
       const place = j => ({ from: (j + 1) * length, marks, every });
       const work = () => {
         if (over) return;
-        const { sample, from, wanted, met } = follow();
+        const sample = follow();
         if (sample) {
           // whoever is free, or the first, once it is
           const w = workers.find(x => !x.task) || workers[0];
           over = true;
-          job.from = from;
           w.task = { last: true };
           return w.postMessage({ module: localModule, segment: { heights: sample } });
         }
         for (const w of workers) {
           if (w.task) continue;
-          const e = wanted.shift();
-          if (e) {
-            e.asked = true;
-            w.task = { mend: e };
+          const some = toMend();
+          if (some) {
+            const j = some[0].j - 1, { paths, count } = ran[j];
+            some.forEach(e => { e.asked = true; });
+            w.task = { mend: some };
             w.postMessage({ module: localModule, segment: { mend: {
-              ...place(e.j - 1), paths: ran[e.j - 1].paths, state: e.state } } });
-          } else if (!met && next < most) {
+              ...place(j), paths, count, states: some.map(e => e.state) } } });
+          } else if (found === Infinity && next < most) {
             w.task = { run: next };
             w.postMessage({ module: localModule, segment: { run: place(next++) } });
           }
@@ -360,22 +366,24 @@
           if (data.heights) {
             w.task = null;
             return job.end(resolve, { H: data.heights, info: {
-              sweeps: (job.from + 1) * length * BLOCK, attempts: 1,
+              sweeps: (found + 1) * length * BLOCK, attempts: 1,
               method: "cftp-bits", seed: Number(normaliseSeed(task.seed)) } });
           }
           if (over) { if (!w.task.last) w.task = null; return; }
           if (data.ran) {
-            const { paths } = data.ran, j = w.task.run;
-            const size = paths.length / (2 * marks);
-            ran[j] = { paths, ends: [-2, -1].map(k =>
-              known(j, paths.slice(paths.length + k * size,
-                                   paths.length + (k + 1) * size))) };
-            const count = ran.filter(Boolean).length * length * BLOCK;
-            if (onProgress) onProgress({ attempts: 1, done: count,
-              T: Math.round(Math.max(1.05 * count, 0.7 * need)) });
+            const { paths, count } = data.ran, j = w.task.run;
+            const size = paths.length / (marks * count);
+            const last = paths.length - count * size;
+            ran[j] = { paths, count, ends: Array.from({ length: count }, (_, c) =>
+              known(j, paths.slice(last + c * size, last + (c + 1) * size))) };
+            const did = ran.filter(Boolean).length * length * BLOCK;
+            if (onProgress) onProgress({ attempts: 1, done: did,
+              T: Math.round(Math.max(1.05 * did, 0.7 * need)) });
           } else {
-            const e = w.task.mend, { path, state } = data.mended;
-            e.next = state ? known(e.j - 1, state) : ran[e.j - 1].ends[path];
+            w.task.mend.forEach((e, k) => {
+              const { path, state } = data.mended[k];
+              e.next = state ? known(e.j - 1, state) : ran[e.j - 1].ends[path];
+            });
           }
           w.task = null;
           work();
@@ -1764,11 +1772,14 @@
 
   // How the picture is looked at, which a copied link also carries. Not part
   // of what the picture is: the link in an exported file leaves it out.
-  const VIEW_KEYS = ["view", "arctic", "section", "histogram"];
+  const VIEW_KEYS = ["view", "arctic", "section", "histogram", "surface"];
   function viewPart() {
     const q = new URLSearchParams();
     if (viewMode.value !== "height") q.set("view", viewMode.value);
     if (arcticCheck.checked) q.set("arctic", "1");
+    if (surfaceCheck.checked)            // turn, tilt and relief
+      q.set("surface", [surface.turn, surface.tilt].map(Math.round) + "," +
+                       surfaceRelief.value);
     if (sectionCheck.checked)
       q.set("section", sectionLine.value + (sectionAt.disabled ? ""
                                             : `:${sectionAt.value}`));
@@ -1804,6 +1815,14 @@
     if (opt && !opt.disabled) viewMode.value = wanted;
     vertex6Legend.style.display = viewMode.value === "vertex6" ? "block" : "none";
     arcticCheck.checked = q.get("arctic") === "1";
+    const [turn, tilt, relief] = (q.get("surface") || "").split(",").map(Number);
+    surfaceCheck.checked = !surfaceCheck.disabled && turn >= 0 && turn <= 360 &&
+                           tilt >= 0 && tilt <= 88;
+    if (surfaceCheck.checked) {
+      Object.assign(surface, { turn, tilt, zoom: 1 });
+      if (relief > 0) surfaceRelief.value = relief;
+    }
+    surfaceCheck.dispatchEvent(new Event("change"));
     const [line, at] = (q.get("section") || "").split(":");
     if (averages && q.has("histogram")) {
       const of = document.getElementById("histogram-of");
@@ -2206,6 +2225,7 @@
 
   const probe = document.getElementById("hud-probe");
   function showProbe(e) {
+    if (surfaceOn()) { probe.textContent = ""; return; }
     const p = cssPos(e), f = lastFrame;
     const X = camera.x + p.x / camera.scale, Y = camera.y + p.y / camera.scale;
     const i = Math.floor(Y), j = Math.floor(X);
@@ -2225,8 +2245,123 @@
   canvas.addEventListener("pointerdown", showProbe);
   canvas.addEventListener("pointerleave", () => { probe.textContent = ""; });
 
+  // The arctic curve and the line of the cross section, over a picture that is
+  // drawn on `to` with a face `s` pixels wide.
+  function drawLines(to, n, s, cut) {
+    const curve = arcticShown(), wide = to === ctx ? dpr : s * n / 700;
+    if (curve) {
+      // Dark under light, to be seen on every colour map.
+      for (const [colour, width] of ARCTIC_STROKES) {
+        to.beginPath();
+        curve.forEach(([x, y], k) => to[k ? "lineTo" : "moveTo"](x * n, y * n));
+        to.closePath();
+        to.strokeStyle = colour;
+        to.lineWidth = width * wide / s;
+        to.lineJoin = "round";
+        to.stroke();
+      }
+    }
+    if (cut) {
+      const [i0, j0] = cut.at(0), [i1, j1] = cut.at(n);
+      for (const [colour, width] of [["#000000", 3.5], ["#ffffff", 1.3]]) {
+        to.beginPath();
+        to.moveTo(j0, i0);
+        to.lineTo(j1, i1);
+        to.strokeStyle = colour;
+        to.lineWidth = width * wide / s;
+        to.stroke();
+      }
+    }
+  }
+
+  // --- the picture as a surface (surface.js)
+
+  const surfaceCheck = document.getElementById("surface-check");
+  const surfaceRelief = document.getElementById("surface-relief");
+  const surfaceNote = document.getElementById("surface-note");
+  const FROM = { turn: 325, tilt: 50, zoom: 1 };
+  const surface = { ...FROM, gl: null, texture: document.createElement("canvas") };
+  function surfaceOn() {
+    return surfaceCheck.checked && viewMode.value !== "paths" && !!lastFrame;
+  }
+  // What stands up: the field that the colours show, or else the heights.
+  function surfaceField() {
+    const mode = viewMode.value, n = lastFrame.n;
+    if (mode === "fluct" && fluctFrame) return fluctFrame.get;
+    if (mode in AVERAGE_VIEWS && averages && mode !== "avg-c") {
+      const field = averages[AVERAGE_VIEWS[mode]];
+      return (i, j) => field[i * (n + 1) + j];
+    }
+    if (mode === "avg-c" && averages) {
+      const f = averages.cDensity, at = (i, j) =>
+        f[Math.min(n - 1, Math.max(0, i)) * n + Math.min(n - 1, Math.max(0, j))];
+      return (i, j) => (at(i, j) + at(i - 1, j) + at(i, j - 1) + at(i - 1, j - 1)) / 4;
+    }
+    const frame = lastFrame;
+    return (i, j) => frame.get(i, j);
+  }
+  function drawSurface(turned) {
+    const n = lastFrame.n;
+    if (!surface.gl) {
+      try {
+        surface.gl = new Surface();
+      } catch (e) {
+        surfaceCheck.checked = false;
+        surfaceCheck.disabled = true;
+        surfaceNote.textContent = `Not in this browser: ${e.message}.`;
+        return draw();
+      }
+    }
+    if (!turned) {
+      buildOffscreen(lastFrame, viewMode.value);
+      const t = surface.texture, k = Math.max(1, Math.ceil(1024 / n));
+      t.width = t.height = n * k;
+      const to = t.getContext("2d"), cut = section();
+      to.imageSmoothingEnabled = false;
+      to.setTransform(k, 0, 0, k, 0, 0);
+      to.drawImage(off, 0, 0, n, n);
+      drawLines(to, n, k, cut);
+      surface.gl.paint(t);
+      const frame = lastFrame;
+      surface.gl.shape(n, surfaceField(), (i, j) => faceInDomain(frame, i, j));
+      plotSection(cut);
+    }
+    const { width, height } = canvas;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = "#050607";
+    ctx.fillRect(0, 0, width, height);
+    ctx.drawImage(surface.gl.draw(width, height,
+      { ...surface, relief: Number(surfaceRelief.value) },
+      0.7 * surface.zoom * Math.min(width, height)), 0, 0);
+    canvas.style.touchAction = "none";
+    if (hudZoom) hudZoom.textContent =
+      `turned ${Math.round(surface.turn)}\u00b0, tilted ${Math.round(surface.tilt)}\u00b0`;
+  }
+  function turnSurface(by) {
+    if (by.turn) surface.turn = (((surface.turn + by.turn) % 360) + 360) % 360;
+    if (by.tilt) surface.tilt = Math.max(0, Math.min(88, surface.tilt + by.tilt));
+    if (by.zoom) surface.zoom = Math.max(0.3, Math.min(12, surface.zoom * by.zoom));
+    if (surface.gl) drawSurface(true);
+  }
+  surfaceCheck.addEventListener("change", () => {
+    document.getElementById("surface-box").style.display =
+      surfaceCheck.checked ? "" : "none";
+    if (!surfaceCheck.checked) applyZoomLabel();
+    draw();
+  });
+  surfaceRelief.addEventListener("input", () => turnSurface({}));
+
   function draw() {
     if (!lastFrame) return;
+    const drag = document.getElementById("hud-drag"), does = surfaceOn() ? "turn" : "pan";
+    if (drag.textContent !== does) {
+      drag.textContent = does;
+      applyZoomLabel();
+    }
+    if (surfaceOn()) {
+      try { drawSurface(); } catch (err) { dlog(`DRAW ERROR: ${err.message}`); }
+      return;
+    }
     try {
       const n = buildOffscreen(lastFrame, viewMode.value);
       ctx.imageSmoothingEnabled = viewMode.value === "height";
@@ -2239,32 +2374,8 @@
       ctx.setTransform(s, 0, 0, s, -camera.x * s, -camera.y * s);
       ctx.drawImage(off, 0, 0, n, n);
       if (viewMode.value === "paths") drawPaths(lastFrame, s);
-      const curve = arcticShown();
-      if (curve) {
-        // Dark under light, to be seen on every colour map.
-        for (const [colour, width] of ARCTIC_STROKES) {
-          ctx.beginPath();
-          curve.forEach(([x, y], k) =>
-            ctx[k ? "lineTo" : "moveTo"](x * n, y * n));
-          ctx.closePath();
-          ctx.strokeStyle = colour;
-          ctx.lineWidth = width * dpr / s;
-          ctx.lineJoin = "round";
-          ctx.stroke();
-        }
-      }
       const cut = section();
-      if (cut) {
-        const [i0, j0] = cut.at(0), [i1, j1] = cut.at(n);
-        for (const [colour, width] of [["#000000", 3.5], ["#ffffff", 1.3]]) {
-          ctx.beginPath();
-          ctx.moveTo(j0, i0);
-          ctx.lineTo(j1, i1);
-          ctx.strokeStyle = colour;
-          ctx.lineWidth = width * dpr / s;
-          ctx.stroke();
-        }
-      }
+      drawLines(ctx, n, s, cut);
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       plotSection(cut);
     } catch (err) {
@@ -2316,6 +2427,7 @@
   canvas.addEventListener("wheel", (e) => {
     try {
       e.preventDefault();
+      if (surfaceOn()) return turnSurface({ zoom: e.deltaY < 0 ? 1.1 : 1 / 1.1 });
       const p = cssPos(e);
       const worldX = camera.x + p.x / camera.scale;
       const worldY = camera.y + p.y / camera.scale;
@@ -2362,8 +2474,17 @@
 
   canvas.addEventListener("pointermove", (e) => {
     if (!pointers.has(e.pointerId)) return;
+    const was = pointers.get(e.pointerId);
+    const span = () => { const [a, b] = [...pointers.values()];
+                         return b ? Math.hypot(a.x - b.x, a.y - b.y) : 0; };
+    const apart = span();
     pointers.set(e.pointerId, cssPos(e));
     const [p, q] = [...pointers.values()];
+    if (surfaceOn()) {
+      const now = pointers.get(e.pointerId);
+      return turnSurface(q ? { zoom: apart > 0 ? span() / apart : 1 }
+        : { turn: (was.x - now.x) * 0.4, tilt: (was.y - now.y) * 0.4 });
+    }
     // One finger on the whole picture is scrolling the page.
     if (!q && e.pointerType === "touch" && fitted()) return;
     const mid = q ? { x: (p.x + q.x) / 2, y: (p.y + q.y) / 2 } : p;
@@ -2395,6 +2516,10 @@
       if (e.touches.length > 1 && e.cancelable) e.preventDefault();
     }, { passive: false });
   canvas.addEventListener("dblclick", () => {
+    if (surfaceOn()) {
+      Object.assign(surface, FROM);
+      return turnSurface({});
+    }
     fitCamera();
     draw();
   });

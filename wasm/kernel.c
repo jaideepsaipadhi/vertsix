@@ -126,8 +126,20 @@ EXPORT(vt_bits_run) int vt_bits_run(bits_t *z, const uint32_t *seed,
 #endif
     return z->chains == 1;
 }
-/* For Segment in static/exact-worker.js: after writing to chain 0. */
-EXPORT(vt_bits_single) void vt_bits_single(bits_t *z) { z->chains = 1; }
+/* For Segment in static/exact-worker.js: up to MOST_CHAINS at once, on the
+ * same random numbers. Where chain c is, or 0; */
+EXPORT(vt_bits_chain) uint32_t *vt_bits_chain(bits_t *z, int c) {
+    if (!z->chain[c]) z->chain[c] = calloc(z->cells, 4);
+    return z->chain[c];
+}
+/* chain c from heights; */
+EXPORT(vt_bits_put) void vt_bits_put(bits_t *z, int c, const double *H) {
+    bits_split(z, H, z->chain[c]);
+}
+/* and how many to run. */
+EXPORT(vt_bits_chains) void vt_bits_chains(bits_t *z, int count) {
+    z->chains = count;
+}
 /* For static/gpu-worker.js, which runs the sweeps elsewhere: where the arrays
  * are and what the weights came to. */
 EXPORT(vt_bits_look) void vt_bits_look(const bits_t *z, uint32_t *out) {

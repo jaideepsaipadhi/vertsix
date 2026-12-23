@@ -73,6 +73,8 @@ typedef uint32_t bv __attribute__((vector_size(BV_BYTES), aligned(4), may_alias)
 #endif
 #define PAD 16                  /* rows of slack on either side, any width */
 
+#define MOST_CHAINS 8
+
 typedef struct {
     i64 n, words, rows, stride; /* rows and stride count rows of one parity */
     i64 busy_words, busy_rows;  /* of those, the ones with sites inside the rim */
@@ -86,7 +88,7 @@ typedef struct {
     uint64_t rest[4];           /* and the 64 after them */
     int sure[4];                /* |q| = 1 */
     size_t cells;
-    uint32_t *chain[2], *free_;
+    uint32_t *chain[MOST_CHAINS], *free_;       /* two, unless asked for more */
     uint32_t *rng;              /* a, b, c for both parities of row */
     uint32_t count;             /* the generators' common counter */
     uint64_t key[2];
@@ -425,6 +427,11 @@ static inline uint32_t bits_words(const bits_t *z) {
  * generators when the sweep begins. */
 static void bits_some(bits_t *z, int t, uint32_t count, int rp, i64 r0, i64 r1) {
 #define GO(ch, k) bits_rows(z, ch, k, (uint32_t)t, count, rp, r0, r1)
+    if (z->chains > 2) {
+        const int all = z->chains;
+        if (z->coin) GO(all, 0); else if (z->same) GO(all, 1); else GO(all, 2);
+        return;
+    }
     if (z->chains == 2) {
         if (z->coin) GO(2, 0); else if (z->same) GO(2, 1); else GO(2, 2);
     } else {
@@ -458,7 +465,8 @@ static void bits_block(bits_t *z) {
 
 static void bits_close(bits_t *z) {
     if (!z) return;
-    free(z->chain[0]); free(z->chain[1]); free(z->free_); free(z->rng); free(z);
+    for (int c = 0; c < MOST_CHAINS; ++c) free(z->chain[c]);
+    free(z->free_); free(z->rng); free(z);
 }
 
 /* fixed: nonzero where a height may not move, besides the rim; or NULL. */
