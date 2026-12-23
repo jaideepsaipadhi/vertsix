@@ -7,6 +7,7 @@ Chrome or Chromium; without them the file is reported as skipped, visibly.
 import io
 import math
 import os
+import pathlib
 import re
 import shutil
 import sys
@@ -1576,3 +1577,81 @@ def test_saving_right_after_a_size_change(local_page):
     time.sleep(0.5)
     assert table(p.download("btn-save-heights")).shape == (31, 31)
     assert p.sample().startswith("exact sample")
+
+
+# --- examples, and links that carry the view ----------------------------------
+
+def example_links():
+    import html as H
+    text = (pathlib.Path(__file__).parent.parent
+            / "static" / "index.html").read_text()
+    box = text[text.index('<select id="examples"'):]
+    return [H.unescape(v) for v in re.findall(
+        r'<option value="(#[^"]+)"', box[:box.index("</select>")])]
+
+
+@pytest.mark.parametrize("k", range(len(example_links())))
+def test_every_example_opens(local_page, k):
+    from urllib.parse import parse_qs
+    p, link = local_page, example_links()[k]
+    want = {a: b[0] for a, b in parse_qs(link[1:]).items()}
+    said = "exact stochastic" if want["model"] == "stochastic" else "exact sample"
+    p.page.select_option("#examples", link)
+    wait_drawn(p, said)
+    p.page.wait_for_function(
+        "v => document.getElementById('viewmode').value === v",
+        arg=want["view"], timeout=5000)
+    assert p.page.is_checked("#arctic-check") == ("arctic" in want)
+    assert p.page.is_checked("#section-check") == ("section" in want)
+    assert p.value("n") == int(want["n"])
+    assert f"seed {want['seed']}" in p.text("shown-info")
+    assert "could not" not in p.text("exact-info")
+    assert "#v=2" in p.page.url                       # still names the picture
+    assert p.page.evaluate("document.getElementById('examples').value") == ""
+    if want.get("c1", "").startswith("1.414"):
+        assert "shuffling" in p.download("btn-save-types")   # really Delta = 0
+    # and it can be chosen a second time
+    before = p.download("btn-save-types")
+    p.page.select_option("#examples", link)
+    time.sleep(0.2)
+    wait_drawn(p, said)
+    assert p.download("btn-save-types") == before
+
+
+def test_a_copied_link_brings_the_view(local_page, browser):
+    p = local_page
+    average(p, 5)
+    p.page.select_option("#viewmode", "avg-mean")
+    p.click("arctic-check")
+    p.click("section-check")
+    p.page.select_option("#section-line", "column")
+    p.set("section-at", 25)
+    p.page.evaluate("""() => {
+        navigator.clipboard.writeText = () => Promise.reject(); }""")
+    p.click("btn-link")
+    time.sleep(0.2)
+    url = p.text("link-out")
+    q = opened(browser, url)
+    wait_drawn(q, "independent exact samples")
+    q.page.wait_for_function(
+        "document.getElementById('viewmode').value === 'avg-mean'")
+    assert q.page.is_checked("#arctic-check")
+    assert q.download("btn-section") == p.download("btn-section")
+    assert q.page.url == url
+    assert q.page.evaluate("document.querySelector('canvas').toDataURL()") \
+        == p.page.evaluate("document.querySelector('canvas').toDataURL()")
+    # drawing something else clears the address
+    q.page.select_option("#viewmode", "height")
+    q.set("seed", 8)
+    q.sample()
+    assert "#" not in q.page.url
+    q.page.close()
+
+
+def test_a_view_the_picture_does_not_have_is_passed_over(browser, base_url):
+    q = opened(browser, f"{base_url}#{GOOD}&view=avg-var&section=up:900")
+    wait_drawn(q, "exact sample")
+    time.sleep(0.3)
+    assert q.page.input_value("#viewmode") == "height"
+    assert q.page.is_checked("#section-check") and not q.errors
+    q.page.close()

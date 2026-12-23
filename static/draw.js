@@ -1367,7 +1367,7 @@
     updateShownNote();
     if (arcticCheck.checked) draw();       // it was drawn for the last picture
     // The address bar names the picture on screen or nothing at all.
-    if (location.hash.length > 1 && location.hash !== pictureHash() &&
+    if (location.hash.length > 1 && !namesPicture(location.hash) &&
         !openingLink)
       history.replaceState(null, "", location.pathname + location.search);
   }
@@ -1451,6 +1451,57 @@
     const hash = pictureHash();
     return hash && location.origin + location.pathname + hash;
   }
+
+  // How the picture is looked at, which a copied link also carries. Not part
+  // of what the picture is: the link in an exported file leaves it out.
+  const VIEW_KEYS = ["view", "arctic", "section"];
+  function viewPart() {
+    const q = new URLSearchParams();
+    if (viewMode.value !== "height") q.set("view", viewMode.value);
+    if (arcticCheck.checked) q.set("arctic", "1");
+    if (sectionCheck.checked)
+      q.set("section", sectionLine.value + (sectionAt.disabled ? ""
+                                            : `:${sectionAt.value}`));
+    return q.toString() ? "&" + q : "";
+  }
+
+  function namesPicture(hash) {
+    const q = new URLSearchParams(hash.slice(1));
+    for (const k of VIEW_KEYS) q.delete(k);
+    const own = pictureHash();
+    if (own === null) return false;
+    // Only coupling from the past and shuffling come in two versions.
+    if (!/coupling|shuffling/.test(shown.method) && q.has("v"))
+      q.set("v", new URLSearchParams(own.slice(1)).get("v"));
+    return "#" + q.toString() === own;
+  }
+
+  // Once the picture is there: some views exist only then. A link that says
+  // nothing about the view leaves it as it is, but for what drawing chooses.
+  function applyView(hash) {
+    const q = new URLSearchParams(hash.slice(1));
+    if (!VIEW_KEYS.some(k => q.has(k))) return;
+    const wanted = q.get("view") || "height";
+    const opt = [...viewMode.options].find(o => o.value === wanted);
+    if (opt && !opt.disabled) viewMode.value = wanted;
+    vertex6Legend.style.display = viewMode.value === "vertex6" ? "block" : "none";
+    arcticCheck.checked = q.get("arctic") === "1";
+    const [line, at] = (q.get("section") || "").split(":");
+    sectionCheck.checked = [...sectionLine.options].some(o => o.value === line);
+    if (sectionCheck.checked) {
+      sectionLine.value = line;
+      if (at >= 0 && at <= 100) sectionAt.value = at;
+    }
+    draw();
+  }
+
+  const examples = document.getElementById("examples");
+  examples.addEventListener("change", () => {
+    const link = examples.value;
+    examples.selectedIndex = 0;                  // so it can be chosen again
+    if (!link) return;
+    if (location.hash === link) openLink(); else location.hash = link;
+  });
 
   // Put a link's settings into the controls. Throws if any of them is missing
   // or out of range: a link that cannot be honoured exactly must not draw
@@ -1542,11 +1593,13 @@
       if (boundary.error) throw new Error(boundary.error);
       const el = document.getElementById(button);
       if (el.disabled) throw new Error("this browser cannot draw it here");
-      olderProgram = location.hash.startsWith("#v=1&");
+      const hash = location.hash;
+      olderProgram = hash.startsWith("#v=1&");
       el.click();
-      if (olderProgram) (async () => {       // for this picture only
-        while (exactInFlight) await new Promise(r => setTimeout(r, 5));
-        olderProgram = false;
+      (async () => {
+        while (exactInFlight || busy) await new Promise(r => setTimeout(r, 5));
+        olderProgram = false;                // it was for this picture only
+        if (namesPicture(hash)) applyView(hash);
       })();
     } catch (e) {
       olderProgram = false;
@@ -3366,7 +3419,8 @@
   });
 
   document.getElementById("btn-link").addEventListener("click", async () => {
-    const out = document.getElementById("link-out"), link = pictureLink();
+    const out = document.getElementById("link-out");
+    const link = pictureLink() && pictureLink() + viewPart();
     if (!link) {
       out.textContent = "Only an exact sample has a link. This picture is a " +
         "state of the live chain, which a seed alone does not fix.";

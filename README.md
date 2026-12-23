@@ -472,6 +472,11 @@ coupling from the past is offered up to 1024. "set Δ" scales c1 and c2 together
 to any Δ the other weights allow. An SVG of a raster view is made from the
 raster on the screen, as rectangles up to n = 512 and as an image above.
 
+**Examples.** The list at the top of the panel holds ordinary links, in
+`static/index.html`; a test opens each. "copy link" also carries the view, the
+arctic curve and the cross section (`view`, `arctic`, `section`), which are not
+part of the picture, so the links inside exported files leave them out.
+
 **Reading numbers.** The pointer shows the vertex type and nearest height, and
 after an average the c density, mean and standard deviation there, indexed as
 in the exported tables. "show a cross section" plots the height along a row, a
