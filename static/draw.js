@@ -1215,6 +1215,7 @@
     // Any other picture replaces the averages along with it.
     if (!record.average) setAverages(null);
     updateShownNote();
+    if (arcticCheck.checked) draw();       // it was drawn for the last picture
     // The address bar names the picture on screen or nothing at all.
     if (location.hash.length > 1 && location.hash !== pictureHash() &&
         !openingLink)
@@ -1538,6 +1539,26 @@
     return exportHeader(frame, "vertex types") + rows.join("\n") + "\n";
   }
 
+  // The limiting edge of the frozen corners, for the picture on screen: its
+  // weights, not the sliders'. Known for domain wall only.
+  const arcticCheck = document.getElementById("arctic-check");
+  const arcticNote = document.getElementById("arctic-note");
+  const ARCTIC_STROKES = [["#000000", 4], ["#ff4fd8", 1.8]];
+
+  function arcticShown() {
+    arcticNote.textContent = "";
+    if (!arcticCheck.checked || !shown) return null;
+    if (shown.model !== "dwbc") {
+      arcticNote.textContent = "known only for domain wall boundary conditions";
+      return null;
+    }
+    const curve = arcticCurve(shown.weights);
+    if (!curve)
+      arcticNote.textContent = "there is none at \u0394 \u2265 1";
+    return curve;
+  }
+  arcticCheck.addEventListener("change", () => draw());
+
   function draw() {
     if (!lastFrame) return;
     try {
@@ -1552,6 +1573,20 @@
       ctx.setTransform(s, 0, 0, s, -camera.x * s, -camera.y * s);
       ctx.drawImage(off, 0, 0, n, n);
       if (viewMode.value === "paths") drawPaths(lastFrame, s);
+      const curve = arcticShown();
+      if (curve) {
+        // Dark under light, to be seen on every colour map.
+        for (const [colour, width] of ARCTIC_STROKES) {
+          ctx.beginPath();
+          curve.forEach(([x, y], k) =>
+            ctx[k ? "lineTo" : "moveTo"](x * n, y * n));
+          ctx.closePath();
+          ctx.strokeStyle = colour;
+          ctx.lineWidth = width * dpr / s;
+          ctx.lineJoin = "round";
+          ctx.stroke();
+        }
+      }
       ctx.setTransform(1, 0, 0, 1, 0, 0);
     } catch (err) {
       dlog(`DRAW ERROR: ${err.message}`);
@@ -2967,6 +3002,14 @@
           rects += `<rect x="${j * cell}" y="${i * cell}" width="${cell}" height="${cell}" fill="${fill}"/>`;
         }
       }
+    }
+    const curve = arcticShown();
+    if (curve) {
+      const d = "M" + curve.map(([x, y]) =>
+        `${(x * size).toFixed(2)} ${(y * size).toFixed(2)}`).join("L") + "Z";
+      for (const [colour, width] of ARCTIC_STROKES)
+        rects += `<path d="${d}" fill="none" stroke="${colour}" ` +
+                 `stroke-width="${width * size / 900}" stroke-linejoin="round"/>`;
     }
     // Travels inside the file, so a figure can always be traced and redrawn.
     const about = [`vertsix.com, n = ${n}, view: ${viewMode.value}`,

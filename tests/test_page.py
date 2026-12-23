@@ -1187,3 +1187,44 @@ def test_a_helper_that_will_not_start_does_not_matter(
     p.sample()
     assert p.download("btn-save-heights") == text
     p.page.close()
+
+
+# --- the arctic curve ---------------------------------------------------------
+
+def test_the_arctic_curve_is_drawn_for_the_picture_not_the_sliders(local_page):
+    p = local_page
+    draw_exact(p)
+    plain = p.download("btn-save-svg")
+    canvas = "document.querySelector('canvas').toDataURL()"
+    before = p.page.evaluate(canvas)
+    p.click("arctic-check")
+    assert p.page.evaluate(canvas) != before
+    svg = p.download("btn-save-svg")
+    assert "Z\" fill=\"none\"" in svg and svg.count("<path") == 2
+    assert plain.count("<path") == 0
+    path = re.search(r'<path d="([^"]+)"', svg).group(1)
+    p.set("c1-weight", 1.2)                # moves the slider, not the picture
+    assert re.search(r'<path d="([^"]+)"',
+                     p.download("btn-save-svg")).group(1) == path
+    p.sample()
+    assert re.search(r'<path d="([^"]+)"',
+                     p.download("btn-save-svg")).group(1) != path
+    p.click("arctic-check")
+    assert "<path" not in p.download("btn-save-svg")
+
+
+def test_the_arctic_curve_says_where_it_is_not_known(local_page):
+    p = local_page
+    p.size(20)
+    p.click("arctic-check")
+    assert p.text("arctic-note") == ""
+    with_boundary(p, "steps")
+    assert "domain wall" in p.text("arctic-note")
+    assert "<path" not in p.download("btn-save-svg")
+    p.page.select_option("#model", "dwbc")
+    p.set("a1-weight", 3)
+    p.set("c1-weight", 1)
+    p.click("btn-init")
+    assert "none at" in p.text("arctic-note")
+    stochastic(p)
+    assert "domain wall" in p.text("arctic-note")

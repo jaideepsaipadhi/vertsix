@@ -97,6 +97,11 @@
               <option value="avg-mean" disabled hidden>average: mean height</option>
               <option value="avg-var" disabled hidden>average: height variance</option>
             </select>
+            <div style="display:flex;align-items:center;gap:0.5em;margin-top:0.5em;">
+              <input type="checkbox" id="arctic-check" style="width:auto;" />
+              <label for="arctic-check" style="margin:0;display:inline;" title="Where the frozen corners end in the limit of large n, for domain wall boundary conditions: Colomo and Pronko, arXiv:0907.1264, and with Zinn-Justin, arXiv:1001.2189. At finite n the edge wanders about it. Below &Delta; = &minus;1 there is a second, inner curve, which is not drawn.">show the arctic curve</label>
+            </div>
+            <span id="arctic-note" class="note"></span>
           </div>
           <div id="vertex6-legend" style="display:none;font-family:var(--mono);font-size:0.78em;line-height:2.1;margin-top:0.4em;">
             <div><input type="color" id="color-a1" value="#e85c5c" style="vertical-align:middle;margin-right:0.5em;width:1.6em;height:1.6em;border:none;background:none;padding:0;cursor:pointer;"/>a<sub>1</sub> (empty vertex)</div>
@@ -404,7 +409,8 @@
   });
 </script>
 <script src="sixvertex.js?v=3"></script>
+<script src="arctic.js?v=1"></script>
 <script src="exact-worker.js?v=6"></script>
-  <script src="draw.js?v=78"></script>
+  <script src="draw.js?v=79"></script>
 </body>
 </html>

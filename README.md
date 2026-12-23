@@ -335,6 +335,15 @@ vertex at a time and draws n = 20 in under 2 s, for any fixed boundary. Up to
 n = 14 its samples are those of `sixvertex/exact.py`. Past that they are
 checked against the determinant's mean at n = 16, Delta = 0.875.
 
+**The arctic curve.** "show the arctic curve" draws the limiting edge of the
+frozen corners over any view, for domain wall and Delta < 1: Colomo and Pronko
+(arXiv:0907.1264, eq. 6.16) for Delta >= -1, and with Zinn-Justin
+(arXiv:1001.2189, eq. 4.11) below. Their derivation rests on a hypothesis they
+support but do not prove. `tests/test_arctic.py` checks it against their closed
+forms at Delta = 1/2, 0 and -1, and against samples at n = 60 for six sets of
+weights: the corners outside are frozen and the inside is not, beyond a margin
+of 2 n^(1/3) sites. The inner curve below Delta = -1 is not drawn.
+
 **Links.** "copy link to this picture" gives an address that draws the same
 picture again: model, size, weights, boundary or domain, seed, and whether it
 was a sample, an average or a fluctuation field. Every text and SVG export
