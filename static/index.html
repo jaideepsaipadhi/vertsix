@@ -252,10 +252,11 @@
           <div class="field">
             <label for="average-count">samples to average</label>
             <input type="number" id="average-count" min="2" max="10000" step="1" value="200" />
-            <div style="display:flex;align-items:center;gap:0.5em;margin-top:0.5em;">
-              <input type="checkbox" id="average-approx" style="width:auto;" />
-              <label for="average-approx" style="margin:0;display:inline;" title="Average over fast approximate samples instead, which are NOT exact. Worth it from n = 150 or so, and it also does &Delta; from 1/2 to 0.9.">of approximate samples</label>
-            </div>
+            <select id="average-kind" aria-label="kind of samples to average" style="margin-top:0.5em" title="In runs: each run begins at an exact sample and goes on by moves that keep the law, so every sample in it is exactly distributed, but not independent of the others in its run. Many times faster at large n; errors are worked out from the runs. Approximate: NOT exact, and for &Delta; from 1/2 to 0.9 too.">
+              <option value="exact" selected>exact, independent</option>
+              <option value="runs">exact, in runs (faster)</option>
+              <option value="grown">approximate</option>
+            </select>
           </div>
           <div class="stack">
             <button id="btn-average" class="exact" title="Draw many independent exact samples in this browser and show the density of c vertices, the mean height and its variance. Stopping discards the run: CFTP is slower for some samples than for others, so the ones that finish first are not a fair selection.">average over samples</button>
@@ -488,7 +489,7 @@
 <script src="arctic.js?v=1"></script>
 <script src="tracy-widom.js?v=1"></script>
 <script src="surface.js?v=1"></script>
-<script src="exact-worker.js?v=18"></script>
-  <script src="draw.js?v=103"></script>
+<script src="exact-worker.js?v=19"></script>
+  <script src="draw.js?v=104"></script>
 </body>
 </html>

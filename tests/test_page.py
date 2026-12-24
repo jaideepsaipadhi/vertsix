@@ -2254,13 +2254,19 @@ def test_no_gue_corners_without_domain_walls(local_page):
     assert not p.page.is_visible("#btn-avg-lines")
 
 
+def kind_off(p, kind):
+    return p.page.evaluate(
+        "k => document.querySelector(`#average-kind [value=${k}]`).disabled", kind)
+
+
 def test_averages_of_approximate_samples(local_page, browser):
     from sixvertex import grown_sample
     p = local_page
     p.set("c1-weight", .7)                           # Delta = 0.755: only these
     p.size(40)
-    assert p.disabled("btn-average") and not p.disabled("average-approx")
-    p.page.check("#average-approx")
+    assert p.disabled("btn-average") and not kind_off(p, "grown")
+    assert kind_off(p, "runs")
+    p.page.select_option("#average-kind", "grown")
     assert not p.disabled("btn-average")
     p.set("seed", 5)
     p.set("average-count", 12)
@@ -2288,16 +2294,16 @@ def test_averages_of_approximate_samples(local_page, browser):
     # and a link to exact ones unticks it
     q.page.evaluate("h => { location.hash = h; }", "#" + GOOD + "&average=5")
     wait_drawn(q, "5 independent exact samples")
-    assert not q.page.is_checked("#average-approx")
+    assert q.page.input_value("#average-kind") == "exact"
     assert not q.errors
     q.page.close()
 
 
 def test_a_ticked_box_does_nothing_where_it_does_not_apply(local_page):
     p = local_page
-    p.page.check("#average-approx")
+    p.page.select_option("#average-kind", "grown")
     average_stochastic(p, 5)
-    assert p.page.is_disabled("#average-approx")
+    assert kind_off(p, "grown") and kind_off(p, "runs")
 
 
 def wait_growth(p, timeout=60):
@@ -2359,7 +2365,7 @@ def test_growth_with_n(local_page):
 
 def test_growth_stops_and_leaves_the_average(local_page):
     p = local_page
-    p.page.check("#average-approx")
+    p.page.select_option("#average-kind", "grown")
     p.set("seed", 1)
     p.size(200)
     p.set("average-count", 10)
@@ -2413,3 +2419,103 @@ def test_a_link_in_another_order_with_growth(browser, base_url):
     assert q.text("link-out").endswith("&view=avg-var&histogram=edge&growth=1")
     assert not q.errors
     q.page.close()
+
+
+def test_averages_in_runs(local_page, browser):
+    """Everything recomputed from the package's runs with the seeds given."""
+    from sixvertex import exact_run
+    p = local_page
+    p.set("c1-weight", 2)
+    p.set("seed", 5)
+    p.size(24)
+    p.set("average-count", 70)
+    p.page.select_option("#average-kind", "runs")
+    p.click("btn-average")
+    p.wait_text("exact-info", "70 exact samples in 12 runs", timeout=60)
+    said = p.text("exact-info")
+    assert "70 exact samples in 12 runs" in p.text("shown-info")
+    stats = p.download("btn-avg-samples")
+    assert "not independent" in stats and "rows 6 at a time are a run" in stats
+    assert "independent exact samples" not in stats
+    seeds = re.search(r"^# seeds: (.*)$", stats, re.M).group(1).split()
+    assert len(seeds) == 12
+    w = dict(a1=1, a2=1, b1=1, b2=1, c1=2, c2=2)
+    A = [exact_run(24, w, min(6, 70 - 6 * r), int(s)) for r, s in enumerate(seeds)]
+    H = np.concatenate(A).astype(int)
+    assert (saved_array(p) == H).all()
+    assert np.allclose(table(p.download("btn-avg-mean")), H.mean(0), atol=1e-12)
+    # over pairs in different runs, written out
+    run = np.arange(70) // 6
+    apart = (run[:, None] != run).astype(float)
+    X = H.reshape(70, -1).astype(float)
+    cross = np.einsum("ik,ij,jk->k", X, apart, X) / apart.sum()
+    want = (X ** 2).mean(0) - cross
+    assert np.allclose(table(p.download("btn-avg-var")).ravel(), want, atol=1e-8)
+    rows = table(stats)
+    c = rows[:, 4] + rows[:, 5]
+    assert (c == [(types_of(h) >= 5).sum() for h in H]).all()
+    left = np.array([c[run != r].mean() for r in range(12)])
+    error = (11 / 12 * ((left - left.mean()) ** 2).sum()) ** .5
+    assert f"{c.mean():.2f} \u00b1 {error:.2f}" in said
+    p.page.select_option("#histogram-of", "line2")
+    T = table(p.download("btn-avg-lines"))
+    at = np.concatenate([x for h in H for x in lines_of(h, 2)])
+    assert (T[:, 2] == np.bincount(at, minlength=25)[1:]).all()
+    v = [np.concatenate([x for h in H[run == r] for x in lines_of(h, 2)])
+         for r in range(12)]
+    left = np.array([np.concatenate(v[:r] + v[r + 1:]).mean() for r in range(12)])
+    error = (11 / 12 * ((left - left.mean()) ** 2).sum()) ** .5
+    n_eff = int(re.search(r"worth about (\d+)", p.text("histogram-note")).group(1))
+    assert abs(n_eff / (at.std() / error) ** 2 - 1) < .06
+    # the link
+    p.page.evaluate("() => { navigator.clipboard.writeText = "
+                    "() => Promise.reject(); }")
+    p.click("btn-link")
+    time.sleep(.2)
+    assert "&average=70&draw=runs" in p.text("link-out")
+    q = opened(browser, p.text("link-out"))
+    wait_drawn(q, "in 12 runs")
+    assert q.download("btn-avg-var") == p.download("btn-avg-var")
+    # and how it grows, in runs as well
+    q.click("btn-growth")
+    wait_growth(q)
+    q.page.select_option("#histogram-of", "line1")
+    assert re.search(r"power 0\.\d+ \u00b1 0\.\d+", q.text("growth-note"))
+    assert not q.errors
+    q.page.close()
+
+
+@pytest.mark.parametrize("cores", [1, 7])
+def test_runs_do_not_depend_on_the_cores(browser, base_url, cores):
+    import hashlib
+    q = browser.new_page()
+    pretend = f"Object.defineProperty(navigator, 'hardwareConcurrency', " \
+              f"{{ get: () => {cores} }})"
+    q.add_init_script(pretend)
+    q.goto(f"{base_url}#{GOOD}&average=60&draw=runs")
+    q = Page(q)
+    wait_drawn(q, "60 exact samples in 12 runs")
+    got = [q.download(f"btn-avg-{x}") for x in ("mean", "var", "samples", "lines")]
+    got = hashlib.sha256("".join(got).encode()).hexdigest()
+    seen = test_runs_do_not_depend_on_the_cores.__dict__.setdefault("seen", got)
+    assert seen == got
+    q.page.close()
+
+
+def test_where_there_are_runs(local_page):
+    p = local_page
+    assert not kind_off(p, "runs")
+    p.click("btn-delta0")                          # shuffled, which is faster
+    assert kind_off(p, "runs") and not kind_off(p, "grown")
+    p.set("c1-weight", 1.5)
+    assert not kind_off(p, "runs")
+    for model in ("boundary", "domain", "stochastic"):
+        p.page.select_option("#model", model)
+        time.sleep(.3)
+        assert kind_off(p, "runs"), model
+    p.page.select_option("#model", "dwbc")
+    p.page.select_option("#average-kind", "runs")
+    p.set("average-count", 2)
+    p.size(12)
+    p.click("btn-average")
+    p.wait_text("exact-info", "2 exact samples in 2 runs", timeout=60)

@@ -778,6 +778,29 @@ function drawGrown(x, { n, w, seed }, progress) {
              x.memory.buffer, x.vt_grow_heights(s), (n + 1) * (n + 1))),
            info: { method: "grown", seed: Number(normaliseSeed(seed)) } };
 }
+
+// Many exact samples from one (sixvertex/runs.py, _loops.c): the first by the
+// method of the job, each other some steps on from the one before, which keep
+// the law. Yields { H }, the first with its info.
+const runSteps = n => Math.max(1, Math.floor(n * Math.cbrt(n) / 192 + 0.5));
+function* drawRun(x, job, seed, count) {
+  const { n, w } = job, N = (n + 1) * (n + 1);
+  const first = draw(x, { ...job, seed });
+  yield first;
+  if (count === 1) return;
+  x.vt_reset();
+  const words = seedWords(normaliseSeed(seed));
+  const sd = need(x.vt_alloc(4 * words.length)), at = need(x.vt_alloc(4 * N));
+  new Uint32Array(x.memory.buffer, sd, words.length).set(words);
+  new Int32Array(x.memory.buffer, at, N).set(first.H);
+  const s = need(x.vt_run_open(at, n, w.a1 * w.a2, w.b1 * w.b2, w.c1 * w.c2,
+                               sd, words.length));
+  for (let k = 1; k < count; k++) {
+    const from = x.vt_run_go(s, runSteps(n));
+    yield { H: Int16Array.from(new Int32Array(x.memory.buffer, from, N)) };
+  }
+}
+
 function canGrow(w) {
   const A = w.a1 * w.a2, B = w.b1 * w.b2, C = w.c1 * w.c2;
   const a = Math.sqrt(A), b = Math.sqrt(B), c = Math.sqrt(C);
@@ -816,18 +839,46 @@ class Tally {
   // Returns the sample, and its row of the per-sample table: vertices of each
   // type, height at the centre, frozen stretch, height at the far corner.
   add(seed) {
+    const got = draw(this.x, { ...this.job, seed });
+    return { got, row: this.record(got.H) };
+  }
+
+  // The samples of one run, and where its lines go down. The sums over a run,
+  // squared, are added up as well: the variance needs them (setAverages).
+  run(seed, count, tell) {
+    const { n } = this.job, N = (n + 1) * (n + 1), rows = [];
+    const before = this.view(Float64Array, this.sum, N).slice();
+    const lines = this.lines.slice();
+    let first = null, told = performance.now(), quiet = 0;
+    for (const got of drawRun(this.x, this.job, seed, count)) {
+      first = first || got;
+      rows.push(this.record(got.H));
+      quiet++;
+      if (performance.now() - told > 100) {
+        tell(quiet);
+        quiet = 0;
+        told = performance.now();
+      }
+    }
+    tell(quiet);
+    if (!this.runSq) this.runSq = new Float64Array(N);
+    const sum = this.view(Float64Array, this.sum, N);
+    for (let k = 0; k < N; k++) this.runSq[k] += (sum[k] - before[k]) ** 2;
+    return { first, rows, lines: this.lines.map((v, k) => v - lines[k]) };
+  }
+
+  record(H) {
     const { n, method, region, edge } = this.job, size = n + 1;
     const stochastic = method === "stochastic";
-    const got = draw(this.x, { ...this.job, seed }), H = got.H;
     this.view(Int16Array, this.H, size * size).set(H);
     if (this.lines) countLines(H, n, this.lines);
     this.x.vt_tally(this.H, n, stochastic ? 1 : 0, this.cells, this.sum,
                     this.sumSq, this.cAt, this.types);
-    return { got, row: [
+    return [
       ...this.view(Int32Array, this.types, 6),
       this.centre ? H[(n >> 1) * size + (n >> 1)] : NaN,
       stochastic || region || edge ? NaN : frozenDiagonal(H, n),
-      stochastic ? H[n] : NaN] };
+      stochastic ? H[n] : NaN];
   }
 
   close() {
@@ -835,7 +886,8 @@ class Tally {
     const out = { sum: this.view(Float64Array, this.sum, N).slice(),
                   sumSq: this.view(Float64Array, this.sumSq, N).slice(),
                   cAt: this.view(Int32Array, this.cAt, n * n).slice(),
-                  lines: this.lines || new Float64Array(0) };
+                  lines: this.lines || new Float64Array(0),
+                  runSq: this.runSq || new Float64Array(0) };
     this.x.vt_keep(0);
     return out;
   }
@@ -923,6 +975,20 @@ if (typeof self !== "undefined" && typeof window === "undefined") {
           if (e.data.from + k === 0) first = got;
         });
         self.postMessage({ added: rows, first });
+        return;
+      }
+      if (e.data.tally === "run") {
+        const { seed, count, from } = e.data;
+        const got = tally.run(seed, count, some => self.postMessage({ some }));
+        self.postMessage({ added: got.rows, lines: got.lines,
+                           first: from === 0 ? got.first : undefined });
+        return;
+      }
+      if (e.data.run) {                 // the samples themselves
+        const { seed, count } = e.data.run;
+        let at = 0;
+        for (const got of drawRun(exports, e.data, seed, count))
+          self.postMessage({ done: got, at: at++, more: at < count });
         return;
       }
       if (e.data.tally === "close") {

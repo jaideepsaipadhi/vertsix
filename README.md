@@ -627,11 +627,31 @@ power is still on its way to its limit, more so for lines further in (0.531 for
 line 5). With domain walls the centre is fitted as a variance against log n. A
 link carries it as `growth=1`.
 
-**Averages of approximate samples.** With "of approximate samples" ticked, an
+**Exact samples in runs.** An average of independent exact samples begins a new
+coupling from the past for each. But the loop moves of the approximate sampler,
+and single flips, keep the law. Begun at an exact sample they lead to others that
+have exactly the right law too, for a few steps each: so "exact, in runs" draws a
+run of up to 50 samples from each exact one, some n^(4/3) sweeps apart (at least
+12 runs, if there are 12 samples). 1000 samples at n = 100, Δ = -1 take 3.3 s
+instead of 70 s in one worker; one more sample at n = 128 takes 1.8 ms and not
+48 ms. `exact_run` in Python draws the same runs.
+
+The samples of one run are not independent, and the page does not treat them as if
+they were. Errors are found by leaving out one run at a time, and it says how many
+independent samples they are worth for the mean of what is shown: for the case
+above some 590 for the number of c vertices, 500 for the frozen edge, 320 for the
+height at the centre, which forgets slowest. Means are unbiased as always; for the
+variance the square of the mean is taken from pairs of samples in different runs
+only, so that it is unbiased too. It is not offered at Δ = 0, where shuffling a new
+sample is faster. `tests/test_runs.py` compares three samples of each of 15,000
+runs with the 42 configurations at n = 4, and looks for any drift in twenty steps
+from 2500 exact samples at n = 40.
+
+**Averages of approximate samples.** With "approximate" chosen instead, an
 average is over samples of the kind above, which are not exact, and it says so
-everywhere. For n = 256 or more, where exact samples take long, it is the way to
-see a variance; and it does Δ from 1/2 to 0.9, where there are no exact ones. The
-systematic errors listed above do not average away.
+everywhere. It is for Δ from 1/2 to 0.9, where there are no exact ones, and for n
+so large that not even a dozen exact samples can be had. The systematic errors
+listed above do not average away.
 
 **Examples.** The list at the top of the panel holds ordinary links, in
 `static/index.html`; a test opens each. "copy link" also carries the view, the

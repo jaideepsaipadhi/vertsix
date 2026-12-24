@@ -27,6 +27,9 @@ def _configure(lib):
     d, i = ctypes.c_double, ctypes.c_int
     lib.sixvertex_grown_sample.restype = i
     lib.sixvertex_grown_sample.argtypes = [i, d, d, d, U, i, D]
+    lib.sixvertex_onwards.restype = i
+    lib.sixvertex_onwards.argtypes = [
+        ctypes.POINTER(ctypes.c_int32), i, i, i, d, d, d, U, i]
     lib.sixvertex_loops.restype = i
     lib.sixvertex_loops.argtypes = [
         ctypes.POINTER(ctypes.c_int32), i, d, d, d, U, i, i]

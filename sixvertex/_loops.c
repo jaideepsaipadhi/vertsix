@@ -76,14 +76,16 @@ static inline void loops_join(int32_t *up, int32_t x, int32_t y) {
     if (x < y) up[y] = x; else up[x] = y;
 }
 
-/* p <= 1 as a number of 2^32ths, less one, so that r <= at has chance p;
- * never set if p is 0 */
-typedef struct { uint32_t at, ever; } loops_level;
+/* A chance p, as 32 bits and the 64 after them: r < lim, or r = lim and 64 more
+ * bits < rest; or p = 1. */
+typedef struct { uint32_t lim, sure; u64 rest; } loops_level;
 static loops_level loops_chance(double p) {
-    loops_level v = {0, 0};
-    if (p * 4294967296.0 < 1.0) return v;
-    v.ever = 0xffffffffu;
-    v.at = p >= 1.0 ? 0xffffffffu : (uint32_t)(p * 4294967296.0) - 1u;
+    loops_level v = {0, 0, 0};
+    if (p >= 1.0) { v.sure = 0xffffffffu; return v; }
+    if (!(p > 0.0)) return v;
+    const double x = p * 4294967296.0;
+    v.lim = (uint32_t)x;
+    v.rest = (u64)((x - v.lim) * 18446744073709551616.0);
     return v;
 }
 
@@ -137,6 +139,25 @@ static int loops_room_get(loops_room *r, int n) {
     return r->up && r->over && r->pair && r->turn;
 }
 
+/* Where the 32 bits of r are just those of the chance in question, the next 64
+ * say whether it is below; then make it so. Once in 2^32. */
+static __attribute__((noinline))
+void loops_settled(loops_many *g, const loops_law *w, uint32_t fall,
+                   uint32_t rise, uint32_t *r) {
+    uint32_t hi[LANES], lo[LANES];
+    loops_draws(g, hi);
+    loops_draws(g, lo);
+    for (int l = 0; l < LANES; ++l) {
+        const int f = (fall >> l) & 1, e = (rise >> l) & 1;
+        const loops_level *v = !f ? &w->pa : !e ? &w->qb
+                             : r[l] == w->pc.lim ? &w->pc : &w->qc;
+        /* a chance below 2^-32, which only weights at the very edge of what
+         * this can do have, is taken for 0 */
+        if (!v->sure && v->lim && r[l] == v->lim &&
+            (((u64)hi[l] << 32) | lo[l]) < v->rest) --r[l];
+    }
+}
+
 /* One step on the rows of bits X, for n + 1 rows of loops_words(n). */
 static void loops_step(u64 *X, int n, const loops_law *law, loops_many *g,
                        const loops_room *room) {
@@ -160,12 +181,17 @@ static void loops_step(u64 *X, int n, const loops_law *law, loops_many *g,
             const uint32_t rise = (uint32_t)(~(t1 ^ u[v]) >> b);
             uint32_t r[LANES], P[LANES], Q[LANES], J[LANES];
             loops_draws(g, r);
+            uint32_t close = 0;
+            for (int l = 0; l < LANES; ++l)
+                close |= (r[l] == w.pc.lim) | (r[l] == w.qc.lim)
+                       | (r[l] == w.pa.lim) | (r[l] == w.qb.lim);
+            if (__builtin_expect(close, 0)) loops_settled(g, &w, fall, rise, r);
             for (int l = 0; l < LANES; ++l) {
                 const uint32_t f = -((fall >> l) & 1), e = -((rise >> l) & 1);
-                const uint32_t pc = -(uint32_t)(r[l] <= w.pc.at) & w.pc.ever;
-                const uint32_t qc = -(uint32_t)(r[l] <= w.qc.at) & w.qc.ever;
-                const uint32_t pa = -(uint32_t)(r[l] <= w.pa.at) & w.pa.ever;
-                const uint32_t qb = -(uint32_t)(r[l] <= w.qb.at) & w.qb.ever;
+                const uint32_t pc = -(uint32_t)(r[l] < w.pc.lim) | w.pc.sure;
+                const uint32_t qc = -(uint32_t)(r[l] < w.qc.lim) | w.qc.sure;
+                const uint32_t pa = -(uint32_t)(r[l] < w.pa.lim) | w.pa.sure;
+                const uint32_t qb = -(uint32_t)(r[l] < w.qb.lim) | w.qb.sure;
                 P[l] = e & ((f & pc) | (~f & pa));
                 Q[l] = f & ((e & qc & ~pc) | (~e & qb));
                 J[l] = P[l] | (e & f & ~pc & ~qc);
@@ -258,7 +284,7 @@ static inline u64 loops_spread(u64 x) {
  * tiles marked in `only`, if there are any. */
 static void loops_flips(bits_t *z, u64 *X, int n, int every, int edge,
                         const uint8_t *only, const uint32_t *seed,
-                        int seed_words, i64 block) {
+                        int seed_words, i64 block, uint32_t purpose) {
     const int W = loops_words(n);
     uint32_t *to = z->chain[0];
     for (int i = 0; i <= n; ++i)
@@ -267,11 +293,11 @@ static void loops_flips(bits_t *z, u64 *X, int n, int every, int edge,
             to[bits_at(z, i & 1, 0, w) + (i >> 1)] = (uint32_t)loops_even(x);
             to[bits_at(z, i & 1, 1, w) + (i >> 1)] = (uint32_t)loops_even(x >> 1);
         }
-    bits_seed(z, seed, seed_words, block, FOR_GROWING);
+    bits_seed(z, seed, seed_words, block, purpose);
     bits_sweeps(z, 0, every);
     z->only = only;
     for (int k = 0; k < edge; ++k) {
-        bits_seed(z, seed, seed_words, block + 1 + k, FOR_GROWING);
+        bits_seed(z, seed, seed_words, block + 1 + k, purpose);
         bits_sweeps(z, 0, BLOCK);
     }
     z->only = NULL;
@@ -458,7 +484,7 @@ static int loops_begin(loops_t *s) {
         const i64 blocks = 20 * (i64)n * n / BLOCK + 1;
         for (i64 b = 0; b < blocks; ++b) {
             loops_flips(s->z, s->X, n, BLOCK, 0, NULL, s->seed, s->seed_words,
-                        (i64)(1u << 30) + b);
+                        (i64)(1u << 30) + b, FOR_GROWING);
         }
     } else loops_rows(s);
     s->g = loops_seed(s->seed, s->seed_words, (uint32_t)s->level);
@@ -590,7 +616,8 @@ static int loops_go(loops_t *s) {
     const int n = s->size[s->level];
     loops_step(s->X, n, &s->law, &s->g, &s->room);
     loops_flips(s->z, s->X, n, s->edge ? LOOPS_INSIDE : BLOCK, s->edge, s->only,
-                s->seed, s->seed_words, ((i64)s->level << 25) + ((i64)s->step << 10));
+                s->seed, s->seed_words, ((i64)s->level << 25) + ((i64)s->step << 10),
+                FOR_GROWING);
     ++s->step;
     if (s->level ? 2 * s->step > s->steps : s->step == s->steps) loops_heights(s);
     if (s->level && 2 * s->step > s->steps) {
@@ -646,4 +673,82 @@ int sixvertex_loops(int32_t *H, int n, double a, double b, double c,
     }
     loops_room_free(&room); free(X);
     return ok ? 0 : -2;
+}
+
+/* MORE SAMPLES FROM AN EXACT ONE. Both moves, loops and single flips, keep the
+ * law. So from an exact sample they lead to others with exactly the same law,
+ * each of which costs a few steps and not a coupling from the past. They are
+ * not independent of one another. A step here is one of loops and
+ * 3 BLOCK sweeps of flips. */
+#define FOR_RUNNING 0x72756e6eu
+typedef struct {
+    int n, seed_words, step;
+    loops_law law;
+    const uint32_t *seed;
+    int32_t *H;
+    u64 *X;
+    loops_room room;
+    bits_t *z;
+    loops_many g;
+} loops_run;
+
+static void loops_run_close(loops_run *s) {
+    if (!s) return;
+    bits_close(s->z);
+    loops_room_free(&s->room);
+    free(s->H); free(s->X); free(s);
+}
+
+/* From heights H, whose rim stays; NULL if out of memory or the weights are
+ * not ones for this. */
+static loops_run *loops_run_open(const int32_t *H, int n, double aa, double bb,
+                                 double cc, const uint32_t *seed, int seed_words) {
+    loops_law law;
+    if (n < 2 || n > 8192 || !loops_weights(&law, __builtin_sqrt(aa),
+                                            __builtin_sqrt(bb), __builtin_sqrt(cc)))
+        return NULL;
+    loops_run *s = calloc(1, sizeof *s);
+    if (!s) return NULL;
+    const size_t m = (size_t)n + 1;
+    s->n = n; s->law = law; s->seed = seed; s->seed_words = seed_words;
+    s->H = malloc(m * m * 4);
+    s->X = malloc(m * loops_words(n) * 8);
+    s->z = bits_open(n, aa, bb, cc, NULL);
+    if (!loops_room_get(&s->room, n) || !s->H || !s->X || !s->z) {
+        loops_run_close(s);
+        return NULL;
+    }
+    s->z->chains = 1;
+    s->z->parity = H[0] & 1;
+    memcpy(s->H, H, m * m * 4);
+    for (size_t i = 0; i < m; ++i) loops_pack(H + i * m, n, s->X + i * loops_words(n));
+    s->g = loops_seed(seed, seed_words, 0xfffffffeu);
+    return s;
+}
+static void loops_run_go(loops_run *s, int steps) {
+    const int n = s->n;
+    for (int k = 0; k < steps; ++k, ++s->step) {
+        loops_step(s->X, n, &s->law, &s->g, &s->room);
+        loops_flips(s->z, s->X, n, BLOCK, 2, NULL, s->seed, s->seed_words,
+                    4 * (i64)s->step, FOR_RUNNING);
+    }
+    for (int i = 0; i <= n; ++i)
+        loops_unpack(s->X + (size_t)i * loops_words(n), n, s->H + (size_t)i * (n + 1));
+}
+
+/* out[0] is a sample; fills out[1], ..., out[count - 1], each `steps` steps on
+ * from the one before. 0, -1 for weights it cannot do, or -2. */
+int sixvertex_onwards(int32_t *out, int count, int steps, int n, double aa, double bb,
+                  double cc, const uint32_t *seed, int seed_words) {
+    if (!loops_weights(&(loops_law){0}, __builtin_sqrt(aa), __builtin_sqrt(bb),
+                       __builtin_sqrt(cc))) return -1;
+    loops_run *s = loops_run_open(out, n, aa, bb, cc, seed, seed_words);
+    if (!s) return -2;
+    const size_t all = (size_t)(n + 1) * (n + 1);
+    for (int k = 1; k < count; ++k) {
+        loops_run_go(s, steps);
+        memcpy(out + k * all, s->H, all * 4);
+    }
+    loops_run_close(s);
+    return 0;
 }

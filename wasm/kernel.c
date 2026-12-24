@@ -195,6 +195,17 @@ EXPORT(vt_grow_go) int vt_grow_go(loops_t *s) { return loops_go(s); }
 EXPORT(vt_grow_share) double vt_grow_share(const loops_t *s) { return loops_share(s); }
 EXPORT(vt_grow_heights) const int32_t *vt_grow_heights(const loops_t *s) { return s->H; }
 
+/* More samples from an exact one: heights as int32, in and out. */
+EXPORT(vt_run_open) loops_run *vt_run_open(const int32_t *H, int n, double aa,
+                                           double bb, double cc,
+                                           const uint32_t *seed, int seed_words) {
+    return loops_run_open(H, n, aa, bb, cc, seed, seed_words);
+}
+EXPORT(vt_run_go) const int32_t *vt_run_go(loops_run *s, int steps) {
+    loops_run_go(s, steps);
+    return s->H;
+}
+
 /* The live chain: `count` sweeps on H, after `at` earlier ones. */
 EXPORT(vt_chain) int vt_chain(double *H, int n, double aa, double bb, double cc,
                               const uint32_t *seed, int at, int count) {

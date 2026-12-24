@@ -38,7 +38,7 @@
   const btnAverage = document.getElementById("btn-average");
   const btnGrow = document.getElementById("btn-grow");
   const averageCount = document.getElementById("average-count");
-  const averageApprox = document.getElementById("average-approx");
+  const averageKind = document.getElementById("average-kind");
   const btnStop = document.getElementById("btn-stop");
   const viewMode = document.getElementById("viewmode");
   const sweepCount = document.getElementById("sweep-count");
@@ -87,7 +87,7 @@
   // seed gives the same sample in either place. The server remains for
   // browsers that cannot run this; with one that can, the page needs no server
   // at all, only its files.
-  const LOCAL_VERSION = "18";            // bump with exact.wasm or the worker
+  const LOCAL_VERSION = "19";            // bump with exact.wasm or the worker
   const LOCAL_MAX_CFTP_N = 1024, LOCAL_MAX_AZTEC_N = 2048;
   let localModule = null;
   const localJobs = new Set();
@@ -404,7 +404,7 @@
   // Many samples at once, one worker per spare core. onSample(k, H, info) is
   // called for each, in whatever order they finish.
   // method is the program itself, as program() gives it.
-  function drawMany({ n, w, method, edge, region }, seeds, onSample) {
+  function drawMany({ n, w, method, edge, region }, seeds, onSample, plan) {
     const cores = navigator.hardwareConcurrency || 2;
     const pool = Math.max(1, Math.min(16, cores - 1, seeds.length));
     return new Promise((resolve, reject) => {
@@ -423,13 +423,16 @@
         const give = () => {
           if (next >= seeds.length) return;
           k = next++;
-          worker.postMessage({ module: localModule, n, w, method,
-                               seed: seeds[k], edge, region });
+          worker.postMessage(plan
+            ? { module: localModule, n, w, method, run: { seed: seeds[k],
+                count: Math.min(plan.size, plan.count - k * plan.size) } }
+            : { module: localModule, n, w, method, seed: seeds[k], edge, region });
         };
         worker.onmessage = ({ data }) => {
           if (data.error) return job.end(reject, new Error(data.error));
           if (!data.done) return;
-          onSample(k, data.done.H);
+          onSample(plan ? k * plan.size + data.at : k, data.done.H);
+          if (data.more) return;
           if (++finished === seeds.length) return job.end(resolve);
           give();
         };
@@ -446,14 +449,16 @@
   // adds up its own share (Tally in exact-worker.js) and the shares are added
   // here. The sums are of integers and exact, so how the seeds were shared
   // out does not show.
-  function tallyMany(job, seeds, onSome) {
+  // With a plan (planRuns, and the count), the seeds are those of runs.
+  function tallyMany(job, seeds, onSome, plan) {
     const { n, region } = job, N = (n + 1) * (n + 1);
     const cores = navigator.hardwareConcurrency || 2;
     // each worker holds sums of its own: at n = 2048, some 100 MB
     const pool = Math.max(1, Math.min(16, cores - 1, seeds.length,
                                       Math.floor(6e8 / (24 * N))));
     return new Promise((resolve, reject) => {
-      const workers = [], samples = new Array(seeds.length);
+      const workers = [], samples = new Array(plan ? plan.count : seeds.length);
+      const runLines = plan ? new Array(seeds.length) : null;
       let first = null, total = null, next = 0, closed = 0;
       const local = { end(settle, value) {
         workers.forEach(x => returnWorker(x, settle === resolve));
@@ -468,6 +473,12 @@
         const give = () => {
           if (next >= seeds.length)
             return worker.postMessage({ module: localModule, tally: "close" });
+          if (plan) {
+            from = next++;
+            return worker.postMessage({ module: localModule, tally: "run", from,
+              seed: seeds[from],
+              count: Math.min(plan.size, plan.count - from * plan.size) });
+          }
           // About a tenth of a second at a time, and small shares at the end,
           // so that all finish together.
           from = next;
@@ -479,6 +490,13 @@
         };
         worker.onmessage = ({ data }) => {
           if (data.error) return local.end(reject, new Error(data.error));
+          if (data.some) return onSome(data.some);
+          if (data.added && plan) {
+            data.added.forEach((r, k) => { samples[from * plan.size + k] = r; });
+            runLines[from] = data.lines;
+            if (data.first) first = data.first;
+            return give();
+          }
           if (data.added) {
             data.added.forEach((r, k) => { samples[from + k] = r; });
             if (data.first) first = data.first;
@@ -489,12 +507,12 @@
           }
           if (data.closed) {
             if (!total) total = data.closed;
-            else for (const key of ["sum", "sumSq", "cAt", "lines"]) {
+            else for (const key of ["sum", "sumSq", "cAt", "lines", "runSq"]) {
               const a = total[key], b = data.closed[key];
               for (let i = 0; i < a.length; i++) a[i] += b[i];
             }
             if (++closed === pool)
-              local.end(resolve, { first, samples, ...total });
+              local.end(resolve, { first, samples, runLines, ...total });
           }
         };
         worker.onerror = (e) => {
@@ -552,6 +570,7 @@
   //   samples          per sample: [a1, a2, b1, b2, c1, c2, centre height, ...]
   //   lines            see countLines in exact-worker.js; domain wall only
   //   kind             "exact" or "approximate"
+  //   runs             null, or { size, lines }: samples a run, lines of each
   let averages = null;
   const AVERAGE_VIEWS = { "avg-mean": "mean", "avg-var": "variance",
                           "avg-c": "cDensity" };
@@ -1741,9 +1760,13 @@
     const link = pictureLink();
     if (link) out.push(`link: ${link}`);
     if (shown.average)
-      out.push(`averages: over ${shown.average} independent ` +
-               `${shown.approximate ? "APPROXIMATE" : "exact"} samples, ` +
+      out.push(`averages: over ${samplesText(shown.average,
+        shown.approximate ? "approximate" : "exact", shown.runs, true)}, ` +
                "of which the seed above names the first");
+    if (shown.runs)
+      out.push("a run begins at an independent exact sample and goes on by " +
+               "moves that keep the law: every sample has exactly the right " +
+               "law, but those of one run are not independent");
     return out;
   }
 
@@ -1775,6 +1798,7 @@
     if (shown.average) q.set("average", shown.average);
     if (shown.seed2 !== undefined) q.set("draw", "fluctuations");
     if (shown.approximate) q.set("draw", "grown");
+    if (shown.runs) q.set("draw", "runs");
     return "#" + q.toString();
   }
 
@@ -1934,7 +1958,8 @@
     document.getElementById("seed").value = get("seed");
     if (average !== null) {
       averageCount.value = average;
-      averageApprox.checked = q.get("draw") === "grown";
+      averageKind.value = ["runs", "grown"].includes(q.get("draw"))
+        ? q.get("draw") : "exact";
     }
     nOut.textContent = nSlider.value;
     modelSel.value = model;
@@ -2015,7 +2040,8 @@
     let text = `picture: n=${lastFrame ? lastFrame.n : "?"}, ${params}, ` +
                `seed ${shown.seed}` +
                (shown.average ? `, ${shown.average} ` +
-                 `${shown.approximate ? "APPROXIMATE" : "exact"} samples`
+                 `${shown.approximate ? "APPROXIMATE" : "exact"} samples` +
+                 (shown.runs ? ` in ${shown.runs} runs` : "")
                 : shown.approximate ? ", APPROXIMATE"
                 : shown.method ? ", exact" : ", Markov chain");
     // A running chain picks new weights up on its next step; a still picture
@@ -3427,7 +3453,7 @@
   }
 
   // Put a finished exact sample on screen, unless the page has moved on.
-  function acceptExact(frame, w, requestedGen, where, average) {
+  function acceptExact(frame, w, requestedGen, where, average, runs) {
     const inf = frame.info;
     totalSweeps = 0;
     sweepCount.textContent = totalSweeps;
@@ -3477,7 +3503,7 @@
     }
     renderFrame(frameFromSampler(sampler));
     setShown({ ...squareModel(), weights: w, seed: inf.seed,
-               method: methodName(inf), average, approximate });
+               method: methodName(inf), average, approximate, runs });
     hudDevice.textContent = where === "the server"
       ? "drawn on the server" : inf.card
       ? "drawn on your graphics card" : "drawn in this browser";
@@ -3490,7 +3516,7 @@
   // when the sequential method was the server's alone: links to averages
   // depend on it.
   function averageMethod(w, n) {
-    if (averageApprox.checked && canGrowHere()) return "grown";
+    if (averageKind.value === "grown" && canGrowHere()) return "grown";
     if (isStochastic()) return localModule === null ? null : "stochastic";
     if (isDomain())
       return localModule !== null && n <= LOCAL_MAX_CFTP_N &&
@@ -3505,12 +3531,37 @@
   }
 
   function updateAverageButton() {
-    averageApprox.disabled = !canGrowHere();
+    const n = parseInt(nSlider.value, 10);
+    averageKind.querySelector("[value=grown]").disabled = !canGrowHere();
+    averageKind.querySelector("[value=runs]").disabled =
+      !canRunHere(currentWeights(), n);
     const ok = averageMethod(currentWeights(), parseInt(nSlider.value, 10));
     btnAverage.disabled = !ok || exactInFlight;
   }
 
-  averageApprox.addEventListener("change", updateAverageButton);
+  averageKind.addEventListener("change", updateAverageButton);
+
+  // More samples from an exact one: only where that is a coupling from the
+  // past. Shuffling, at \u0394 = 0, is faster than the steps would be.
+  function canRunHere(w, n) {
+    return localModule !== null && !isStochastic() && !isDomain() &&
+           !isBoundary() && exactMethod(w, Math.max(n, MAX_EXACT_N + 1)) === "cftp";
+  }
+
+  // How `count` samples are shared out in runs: at least 12, so that errors can
+  // be worked out from them, and of 50 samples at most.
+  function planRuns(count) {
+    const least = Math.max(Math.min(count, 12), Math.ceil(count / 50));
+    const size = Math.ceil(count / least);
+    return { size, runs: Math.ceil(count / size) };
+  }
+
+  // "200 independent exact samples", or whichever they are
+  function samplesText(count, kind, runs, loud) {
+    return runs ? `${count} exact samples in ${runs} runs`
+      : `${count} independent ${kind === "exact" ? kind
+          : loud ? "APPROXIMATE" : kind} samples`;
+  }
 
   btnAverage.addEventListener("click", async () => {
     if (exactInFlight) return;
@@ -3544,18 +3595,23 @@
     try {
       const seed = currentSeed() !== null ? currentSeed()
         : crypto.getRandomValues(new Uint32Array(1))[0] >>> 1;
-      const seeds = runSeeds(seed, count);
+      const plan = averageKind.value === "runs" && method === "cftp" &&
+                   canRunHere(w, n) ? planRuns(count) : null;
+      const seeds = runSeeds(seed, plan ? plan.runs : count);
       const job = { n, w, method: program(method), region,
                     edge: region || stoch ? null : boundary.edge };
       const kind = method === "grown" ? "approximate" : "exact";
-      const { first, samples, sum, sumSq, cAt, lines } = await tallyMany(job, seeds, (some) => {
+      const { first, samples, sum, sumSq, cAt, lines, runSq, runLines } =
+        await tallyMany(job, seeds, (some) => {
         done += some;
         const left = (Date.now() - startTime) / done * (count - done) / 1000;
         btnAverage.textContent = `averaging... ${done} of ${count}`;
         exactInfo.textContent = `still running in this browser: ${done} of ` +
           `${count} samples, about ${left < 90 ? Math.ceil(left) + " s"
-            : Math.ceil(left / 60) + " min"} left`;
-      });
+            : Math.ceil(left / 60) + " min"} left` +
+          (left > 20 && !plan && kind === "exact" && canRunHere(w, n)
+            ? ". \u201cExact, in runs\u201d would be much faster" : "");
+      }, plan && { ...plan, count });
       if (paramGen !== requestedGen) {
         exactInfo.textContent =
           "discarded: the chain was reset or its parameters changed";
@@ -3565,14 +3621,22 @@
       shownFrame.info = first.info;
       if (stoch) acceptStochastic(shownFrame, first, w, count);
       else if (domain) acceptDomain(shownFrame, w, domain, count);
-      else acceptExact(shownFrame, w, requestedGen, "this browser", count);
+      else acceptExact(shownFrame, w, requestedGen, "this browser", count,
+                       plan ? plan.runs : undefined);
+      // With runs, the usual formula would be too small: the mean square of the
+      // mean is taken from pairs of samples in different runs alone, which are
+      // independent, so that the variance has no bias.
+      const pairs = plan && count * count - seeds.reduce((a, _, r) =>
+        a + Math.min(plan.size, count - r * plan.size) ** 2, 0);
       setAverages({
         n, count, seeds, samples, cells, job, kind,
         lines: lines.length ? lines : null,
         inside: (i, j) => cornerInDomain(shownFrame, i, j),
         mean: sum.map(x => x / count),
-        variance: sumSq.map((x, i) =>
-          (x - sum[i] * sum[i] / count) / (count - 1)),
+        runs: plan && { size: plan.size, lines: runLines },
+        variance: sumSq.map(plan
+          ? (x, i) => Math.max(0, x / count - (sum[i] ** 2 - runSq[i]) / pairs)
+          : (x, i) => (x - sum[i] * sum[i] / count) / (count - 1)),
         cDensity: Float64Array.from(cAt, x => x / count),
       });
       viewMode.value = "avg-c";
@@ -3582,8 +3646,10 @@
       const m = c.reduce((a, b) => a + b) / count;
       const v = c.reduce((a, b) => a + (b - m) ** 2, 0) / (count - 1);
       exactInfo.textContent =
-        `${count} independent ${kind} samples. c vertices per sample: ` +
-        `${m.toFixed(2)} \u00b1 ${Math.sqrt(v / count).toFixed(2)} ` +
+        `${samplesText(count, kind, plan && plan.runs)}. c vertices per ` +
+        `sample: ${m.toFixed(2)} \u00b1 ${(plan
+          ? overRuns("c", averages, a => a.mean) : Math.sqrt(v / count))
+          .toFixed(2)} ` +
         `(standard error), out of ` +
         `${cells ? cells.reduce((a, b) => a + b) : n * n} vertices`;
       hudStatus.textContent = `average of ${count} ${kind} samples`;
@@ -3641,6 +3707,44 @@
     const mean = v.reduce((a, [b, c]) => a + b * c, 0) / N;
     const moment = (k) => v.reduce((a, [b, c]) => a + c * (b - mean) ** k, 0) / N;
     return { N, mean, moment, sd: Math.sqrt(moment(2)) };
+  }
+
+  // Sums of powers of v - about, from which the spread of all but one run is
+  // quickly had.
+  function powerSums(v, about) {
+    const s = [0, 0, 0, 0];
+    for (const [b, c] of v) {
+      const d = b - about;
+      s[0] += c; s[1] += c * d; s[2] += c * d * d; s[3] += c * d * d * d;
+    }
+    return s;
+  }
+  function fromSums([N, a, b, c], about) {
+    const m = a / N, variance = b / N - m * m;
+    return { mean: about + m, sd: Math.sqrt(variance),
+             skew: (c / N - 3 * m * b / N + 2 * m ** 3) / variance ** 1.5 };
+  }
+  // The error of f(spread of a quantity) over an average made of runs: by the
+  // jackknife, leaving out a run at a time.
+  function overRuns(q, some, f) {
+    const { samples, runs, n } = some, quantity = QUANTITIES[q];
+    const all = histogramValues(quantity, some), about = all[0][0];
+    const total = powerSums(all, about), count = Math.ceil(samples.length / runs.size);
+    const got = Array.from({ length: count }, (_, r) => {
+      const one = powerSums(histogramValues(quantity, { n, lines: runs.lines[r],
+        samples: samples.slice(r * runs.size, (r + 1) * runs.size) }), about);
+      return f(fromSums(total.map((t, k) => t - one[k]), about));
+    });
+    const mid = got.reduce((a, b) => a + b, 0) / count;
+    return Math.sqrt((count - 1) / count *
+                     got.reduce((a, b) => a + (b - mid) ** 2, 0));
+  }
+  // How many independent samples would give the mean as well.
+  function worth(q, some, sd) {
+    const e = overRuns(q, some, a => a.mean);
+    return ` For its mean these samples, in runs, are worth about ` +
+      `${Number(((sd / e) ** 2).toPrecision(2))} independent ` +
+      `${QUANTITIES[q].line ? "values" : "ones"}.`;
   }
 
   // The density of one eigenvalue, picked at random, of a k x k GUE matrix with
@@ -3726,18 +3830,22 @@
             `line 1; in the limit ${line}. Blue: an eigenvalue of a ` +
             `${line} \u00d7 ${line} GUE matrix, the limit as n grows, with the ` +
             "same mean and s.d. Dashed: normal.") +
-        " (Gorin and Liechty, for \u0394 < 1.)";
+        " (Gorin and Liechty, for \u0394 < 1.)" +
+        (averages.runs ? worth(histogramOf.value, averages, sd) : "");
       return;
     }
     histogramNote.textContent =
       `mean ${num(mean, 2)}, s.d. ${(sd * Math.sqrt(N / (N - 1))).toFixed(2)}, ` +
-      `skewness ${num(skew, 3)} \u00b1 ${Math.sqrt(6 / N).toFixed(3)}. ` +
+      `skewness ${num(skew, 3)} \u00b1 ${(averages.runs
+        ? overRuns(histogramOf.value, averages, a => a.skew)
+        : Math.sqrt(6 / N)).toFixed(3)}. ` +
       "Dashed: normal, with the same mean and s.d." +
       (tw ? ` Blue: Tracy\u2013Widom (GUE), skewness ` +
             `${num(-TRACY_WIDOM_SKEWNESS, 3)}, ` +
             (!quantity.proved || quantity.proved(job.w)
               ? "the limit as n grows."
-              : "the proved limit at \u0394 = 0, here only for comparison.") : "");
+              : "the proved limit at \u0394 = 0, here only for comparison.") : "") +
+      (averages.runs ? worth(histogramOf.value, averages, sd) : "");
   }
   histogramOf.addEventListener("input", drawHistogram);
 
@@ -3776,7 +3884,8 @@
       // The values of a line are several for each sample, and not independent;
       // counted as one, the error is if anything too large.
       of[q] = { mean, sd: sd * (N === count ? Math.sqrt(N / (N - 1)) : 1),
-                error: sd > 0 ? Math.sqrt(Math.max(moment(4) / sd ** 4 - 1, 0) /
+                error: some.runs ? overRuns(q, some, a => Math.log(a.sd))
+                  : sd > 0 ? Math.sqrt(Math.max(moment(4) / sd ** 4 - 1, 0) /
                                           (4 * count)) : NaN };
     }
     return { n: some.n, of };
@@ -3860,23 +3969,26 @@
   btnGrowth.addEventListener("click", async () => {
     if (exactInFlight || !averages) return;
     const mine = averages, { n, count, seeds, job } = mine;
+    const each = seeds.length;                   // samples, or runs of them
+    const plan = mine.runs && { size: mine.runs.size, count };
     const sizes = smallerSizes(n);
     exactInFlight = true;
     btnGrowth.disabled = btnExact.disabled = btnAverage.disabled = true;
     btnFluct.disabled = btnGrow.disabled = true;
     btnStop.style.display = "";
     try {
-      const all = runSeeds(seeds[0], count * (sizes.length + 1));
+      const all = runSeeds(seeds[0], each * (sizes.length + 1));
       const out = [growthAt(mine)];
       for (const [k, m] of sizes.entries()) {
         let done = 0;
         const got = await tallyMany({ ...job, n: m },
-          all.slice(count * (k + 1), count * (k + 2)), (some) => {
+          all.slice(each * (k + 1), each * (k + 2)), (some) => {
             done += some;
             btnGrowth.textContent = `n = ${m}: ${done} of ${count}`;
-          });
+          }, plan);
         if (averages !== mine) return;
         out.unshift(growthAt({ n: m, samples: got.samples,
+                               runs: plan && { size: plan.size, lines: got.runLines },
                                lines: got.lines.length ? got.lines : null }));
       }
       mine.growth = out;
@@ -3934,6 +4046,9 @@
         "stretch (domain wall only: how many vertices [0, 0], [1, 1], ... " +
         "are of one type before the first that is not), height at the top " +
         "right corner (stochastic model only)",
+        averages.runs ? `rows ${averages.runs.size} at a time are a run, ` +
+          "which begins at the sample with the seed below in its place; " +
+          "exact_run in the Python package draws the same" :
         "row k is the sample with the k-th seed below" +
         (shown.method.startsWith("sequential") && n > MAX_EXACT_N ? ""
           : "; the Python package draws the same one with that seed"),
@@ -3947,7 +4062,9 @@
                  (side === n ? ", one value per vertex"
                              : ", one value per height") + ", tab separated");
       if (what === "height variance")
-        lines.push("unbiased: divided by the number of samples minus one");
+        lines.push("unbiased: " + (averages.runs
+          ? "the square of the mean is from pairs in different runs"
+          : "divided by the number of samples minus one"));
       rows = Array.from({ length: side }, (_, i) =>
         Array.from(field.subarray(i * side, (i + 1) * side), (v, j) =>
           (side === n ? !averages.cells || averages.cells[i * n + j]
@@ -3991,7 +4108,7 @@
       await drawMany(job, seeds, (k, H) => {
         all[k] = H;
         btnAvgAll.textContent = `drawing again... ${++done} of ${count}`;
-      });
+      }, averages.runs && { size: averages.runs.size, count });
       // The .npy format, version 1: magic, length of the header, and the
       // header, padded so that the data starts at a multiple of 64.
       const dict = "{'descr': '<i2', 'fortran_order': False, " +
