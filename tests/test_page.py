@@ -1092,7 +1092,7 @@ GOOD = ("v=2&model=dwbc&n=20&a1=1&a2=1&b1=1&b2=1&c1=2&c2=2&seed=7")
     (("n=20", "n=9999"), "outside the range"), (("n=20", "n=20.5"), "outside"),
     (("c1=2", "c1=50"), "outside the range"), (("c1=2&", ""), "c1 is missing"),
     (("c1=2", "c1=abc"), "not a number"), (("seed=7", "seed=x"), "seed"),
-    (("v=2", "v=4"), "newer version"), (("dwbc", "other"), "model is unknown"),
+    (("v=2", "v=3"), "newer version"), (("dwbc", "other"), "model is unknown"),
     (("seed=7", "seed=7&average=1"), "from 2 to 10000"),
     (("n=20&a1=1&a2=1", "n=24&a1=3&a2=2"), "cannot draw it"),
     (("model=dwbc", "model=boundary&top=0,1&right=1,0&bottom=1,0&left=0,2"),
@@ -1620,7 +1620,7 @@ def test_every_example_opens(local_page, k):
     assert p.value("n") == int(want["n"])
     assert f"seed {want['seed']}" in p.text("shown-info")
     assert "could not" not in p.text("exact-info")
-    assert re.search("#v=[23]&", p.page.url)                       # still names the picture
+    assert re.search("#v=[24]&", p.page.url)                       # still names the picture
     assert p.page.evaluate("document.getElementById('examples').value") == ""
     if want.get("c1", "").startswith("1.414"):
         assert "shuffling" in p.download("btn-save-types")   # really Delta = 0
@@ -2164,7 +2164,7 @@ def test_approximate_averages_and_samples_from_old_links(local_page, extra):
     assert "v=2" in p.download("btn-save-heights")
     p.click("btn-grow")                             # the next is a new one
     time.sleep(1)
-    assert "v=3" in p.download("btn-save-heights")
+    assert "v=4" in p.download("btn-save-heights")
 
 
 def test_when_there_is_an_approximate_sample(local_page):
@@ -2813,11 +2813,17 @@ def test_a_shared_approximate_sample_is_the_package_s(browser, base_url):
     H = grown_sample(420, w, master_seed=6, program=2)[0]
     assert (table(q.download("btn-save-heights")) == H).all()
     q.page.close()
-    q = opened(browser, link.replace("v=2", "v=3"))
-    wait_drawn(q, "approximate sample", timeout=60)
-    assert "v=3" in q.page.evaluate("location.hash")
-    H = grown_sample(420, w, master_seed=6)[0]
-    assert (table(q.download("btn-save-heights")) == H).all()
+    for v, b in ((3, 1), (3, 1.5), (4, 1.5)):
+        q = opened(browser, link.replace("v=2", f"v={v}").replace(
+            "b1=1&b2=1", f"b1={b}&b2={b}"))
+        wait_drawn(q, "approximate sample", timeout=60)
+        assert f"v={v}" in q.page.evaluate("location.hash")
+        H = grown_sample(420, dict(w, b1=b, b2=b), master_seed=6, program=v)[0]
+        said = q.download("btn-save-heights")
+        assert (table(said) == H).all()
+        assert ("far too much" in said) == (v < 4 and b != 1)
+        assert ("far too much" in q.text("exact-info")) == (v < 4 and b != 1)
+        if v < 4 or b == 1: q.page.close()
     # and stopped half way, the team is there for the next
     q.page.evaluate("location.hash = '#v=2&model=dwbc&n=2000&a1=1&a2=1&b1=1&b2=1"
                     "&c1=2&c2=2&seed=6&draw=grown'")
@@ -2833,3 +2839,17 @@ def test_a_shared_approximate_sample_is_the_package_s(browser, base_url):
     assert (table(q.download("btn-save-heights")) == H).all()
     assert not q.errors
     q.page.close()
+
+
+def test_a_link_that_comes_as_the_page_tidies_its_address(local_page):
+    """The event for a new address comes a moment after the address, and in
+    between the page can take away one that does not name its picture."""
+    p, tab = local_page, local_page.page
+    tab.evaluate("h => { location.hash = h; }", "#" + GOOD)
+    wait_drawn(p, "exact sample")
+    link = GOOD.replace("seed=7", "seed=8")
+    tab.evaluate("""h => { location.hash = h;
+        document.getElementById("btn-step").click(); }""", "#" + link)
+    time.sleep(1.5)
+    assert "seed=8" in tab.evaluate("location.hash")
+    assert "seed: 8" in p.download("btn-save-heights")

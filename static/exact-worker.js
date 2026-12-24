@@ -794,14 +794,14 @@ class Crew {
 
 // An approximate sample, grown from a small size (sixvertex/_loops.c). For the
 // weights it can do see canGrow.
-// `before`: as it was drawn when links said v=2.
-function drawGrown(x, { n, w, seed, before }, progress) {
+// program: 4, or 2 or 3 for one that a link from before names.
+function drawGrown(x, { n, w, seed, program = 4 }, progress) {
   x.vt_reset();
   const words = seedWords(normaliseSeed(seed));
   const sd = need(x.vt_alloc(4 * words.length));
   new Uint32Array(x.memory.buffer, sd, words.length).set(words);
   const s = need(x.vt_grow_open(n, w.a1 * w.a2, w.b1 * w.b2, w.c1 * w.c2, sd,
-                                words.length, before ? 2 : 3));
+                                words.length, program));
   const crew = x.threads > 1 && new Crew(x, s);
   let rc = 0, told = 0;
   while (!rc) {
@@ -814,7 +814,7 @@ function drawGrown(x, { n, w, seed, before }, progress) {
   if (rc !== 1) throw new Error("not enough memory for this size");
   return { H: Int16Array.from(new Int32Array(
              x.memory.buffer, x.vt_grow_heights(s), (n + 1) * (n + 1))),
-           info: { method: "grown", before: Boolean(before),
+           info: { method: "grown", program,
                    seed: Number(normaliseSeed(seed)) } };
 }
 

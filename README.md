@@ -235,7 +235,7 @@ runs, so it is refused.
 
 The mean shape at the smallest size is that of eight separate chains, each from
 an exact sample (for c < a or c < b, from one state found by a long run). Links to
-such samples say `v=3`. **Those that say `v=2`** name samples of the program
+such samples say `v=4`. **Those that say `v=2`** name samples of the program
 before, which began one chain at the lowest state; they are still drawn as they
 were (`grown_sample(..., program=2)`), but for Δ < -4. There the chain had not
 settled, and heights were too low: for a = b, where their mean must be n / 2, by
@@ -243,6 +243,17 @@ settled, and heights were too low: for a = b, where their mean must be n / 2, by
 them, should not be used, and both programs refuse those weights now. Near
 Δ = 0.75 the old one spreads heights up to a fifth too much (n = 100, b = 1.5 a,
 against 2500 long runs); the new one by up to 6%.
+
+**Links with `v=2` or `v=3` and a ≠ b** name samples whose heights, as a whole, go
+up and down together far too much from one to the next: at Δ = 0, b = 1.5 a the
+mean height had a standard deviation of 1.24 at n = 1024, against 0.21 in exact
+samples, and 0.42 against 0.26 at n = 256. Its average was right. Variances and
+covariances of heights from averages of such samples are wrong. If a = b none of
+this holds, and `v=3` and `v=4` are the same. The mean height is now not found
+again for every sample but known (`loops_mu` in `sixvertex/_loops.c`): a fit in
+b / a and Δ, made once from long runs at n = 64, which exact samples at n = 2048
+agree with to 0.02. At n = 1024 what is left is a spread 1.2 to 1.5 times the right
+one, and none was seen at n = 512.
 
 From n = 300 the page shares one sample between the cores (`wasm/crew.c`): the
 flips by the bands of rows that an exact sample is cut in, the loops by bands whose

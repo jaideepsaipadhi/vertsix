@@ -354,7 +354,7 @@ static inline int loops_rim(int n, int i, int j) {
 #define LOOPS_LAST 16                   /* steps at the size asked for */
 #define LOOPS_STEPS 18                  /* at half of it 2 * 30, then 4 *, ... */
 
-/* THE SMALLEST SIZE, in the present program, 3. The mean is over CHAINS chains
+/* THE SMALLEST SIZE, from program 3 on. The mean is over CHAINS chains
  * that have nothing to do with one another, so that several threads can share
  * them. Each begins at an exact sample, by coupling from the past, and so every
  * step counts from the first. That takes c >= a and c >= b. For other weights,
@@ -392,8 +392,8 @@ typedef struct {
     double swell, sure;                 /* and the variance of what is known */
     uint8_t *only;                      /* the tiles at the frozen edge */
     int edge;                           /* blocks of sweeps they get in a step */
-    int program;                        /* 3, or 2 for samples named before it */
-    double *low, *high;                 /* at the smallest size, 3 only */
+    int program;                        /* 4, or 2 or 3 for samples named before it */
+    double *low, *high;                 /* at the smallest size, not in 2 */
     loops_chain chain[CHAINS];
 } loops_t;
 
@@ -687,6 +687,84 @@ static void loops_swell(loops_t *s) {
     }
 }
 
+/* THE MEAN HEIGHT. If a = b it is n / 2 by symmetry, and the average is made so.
+ * If not, it is slower still than the swell: single flips move it, in some n^2
+ * sweeps, so that it too would be doubled with its error at every size. At
+ * n = 1024 heights as a whole then spread six times as much from sample to sample
+ * as they should, in programs 2 and 3. But it depends on the weights alone. With
+ * f(x) = 4 x (1 - x), the mean M of the sum of f(i / n) f(j / n) H(i, j) / n^2 is
+ * n mu - 0.45 / n, where mu has been measured, by 10^5 steps and more at n = 64
+ * for each of 98 pairs of weights, and fitted. The fit is within 0.02 of M from
+ * exact samples at n = 512, 1024 and 2048 at Delta = 0, and at n = 256 at -2.
+ * In the measurements it is off by 4e-5 on the whole, and 2e-4 at Delta = -4.
+ *
+ * The weights enter as angles: a, b and c are the sides of a triangle in which
+ * a b makes the angle arccos(Delta); let A and B be the other two. Then mu is a
+ * smooth function of A / (A + B) and (A + B)^2, also through Delta = -1, where the
+ * triangle is flat, and beyond, where sinh takes the place of sin. As the least
+ * weight goes to 0 mu goes to 4 / 35, that of |x - y|. */
+static double loops_angle(double z, int way) {  /* arctan, or artanh if way < 0 */
+    double k = 1;
+    for (int t = 0; t < 6; ++t, k *= 2) z /= 1 + __builtin_sqrt(1 + way * z * z);
+    double sum = 0;
+    for (int q = 13; q > 0; q -= 2) sum = 1.0 / q - way * z * z * sum;
+    return k * z * sum;
+}
+static double loops_mu(double a, double b, double c) {
+    static const double fit[3][5] = {
+    {-0.0557145, 0.0015096, 0.0002744, 0.0000608, 0.0000731},
+    {0.0017566, -0.0013765, 0.0000841, 0.0001107, 0.0000094},
+    {0.0005111, 0.0004216, 0.0002395, 0.0000502, 0.0001068}};
+    if (a > b) return 4.0 / 9 - loops_mu(b, a, c);
+    const double D = (a * a + b * b - c * c) / (2 * a * b), w = (1 + D) / (1 - D);
+    double x = a / (a + b), g = 0;
+    if (w > 1e-9 || w < -1e-9) {
+        const int way = w > 0 ? 1 : -1;
+        const double s = (a + b + c) / 2;
+        const double u = (s - b) * (s - c) / (s * (s - a));
+        g = loops_angle(__builtin_sqrt(way * w), way);
+        x = loops_angle(__builtin_sqrt(way * u), way) / g;
+        g = way * 4 * g * g;
+    }
+    const double o = 1 - 2 * x, y = 2 * (g + 4.26) / 11.5 - 1, v = 2 * o * o - 1;
+    const double tx[3] = {1, v, 2 * v * v - 1};
+    double ty[5] = {1, y}, sum = 0;
+    for (int k = 2; k < 5; ++k) ty[k] = 2 * y * ty[k - 1] - ty[k - 2];
+    for (int p = 0; p < 3; ++p)
+        for (int q = 0; q < 5; ++q) sum += fit[p][q] * tx[p] * ty[q];
+    return 2.0 / 9 + o * (4.0 / 35 - 2.0 / 9 + (1 - o * o) * sum);
+}
+/* How much of a change at height h its place allows: none outside the curve. */
+static inline double loops_give(double h, int n, int i, int j) {
+    const double least = i > j ? i - j : j - i;
+    const double most = i + j < n ? i + j : 2 * n - i - j;
+    const double k = h - least < most - h ? h - least : most - h;
+    return k > 2 ? 1 : k > 0 ? k / 2 : 0;
+}
+static void loops_mean(loops_t *s) {
+    const int n = s->size[s->level], m = n + 1;
+    const double want = n * loops_mu(__builtin_sqrt(s->aa), __builtin_sqrt(s->bb),
+                                     __builtin_sqrt(s->cc)) - 0.45 / n;
+    /* twice, since what a place allows changes with the height */
+    for (int go = 0; go < 2; ++go) {
+        double seen = 0, gain = 0, by = 0;
+        for (int pass = 0; pass < 2; ++pass) {
+            for (int i = 1; i < n; ++i) {
+                const double y = 4.0 * i * (n - i) / ((double)n * n);
+                for (int j = 1; j < n; ++j) {
+                    const double f = y * (4.0 * j * (n - j) / ((double)n * n));
+                    double *h = s->shape + (size_t)i * m + j;
+                    const double k = loops_give(*h, n, i, j);
+                    if (pass) *h += by * k * f;
+                    else { seen += f * *h; gain += k * f * f; }
+                }
+            }
+            if (!(gain > 0)) return;
+            by = (want * n * n - seen) / gain;
+        }
+    }
+}
+
 /* The average and what the last sample adds to it, for the next size. For
  * domain walls the law is the same after exchanging rows and columns and after
  * half a turn, and if a = b also with left and right exchanged and H turned
@@ -710,6 +788,7 @@ static void loops_settle(loops_t *s) {
                 *p = v;
                 *q = n - v;
             }
+    if (s->program > 3 && s->aa != s->bb) loops_mean(s);
     loops_swell(s);
     for (size_t k = 0; k < (size_t)m * m; ++k)
         s->extra[k] = s->H[k] - s->shape[k];

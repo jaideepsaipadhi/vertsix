@@ -90,7 +90,7 @@
   // The server gives every file an address that changes with its contents, so
   // that a browser can keep it. The number is for a server that does not; bump
   // it with exact.wasm or the worker.
-  const LOCAL_VERSION = "24";
+  const LOCAL_VERSION = "25";
   const addressOf = (file) =>
     `${file}?v=${(window.FILE_VERSIONS || {})[file] || LOCAL_VERSION}`;
   const CREW_N = 300;                    // the same for an approximate one
@@ -208,8 +208,9 @@
   // sampler, which is a hundred times faster, and the one before it. A seed names a different
   // sample in each, so a link from before (v=1) is drawn by the older one.
   let olderProgram = false;
-  // The approximate sampler too: v=3 from when it began at exact samples.
-  let olderGrown = false;
+  // The approximate sampler has its own: 4, and 2 and 3 for links from before.
+  const GROWN = 4;
+  let grownProgram = GROWN;
   function program(method) {
     return olderProgram ? method
       : { cftp: "cftp-bits", aztec: "shuffle-bits" }[method] || method;
@@ -228,7 +229,7 @@
     const method = how || program(region ? "cftp"
       : isStochastic() ? "stochastic" : methodFor(w, n));
     const task = { n, w, seed, method, edge: region ? null : boundary.edge,
-                   region, before: method === "grown" && olderGrown };
+                   region, ...(method === "grown" && { program: grownProgram }) };
     const need = method === "cftp-bits" ? sweepsToMeet(n, w, task.edge ? 0.6 : 1) : 0;
     if (need > LONG * (n < TEAM_N ? 1 : 2) * n * n && manyCores() > 1)
       return inSegments(task, need, onProgress).then((done) => {
@@ -794,6 +795,15 @@
     if (n <= MAX_CFTP_N && C >= A - eps && C >= B - eps) return "cftp";
     if (n <= MAX_ANY_WEIGHTS_N) return "sequential";
     return null;
+  }
+
+  // Of approximate samples that only a link from before can ask for.
+  function spreadNote(program, w) {
+    return program < GROWN && Math.abs(w.a1 * w.a2 - w.b1 * w.b2) > 0
+      ? " It is drawn as when its link was made, which was wrong for these " +
+        "weights: where a is not b, heights as a whole spread far too much from " +
+        "one sample to the next. Press \u201cfast approximate sample\u201d for a " +
+        "better one." : "";
   }
 
   function methodName(info) {
@@ -1778,6 +1788,8 @@
     }
     if (shown.approximate) {
       out.push(`APPROXIMATE sample, NOT exact: ${shown.method}`);
+      const note = spreadNote(shown.program, w);
+      if (note) out.push(note.trim());
     } else if (shown.method) {
       out.push(`exact sample: ${shown.method}`);
     } else {
@@ -1816,7 +1828,7 @@
   function pictureHash() {
     if (!shown || !shown.method || !lastFrame) return null;
     const w = shown.weights, q = new URLSearchParams();
-    q.set("v", shown.approximate ? (shown.before ? "2" : "3")
+    q.set("v", shown.approximate ? String(shown.program)
       : shown.method.endsWith("bit sampler") ? "2" : "1");
     q.set("model", shown.model);
     q.set("n", lastFrame.n);
@@ -1941,7 +1953,8 @@
           throw new Error(`${name} = ${value} is outside the range allowed here`);
       } else el.value = value;
     };
-    if (!["1", "2", "3"].includes(get("v")))
+    if (!(q.get("draw") === "grown" ? ["2", "3", "4"]
+          : ["1", "2"]).includes(get("v")))
       throw new Error("it was made by a newer version of this page");
     const model = get("model");
     if (!["dwbc", "boundary", "domain", "stochastic"].includes(model))
@@ -2025,15 +2038,17 @@
             "they used to be drawn, and were wrong"
           : "this browser cannot draw it here");
       olderProgram = q.get("v") === "1";
-      olderGrown = q.get("v") !== "3";
+      if (q.get("draw") === "grown") grownProgram = Number(q.get("v"));
       el.click();
       (async () => {
         while (exactInFlight || busy) await new Promise(r => setTimeout(r, 5));
-        olderProgram = olderGrown = false;   // it was for this picture only
+        olderProgram = false;                // it was for this picture only
+        grownProgram = GROWN;
         if (namesPicture(hash)) applyView(hash);
       })();
     } catch (e) {
-      olderProgram = olderGrown = false;
+      olderProgram = false;
+      grownProgram = GROWN;
       failed = e.message;
       localInit();
     }
@@ -3580,7 +3595,7 @@
       exactInfo.textContent =
         `approximate sample, not exact: ${methodName(inf)}. It has agreed ` +
         `with exact samples wherever they were compared, but is not ` +
-        `guaranteed to.`;
+        `guaranteed to.` + spreadNote(inf.program, w);
     } else if (inf.method === "exact-sequential") {
       exactInfo.textContent =
         `exact sample (sequential transfer-matrix method \u2014 valid for all weights)`;
@@ -3616,7 +3631,7 @@
     renderFrame(frameFromSampler(sampler));
     setShown({ ...squareModel(), weights: w, seed: inf.seed,
                method: methodName(inf), average, approximate, runs,
-               before: inf.before });
+               program: inf.program });
     hudDevice.textContent = where === "the server"
       ? "drawn on the server" : inf.card
       ? "drawn on your graphics card" : "drawn in this browser";
@@ -3718,7 +3733,7 @@
       const seeds = runSeeds(seed, plan ? plan.runs : count);
       const job = { n, w, method: program(method), region,
                     edge: region || stoch ? null : boundary.edge,
-                    before: method === "grown" && olderGrown };
+                    ...(method === "grown" && { program: grownProgram }) };
       const kind = method === "grown" ? "approximate" : "exact";
       const { first, samples, sum, sumSq, cAt, lines, runSq, runLines, withCentre,
               runWithCentre } =
@@ -3775,7 +3790,8 @@
           ? overRuns("c", averages, a => a.mean) : Math.sqrt(v / count))
           .toFixed(2)} ` +
         `(standard error), out of ` +
-        `${cells ? cells.reduce((a, b) => a + b) : n * n} vertices`;
+        `${cells ? cells.reduce((a, b) => a + b) : n * n} vertices` +
+        (method === "grown" ? spreadNote(job.program, w) : "");
       hudStatus.textContent = `average of ${count} ${kind} samples`;
     } catch (err) {
       // A stopped run is thrown away, not averaged over what had finished:
@@ -4640,7 +4656,13 @@
     updateDeltaDisplay();
     document.documentElement.dataset.exact = "browser";
   }).then(openLink).then(openingSample);
-  window.addEventListener("hashchange", openLink);
+  window.addEventListener("hashchange", (e) => {
+    // setShown may have cleared the address since, not knowing of the link
+    const { hash } = new URL(e.newURL);
+    if (hash.length > 1 && location.hash.length < 2)
+      history.replaceState(null, "", hash);
+    openLink();
+  });
 
   sizeStage();
   localInit();

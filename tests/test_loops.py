@@ -150,9 +150,9 @@ def test_seeds_and_refusals():
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
 def test_the_browser_draws_the_same():
-    jobs = [dict(n=n, w=w, seed=s, before=before) for n in (9, 64, 97, 150) for s, w in (
+    jobs = [dict(n=n, w=w, seed=s, program=program) for n in (9, 64, 97, 150) for s, w in (
         (1, weights(1, 1, 1)), (2 ** 40, weights(1, 1.3, 2.6)), (3, weights(1, 1.5, 1)))
-            for before in (False, True)]
+            for program in (2, 3, 4)]
     script = r"""
 const fs = require("fs"), vm = require("vm"), root = process.argv[1];
 vm.runInThisContext(fs.readFileSync(root + "/static/exact-worker.js", "utf8"));
@@ -164,7 +164,7 @@ console.log(JSON.stringify(JSON.parse(fs.readFileSync(0, "utf8")).map(j =>
                        capture_output=True, text=True, timeout=100)
     assert r.returncode == 0, r.stderr
     for j, H in zip(jobs, json.loads(r.stdout)):
-        want = grown_sample(j["n"], j["w"], j["seed"], 2 if j["before"] else 3)[0]
+        want = grown_sample(j["n"], j["w"], j["seed"], j["program"])[0]
         assert (np.reshape(H, want.shape) == want).all(), j
 
 
@@ -185,3 +185,24 @@ def test_samples_of_the_program_before_have_not_changed():
                        (333, 1, "f23aedd962f6")):
         H, _ = grown_sample(n, dict(a1=1, a2=1, b1=1, b2=1.2, c1=c, c2=c), 5, program=2)
         assert hashlib.sha1(H.tobytes()).hexdigest()[:12] == want
+
+
+def test_heights_as_a_whole_spread_as_they_should_if_a_is_not_b():
+    """At n = 512, Delta = 0, b = 1.5 a. In programs 2 and 3 the mean height
+    spread nearly four times too much; it has to be known, not found again for
+    every sample."""
+    n, w = 512, weights(1, 1.5, 3.25 ** .5)
+    x, y = (np.array([f(n, w, master_seed=s)[0].mean() for s in range(80)])
+            for f in (shuffle_sample, grown_sample))
+    assert np.std(y) < 1.6 * np.std(x)
+    assert abs(np.mean(y) - np.mean(x)) < .5 * np.std(x)
+    # the same picture with a and b exchanged
+    z = [grown_sample(n, weights(1.5, 1, 3.25 ** .5), master_seed=s)[0].mean()
+         for s in range(80)]
+    assert abs(np.mean(z) + np.mean(x) - n) < .15
+
+
+def test_if_a_is_b_program_4_is_3():
+    for n, c in ((130, 1), (300, 2)):
+        A, B = (grown_sample(n, weights(1, 1, c), 7, program=p)[0] for p in (3, 4))
+        assert (A == B).all()
