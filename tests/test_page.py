@@ -1092,7 +1092,7 @@ GOOD = ("v=2&model=dwbc&n=20&a1=1&a2=1&b1=1&b2=1&c1=2&c2=2&seed=7")
     (("n=20", "n=9999"), "outside the range"), (("n=20", "n=20.5"), "outside"),
     (("c1=2", "c1=50"), "outside the range"), (("c1=2&", ""), "c1 is missing"),
     (("c1=2", "c1=abc"), "not a number"), (("seed=7", "seed=x"), "seed"),
-    (("v=2", "v=3"), "newer version"), (("dwbc", "other"), "model is unknown"),
+    (("v=2", "v=4"), "newer version"), (("dwbc", "other"), "model is unknown"),
     (("seed=7", "seed=7&average=1"), "from 2 to 10000"),
     (("n=20&a1=1&a2=1", "n=24&a1=3&a2=2"), "cannot draw it"),
     (("model=dwbc", "model=boundary&top=0,1&right=1,0&bottom=1,0&left=0,2"),
@@ -1620,7 +1620,7 @@ def test_every_example_opens(local_page, k):
     assert p.value("n") == int(want["n"])
     assert f"seed {want['seed']}" in p.text("shown-info")
     assert "could not" not in p.text("exact-info")
-    assert "#v=2" in p.page.url                       # still names the picture
+    assert re.search("#v=[23]&", p.page.url)                       # still names the picture
     assert p.page.evaluate("document.getElementById('examples').value") == ""
     if want.get("c1", "").startswith("1.414"):
         assert "shuffling" in p.download("btn-save-types")   # really Delta = 0
@@ -2148,10 +2148,34 @@ def test_a_link_to_an_approximate_sample(local_page):
     assert local_page.page.is_disabled("#btn-exact")                # none there
 
 
+@pytest.mark.parametrize("extra", ["", "&average=12"])
+def test_approximate_averages_and_samples_from_old_links(local_page, extra):
+    """v=2 with an average, and below Delta = -4, where they were wrong."""
+    from sixvertex import grown_sample
+    p, tab = local_page, local_page.page
+    link = ("#v=2&model=dwbc&n=70&a1=1&a2=1&b1=1&b2=1&c1={0}&c2={0}&seed=4"
+            "&draw=grown" + extra)
+    tab.evaluate("h => { location.hash = h; }", link.format(4))
+    p.wait_text("exact-info", "were wrong")
+    tab.evaluate("h => { location.hash = h; }", link.format(2))
+    wait_drawn(p, "independent approximate" if extra else "approximate sample")
+    H = grown_sample(70, dict(a1=1, a2=1, b1=1, b2=1, c1=2, c2=2), 4, program=2)[0]
+    assert (table(p.download("btn-save-heights")) == H).all()
+    assert "v=2" in p.download("btn-save-heights")
+    p.click("btn-grow")                             # the next is a new one
+    time.sleep(1)
+    assert "v=3" in p.download("btn-save-heights")
+
+
 def test_when_there_is_an_approximate_sample(local_page):
     p, tab = local_page, local_page.page
     grow = lambda: tab.is_enabled("#btn-grow")
     assert grow()
+    p.set("c1-weight", 3)
+    assert grow()                                                   # Delta = -3.5
+    p.set("a1-weight", .6)
+    assert not grow()                                               # Delta = -6.4
+    p.set("a1-weight", 1)
     p.set("c1-weight", .3)                                          # Delta = 0.955
     assert not grow()
     p.set("c1-weight", 1)
@@ -2780,10 +2804,19 @@ def test_paths_are_moved_at_once_and_then_drawn_again(local_page):
 
 def test_a_shared_approximate_sample_is_the_package_s(browser, base_url):
     from sixvertex import grown_sample
-    q = opened(browser, f"{base_url}#v=2&model=dwbc&n=420&a1=1&a2=1&b1=1&b2=1&c1=2"
-                        "&c2=2&seed=6&draw=grown")
+    link = f"{base_url}#v=2&model=dwbc&n=420&a1=1&a2=1&b1=1&b2=1&c1=2&c2=2&seed=6&draw=grown"
+    w = dict(a1=1, a2=1, b1=1, b2=1, c1=2, c2=2)
+    q = opened(browser, link)
     wait_drawn(q, "approximate sample", timeout=60)
-    H = grown_sample(420, dict(a1=1, a2=1, b1=1, b2=1, c1=2, c2=2), master_seed=6)[0]
+    # a link from before names the sample it did then, and stays as it is
+    assert "v=2" in q.page.evaluate("location.hash")
+    H = grown_sample(420, w, master_seed=6, program=2)[0]
+    assert (table(q.download("btn-save-heights")) == H).all()
+    q.page.close()
+    q = opened(browser, link.replace("v=2", "v=3"))
+    wait_drawn(q, "approximate sample", timeout=60)
+    assert "v=3" in q.page.evaluate("location.hash")
+    H = grown_sample(420, w, master_seed=6)[0]
     assert (table(q.download("btn-save-heights")) == H).all()
     # and stopped half way, the team is there for the next
     q.page.evaluate("location.hash = '#v=2&model=dwbc&n=2000&a1=1&a2=1&b1=1&b2=1"

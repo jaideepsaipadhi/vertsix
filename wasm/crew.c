@@ -16,6 +16,9 @@
  * 2^32, the next band began in the wrong place, and the step is done again by
  * one thread.
  *
+ * THE SMALLEST SIZE is not cut up: its chains are apart from one another, and
+ * each is one thread's.
+ *
  * Included by team.c.
  */
 static struct {
@@ -33,7 +36,7 @@ static struct {
     const uint8_t *only;
 } crew;
 
-enum { FOR_SAMPLE, CREW_SWEEP, CREW_TURN, CREW_FLIP, CREW_TALLY };
+enum { FOR_SAMPLE, CREW_SWEEP, CREW_TURN, CREW_FLIP, CREW_TALLY, CREW_CHAIN };
 
 /* Before the first step of a sample; 0 if out of memory. */
 static int crew_open(loops_t *s) {

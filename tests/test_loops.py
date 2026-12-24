@@ -125,7 +125,7 @@ def test_the_edge_is_where_it_should_be():
 
 
 @pytest.mark.parametrize("n", [2, 3, 5, 63, 64, 65, 127, 129, 200])
-@pytest.mark.parametrize("w", [weights(1, 1, 1), weights(1, 1.5, 1), weights(1, 1, 4),
+@pytest.mark.parametrize("w", [weights(1, 1, 1), weights(1, 1.5, 1), weights(1, 1, 3),
                                weights(1, 1, .5)])
 def test_it_gives_height_functions(n, w):
     H = grown_sample(n, w, master_seed=n)[0].astype(int)
@@ -142,15 +142,17 @@ def test_seeds_and_refusals():
     assert info["exact"] is False
     assert (one == grown_sample(70, w, master_seed=1)[0]).all()
     assert (one != grown_sample(70, w, master_seed=2)[0]).any()
-    for bad in (weights(1, 3, 1), weights(1, 1, .4), weights(0, 1, 1)):
+    for bad in (weights(1, 3, 1), weights(1, 1, .4), weights(0, 1, 1),
+                weights(1, 1, 3.2)):
         with pytest.raises(ValueError):
             grown_sample(20, bad, master_seed=1)
 
 
 @pytest.mark.skipif(shutil.which("node") is None, reason="needs node")
 def test_the_browser_draws_the_same():
-    jobs = [dict(n=n, w=w, seed=s) for n in (9, 64, 97, 150) for s, w in (
-        (1, weights(1, 1, 1)), (2 ** 40, weights(1, 1.3, 2.6)))]
+    jobs = [dict(n=n, w=w, seed=s, before=before) for n in (9, 64, 97, 150) for s, w in (
+        (1, weights(1, 1, 1)), (2 ** 40, weights(1, 1.3, 2.6)), (3, weights(1, 1.5, 1)))
+            for before in (False, True)]
     script = r"""
 const fs = require("fs"), vm = require("vm"), root = process.argv[1];
 vm.runInThisContext(fs.readFileSync(root + "/static/exact-worker.js", "utf8"));
@@ -162,5 +164,24 @@ console.log(JSON.stringify(JSON.parse(fs.readFileSync(0, "utf8")).map(j =>
                        capture_output=True, text=True, timeout=100)
     assert r.returncode == 0, r.stderr
     for j, H in zip(jobs, json.loads(r.stdout)):
-        want = grown_sample(j["n"], j["w"], master_seed=j["seed"])[0]
+        want = grown_sample(j["n"], j["w"], j["seed"], 2 if j["before"] else 3)[0]
         assert (np.reshape(H, want.shape) == want).all(), j
+
+
+@pytest.mark.parametrize("n, c", [(64, 3), (65, 10 ** .5), (130, 10 ** .5)])
+def test_the_heights_are_not_too_low(n, c):
+    """With a = b their mean is n / 2 by symmetry. For Delta below -4 what is now
+    program 2 began too low and stayed there, by a quarter of a unit at -5."""
+    x = [grown_sample(n, weights(1, 1, c), master_seed=s)[0][1:-1, 1:-1].mean() - n / 2
+         for s in range(400)]
+    assert abs(np.mean(x)) < 4 * np.std(x) / 20
+    assert .15 < np.std(x) < .35
+
+
+def test_samples_of_the_program_before_have_not_changed():
+    """Links with v=2 name them."""
+    import hashlib
+    for n, c, want in ((64, 1, "1ee6a91f8a82"), (200, 2, "f689f3e25645"),
+                       (333, 1, "f23aedd962f6")):
+        H, _ = grown_sample(n, dict(a1=1, a2=1, b1=1, b2=1.2, c1=c, c2=c), 5, program=2)
+        assert hashlib.sha1(H.tobytes()).hexdigest()[:12] == want

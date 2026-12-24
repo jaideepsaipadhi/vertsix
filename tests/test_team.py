@@ -61,9 +61,13 @@ if (!isMainThread) {
     return x.vt_crew_go(s, bands);
   };
   for (const job of grow) {
-    const go = x => draw(x, { ...job, method: "grown" });
-    const a = go(alone), b = go(team);
-    grown += a.H.every((h, i) => h === b.H[i]);
+    let good = true;
+    for (const before of [false, true]) {
+      const go = x => draw(x, { ...job, method: "grown", before });
+      const a = go(alone), b = go(team);
+      good = good && a.H.every((h, i) => h === b.H[i]);
+    }
+    grown += good;
   }
   console.log(JSON.stringify([same, [...used], grown, sizes]));
   process.exit();

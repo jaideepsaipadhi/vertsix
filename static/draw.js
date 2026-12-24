@@ -90,7 +90,7 @@
   // The server gives every file an address that changes with its contents, so
   // that a browser can keep it. The number is for a server that does not; bump
   // it with exact.wasm or the worker.
-  const LOCAL_VERSION = "23";
+  const LOCAL_VERSION = "24";
   const addressOf = (file) =>
     `${file}?v=${(window.FILE_VERSIONS || {})[file] || LOCAL_VERSION}`;
   const CREW_N = 300;                    // the same for an approximate one
@@ -208,6 +208,8 @@
   // sampler, which is a hundred times faster, and the one before it. A seed names a different
   // sample in each, so a link from before (v=1) is drawn by the older one.
   let olderProgram = false;
+  // The approximate sampler too: v=3 from when it began at exact samples.
+  let olderGrown = false;
   function program(method) {
     return olderProgram ? method
       : { cftp: "cftp-bits", aztec: "shuffle-bits" }[method] || method;
@@ -226,7 +228,7 @@
     const method = how || program(region ? "cftp"
       : isStochastic() ? "stochastic" : methodFor(w, n));
     const task = { n, w, seed, method, edge: region ? null : boundary.edge,
-                   region };
+                   region, before: method === "grown" && olderGrown };
     const need = method === "cftp-bits" ? sweepsToMeet(n, w, task.edge ? 0.6 : 1) : 0;
     if (need > LONG * (n < TEAM_N ? 1 : 2) * n * n && manyCores() > 1)
       return inSegments(task, need, onProgress).then((done) => {
@@ -1814,7 +1816,8 @@
   function pictureHash() {
     if (!shown || !shown.method || !lastFrame) return null;
     const w = shown.weights, q = new URLSearchParams();
-    q.set("v", shown.method.endsWith("bit sampler") || shown.approximate ? "2" : "1");
+    q.set("v", shown.approximate ? (shown.before ? "2" : "3")
+      : shown.method.endsWith("bit sampler") ? "2" : "1");
     q.set("model", shown.model);
     q.set("n", lastFrame.n);
     for (const [k, x] of Object.entries(w)) q.set(k, x);
@@ -1863,8 +1866,8 @@
     for (const k of VIEW_KEYS) q.delete(k);
     const own = pictureHash();
     if (own === null) return false;
-    // Only coupling from the past and shuffling come in two versions.
-    if (!/coupling|shuffling/.test(shown.method) && q.has("v"))
+    // Only these come in two versions.
+    if (!/coupling|shuffling|grown/.test(shown.method) && q.has("v"))
       q.set("v", new URLSearchParams(own.slice(1)).get("v"));
     // A link written by hand may give a weight more digits than are kept.
     const mine = new URLSearchParams(own.slice(1));
@@ -1938,7 +1941,7 @@
           throw new Error(`${name} = ${value} is outside the range allowed here`);
       } else el.value = value;
     };
-    if (!["1", "2"].includes(get("v")))
+    if (!["1", "2", "3"].includes(get("v")))
       throw new Error("it was made by a newer version of this page");
     const model = get("model");
     if (!["dwbc", "boundary", "domain", "stochastic"].includes(model))
@@ -2015,17 +2018,22 @@
       updateDeltaDisplay();
       if (boundary.error) throw new Error(boundary.error);
       const el = document.getElementById(button);
-      if (el.disabled) throw new Error("this browser cannot draw it here");
-      const hash = location.hash;
-      olderProgram = hash.startsWith("#v=1&");
+      const hash = location.hash, q = new URLSearchParams(hash.slice(1));
+      if (el.disabled || (q.get("draw") === "grown" && !canGrowHere()))
+        throw new Error(q.get("draw") === "grown" && localModule !== null
+          ? "approximate samples are for \u0394 from \u22124 to 0.9; below \u22124 " +
+            "they used to be drawn, and were wrong"
+          : "this browser cannot draw it here");
+      olderProgram = q.get("v") === "1";
+      olderGrown = q.get("v") !== "3";
       el.click();
       (async () => {
         while (exactInFlight || busy) await new Promise(r => setTimeout(r, 5));
-        olderProgram = false;                // it was for this picture only
+        olderProgram = olderGrown = false;   // it was for this picture only
         if (namesPicture(hash)) applyView(hash);
       })();
     } catch (e) {
-      olderProgram = false;
+      olderProgram = olderGrown = false;
       failed = e.message;
       localInit();
     }
@@ -3607,7 +3615,8 @@
     }
     renderFrame(frameFromSampler(sampler));
     setShown({ ...squareModel(), weights: w, seed: inf.seed,
-               method: methodName(inf), average, approximate, runs });
+               method: methodName(inf), average, approximate, runs,
+               before: inf.before });
     hudDevice.textContent = where === "the server"
       ? "drawn on the server" : inf.card
       ? "drawn on your graphics card" : "drawn in this browser";
@@ -3708,7 +3717,8 @@
                    canRunHere(w, n) ? planRuns(count) : null;
       const seeds = runSeeds(seed, plan ? plan.runs : count);
       const job = { n, w, method: program(method), region,
-                    edge: region || stoch ? null : boundary.edge };
+                    edge: region || stoch ? null : boundary.edge,
+                    before: method === "grown" && olderGrown };
       const kind = method === "grown" ? "approximate" : "exact";
       const { first, samples, sum, sumSq, cAt, lines, runSq, runLines, withCentre,
               runWithCentre } =

@@ -184,9 +184,10 @@ EXPORT(vt_shuffle) int vt_shuffle(int n, double p, const uint32_t *seed,
 
 /* Approximate samples (sixvertex/_loops.c), a step at a time. */
 EXPORT(vt_grow_open) loops_t *vt_grow_open(int n, double aa, double bb, double cc,
-                                           const uint32_t *seed, int seed_words) {
+                                           const uint32_t *seed, int seed_words,
+                                           int program) {
     int why;
-    return loops_open(n, aa, bb, cc, seed, seed_words, &why);
+    return loops_open(n, aa, bb, cc, seed, seed_words, program, &why);
 }
 /* 1 when done, 0 if not yet, -2 if out of memory. What a size used for its
  * flips is not given back until the end; all sizes together take little more

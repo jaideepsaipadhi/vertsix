@@ -301,11 +301,7 @@ static inline u64 loops_spread(u64 x) {
     x = (x | x << 2) & 0x3333333333333333ull;
     return (x | x << 1) & 0x5555555555555555ull;
 }
-/* Single flips: `every` sweeps of all, and `edge` blocks of BLOCK sweeps of the
- * tiles marked in `only`, if there are any. */
-static void loops_flips(bits_t *z, u64 *X, int n, int every, int edge,
-                        const uint8_t *only, const uint32_t *seed,
-                        int seed_words, i64 block, uint32_t purpose) {
+static void loops_load(bits_t *z, const u64 *X, int n) {
     const int W = loops_words(n);
     uint32_t *to = z->chain[0];
     for (int i = 0; i <= n; ++i)
@@ -314,6 +310,22 @@ static void loops_flips(bits_t *z, u64 *X, int n, int every, int edge,
             to[bits_at(z, i & 1, 0, w) + (i >> 1)] = (uint32_t)loops_even(x);
             to[bits_at(z, i & 1, 1, w) + (i >> 1)] = (uint32_t)loops_even(x >> 1);
         }
+}
+static void loops_unload(const bits_t *z, u64 *X, int n) {
+    const int W = loops_words(n);
+    const uint32_t *from = z->chain[0];
+    for (int i = 1; i < n; ++i)
+        for (int w = 0; w < W; ++w)
+            X[(size_t)i * W + w] =
+                loops_spread(from[bits_at(z, i & 1, 0, w) + (i >> 1)])
+                | loops_spread(from[bits_at(z, i & 1, 1, w) + (i >> 1)]) << 1;
+}
+/* Single flips: `every` sweeps of all, and `edge` blocks of BLOCK sweeps of the
+ * tiles marked in `only`, if there are any. */
+static void loops_flips(bits_t *z, u64 *X, int n, int every, int edge,
+                        const uint8_t *only, const uint32_t *seed,
+                        int seed_words, i64 block, uint32_t purpose) {
+    loops_load(z, X, n);
     bits_seed(z, seed, seed_words, block, purpose);
     bits_sweeps(z, 0, every);
     z->only = only;
@@ -322,11 +334,7 @@ static void loops_flips(bits_t *z, u64 *X, int n, int every, int edge,
         bits_sweeps(z, 0, BLOCK);
     }
     z->only = NULL;
-    for (int i = 1; i < n; ++i)
-        for (int w = 0; w < W; ++w)
-            X[(size_t)i * W + w] =
-                loops_spread(to[bits_at(z, i & 1, 0, w) + (i >> 1)])
-                | loops_spread(to[bits_at(z, i & 1, 1, w) + (i >> 1)]) << 1;
+    loops_unload(z, X, n);
 }
 
 /* The heights on the rim for domain walls. */
@@ -346,6 +354,28 @@ static inline int loops_rim(int n, int i, int j) {
 #define LOOPS_LAST 16                   /* steps at the size asked for */
 #define LOOPS_STEPS 18                  /* at half of it 2 * 30, then 4 *, ... */
 
+/* THE SMALLEST SIZE, in the present program, 3. The mean is over CHAINS chains
+ * that have nothing to do with one another, so that several threads can share
+ * them. Each begins at an exact sample, by coupling from the past, and so every
+ * step counts from the first. That takes c >= a and c >= b. For other weights,
+ * which have Delta > 0, one state is made for all by 20 n^2 sweeps of single
+ * flips from the lowest, enough there, and each chain first goes LEAD steps from
+ * it that do not count, to be apart from the rest.
+ *
+ * Program 2 had one chain, which began with such sweeps for all weights and left
+ * out half its steps. Below Delta = -4 that was not enough: the heights came out
+ * too low, in the mean by a quarter of a unit at -5 and by four at -17. Nothing local
+ * is enough there, and coupling from the past takes too long, so both now refuse
+ * such weights. */
+#define CHAINS 8
+#define LEAD 32
+typedef struct {
+    int32_t *H, *sum;
+    u64 *X;
+    loops_room room;
+    bits_t *z;
+} loops_chain;
+
 typedef struct {
     int n, level, size[20];             /* size[0] = n, and halves of it */
     double aa, bb, cc;
@@ -362,6 +392,9 @@ typedef struct {
     double swell, sure;                 /* and the variance of what is known */
     uint8_t *only;                      /* the tiles at the frozen edge */
     int edge;                           /* blocks of sweeps they get in a step */
+    int program;                        /* 3, or 2 for samples named before it */
+    double *low, *high;                 /* at the smallest size, 3 only */
+    loops_chain chain[CHAINS];
 } loops_t;
 
 static void loops_close(loops_t *s) {
@@ -369,7 +402,14 @@ static void loops_close(loops_t *s) {
     bits_close(s->z);
     loops_room_free(&s->room);
     free(s->H); free(s->X); free(s->sum); free(s->shape); free(s->extra);
-    free(s->only); free(s);
+    free(s->only); free(s->low); free(s->high);
+    for (int k = 0; k < CHAINS; ++k) {
+        loops_chain *c = &s->chain[k];
+        bits_close(c->z);
+        loops_room_free(&c->room);
+        free(c->H); free(c->sum); free(c->X);
+    }
+    free(s);
 }
 
 /* Heights with the values `v` at least nearly: the greatest of the right
@@ -421,6 +461,92 @@ static int loops_steps(const loops_t *s, int level) {
     const double x = (double)s->n / s->size[level];
     const int first = (int)(LOOPS_FIRST * x * x);
     return first > most ? first : most;
+}
+
+/* Program 3: the steps each chain takes at the smallest size. As many count, all
+ * together, as did in program 2. */
+static int loops_each(const loops_t *s) {
+    return (loops_steps(s, s->levels) / 2 + CHAINS - 1) / CHAINS;
+}
+/* A state of the smallest size to begin at, in the rows X. `part` tells apart
+ * the random numbers. */
+static void loops_first(const loops_t *s, bits_t *z, u64 *X, int part) {
+    const int n = s->size[s->levels];
+    const i64 at = (i64)(16 + part) << 25;
+    if (z->ordered) {
+        for (i64 from = 2 * (i64)n * n / BLOCK + 2; from < (1 << 22); from *= 2) {
+            bits_start(z, s->low, s->high);
+            for (i64 b = from; b > 0; --b) {
+                bits_seed(z, s->seed, s->seed_words, at + b, FOR_GROWING);
+                bits_block(z);
+            }
+            if (z->chains == 1) break;
+        }
+    } else {
+        bits_split(z, s->low, z->chain[0]);
+        z->chains = 1;
+        for (i64 b = 20 * (i64)n * n / BLOCK + 1; b > 0; --b) {
+            bits_seed(z, s->seed, s->seed_words, at + b, FOR_GROWING);
+            bits_sweeps(z, 0, BLOCK);
+        }
+    }
+    z->chains = 1;
+    for (int i = 0; i <= n; ++i) {              /* for the rim */
+        int32_t row[LOOPS_SMALLEST + 1];
+        for (int j = 0; j <= n; ++j) row[j] = (int32_t)s->low[i * (n + 1) + j];
+        loops_pack(row, n, X + (size_t)i * loops_words(n));
+    }
+    loops_unload(z, X, n);
+}
+/* All of chain k. Touches nothing the others do. */
+static void loops_chain_go(const loops_t *s, int k) {
+    const loops_chain *c = &s->chain[k];
+    const int n = s->size[s->levels], m = n + 1, W = loops_words(n);
+    const int lead = c->z->ordered ? 0 : LEAD, steps = lead + loops_each(s);
+    loops_many g = loops_seed(s->seed, s->seed_words, 64 + k);
+    if (!lead) loops_first(s, c->z, c->X, k);
+    memset(c->sum, 0, (size_t)m * m * 4);
+    for (int t = 0; t < steps; ++t) {
+        loops_step(c->X, n, &s->law, &g, &c->room);
+        loops_flips(c->z, c->X, n, BLOCK, 0, NULL, s->seed, s->seed_words,
+                    ((i64)(16 + CHAINS + k) << 25) + ((i64)t << 10), FOR_GROWING);
+        if (t < lead) continue;
+        for (int i = 0; i < m; ++i) {
+            int32_t *h = c->H + (size_t)i * m, *sum = c->sum + (size_t)i * m;
+            h[0] = i;
+            loops_unpack(c->X + (size_t)i * W, n, h);
+            for (int j = 0; j < m; ++j) sum[j] += h[j];
+        }
+    }
+}
+/* What program 3 needs at the smallest size; 0 if out of memory. */
+static int loops_chains(loops_t *s) {
+    const int n = s->size[s->levels], m = n + 1;
+    const size_t all = (size_t)m * m;
+    s->low = malloc(all * 8);
+    s->high = malloc(all * 8);
+    if (!s->low || !s->high) return 0;
+    for (int i = 0; i < m; ++i)
+        for (int j = 0; j < m; ++j) {
+            s->low[i * m + j] = i > j ? i - j : j - i;
+            s->high[i * m + j] = i + j < n ? i + j : 2 * n - i - j;
+        }
+    for (int k = 0; s->levels && k < CHAINS; ++k) {
+        loops_chain *c = &s->chain[k];
+        c->H = malloc(all * 4);
+        c->sum = malloc(all * 4);
+        c->X = malloc((size_t)m * loops_words(n) * 8);
+        c->z = bits_open(n, s->aa, s->bb, s->cc, NULL);
+        if (!loops_room_get(&c->room, n) || !c->H || !c->sum || !c->X || !c->z) return 0;
+        if (c->z->ordered) continue;
+        if (!k) loops_first(s, c->z, c->X, 0);
+        else memcpy(c->X, s->chain[0].X, (size_t)m * loops_words(n) * 8);
+    }
+    return 1;
+}
+/* Is it at the smallest of several sizes, and its steps are whole chains? */
+static int loops_apart(const loops_t *s) {
+    return s->program > 2 && s->levels && s->level == s->levels;
 }
 
 /* Begin at size[level]. */
@@ -489,7 +615,10 @@ static int loops_begin(loops_t *s) {
         s->edge = (int)(LOOPS_EDGE * x * root * (1 + root) / 2 + 1.5);
     }
     s->z->parity = 0;                   /* of the height at the corner, 0 */
-    if (!s->shape) {
+    if (!s->shape && s->program > 2) {
+        if (!loops_chains(s)) return -2;
+        if (!s->levels) loops_first(s, s->z, s->X, 0);
+    } else if (!s->shape) {
         /* The smallest size: single flips, from the bottom, until settled. */
         for (int i = 0; i < m; ++i)
             for (int j = 0; j < m; ++j)
@@ -503,7 +632,7 @@ static int loops_begin(loops_t *s) {
     } else loops_rows(s);
     s->g = loops_seed(s->seed, s->seed_words, (uint32_t)s->level);
     s->step = s->counted = 0;
-    s->steps = loops_steps(s, s->level);
+    s->steps = loops_apart(s) ? CHAINS : loops_steps(s, s->level);
     if (s->level) memset(s->sum, 0, all * 4);
     return 0;
 }
@@ -589,16 +718,20 @@ static void loops_settle(loops_t *s) {
 /* Returns NULL if the weights are not ones it can do, or there is no memory;
  * *why is then 1 or 2. */
 static loops_t *loops_open(int n, double aa, double bb, double cc,
-                           const uint32_t *seed, int seed_words, int *why) {
+                           const uint32_t *seed, int seed_words, int program,
+                           int *why) {
     *why = 1;
     loops_law law;
     const double a = __builtin_sqrt(aa), b = __builtin_sqrt(bb), c = __builtin_sqrt(cc);
     if (n < 2 || n > 8192 || !loops_weights(&law, a, b, c)) return NULL;
     /* near Delta = 1 the smallest size does not settle in the time it gets */
     if ((aa + bb - cc) > 0.9 * 2 * a * b) return NULL;
+    /* nor below this, see THE SMALLEST SIZE; a hair for rounding */
+    if ((aa + bb - cc) < -4 * 2 * a * b * (1 + 1e-9)) return NULL;
     *why = 2;
     loops_t *s = calloc(1, sizeof *s);
     if (!s) return NULL;
+    s->program = program;
     s->n = n; s->aa = aa; s->bb = bb; s->cc = cc; s->law = law;
     s->seed = seed; s->seed_words = seed_words;
     s->size[0] = n;
@@ -644,6 +777,10 @@ static int loops_next(loops_t *s);
  * Returns 1 when H is done, -2 if out of memory, or 0. */
 static int loops_go(loops_t *s) {
     const int n = s->size[s->level];
+    if (loops_apart(s)) {
+        loops_chain_go(s, s->step);
+        return loops_next(s);
+    }
     loops_step(s->X, n, &s->law, &s->g, &s->room);
     loops_flips(s->z, s->X, n, s->edge ? LOOPS_INSIDE : BLOCK, s->edge, s->only,
                 s->seed, s->seed_words, ((i64)s->level << 25) + ((i64)s->step << 10),
@@ -657,6 +794,15 @@ static int loops_next(loops_t *s) {
     if (s->level && loops_wanted(s)) ++s->counted;
     if (++s->step < s->steps) return 0;
     if (!s->level) return 1;
+    if (loops_apart(s)) {
+        const int n = s->size[s->level];
+        const size_t all = (size_t)(n + 1) * (n + 1);
+        memset(s->sum, 0, all * 4);
+        for (int k = 0; k < CHAINS; ++k)
+            for (size_t q = 0; q < all; ++q) s->sum[q] += s->chain[k].sum[q];
+        memcpy(s->H, s->chain[0].H, all * 4);
+        s->counted = CHAINS * loops_each(s);
+    }
     loops_settle(s);
     --s->level;
     return loops_begin(s);
@@ -667,18 +813,21 @@ static double loops_share(const loops_t *s) {
     double all = 0, done = 0;
     for (int k = 0; k < 20 && s->size[k]; ++k) {
         const double one = (double)s->size[k] * s->size[k];
-        const int steps = loops_steps(s, k);
+        const int apart = s->program > 2 && k && k == s->levels;
+        const int steps = apart ? CHAINS * loops_each(s) : loops_steps(s, k);
         all += one * steps;
-        done += one * (k > s->level ? steps : k == s->level ? s->step : 0);
+        done += one * (k > s->level ? steps : k == s->level
+                       ? (double)steps * s->step / s->steps : 0);
     }
     return done / all;
 }
 
 /* One sample: 0, or -1 for weights it cannot do, or -2 if out of memory. */
 int sixvertex_grown_sample(int n, double aa, double bb, double cc,
-                           const uint32_t *seed, int seed_words, double *out) {
+                           const uint32_t *seed, int seed_words, int program,
+                           double *out) {
     int why, rc = 0;
-    loops_t *s = loops_open(n, aa, bb, cc, seed, seed_words, &why);
+    loops_t *s = loops_open(n, aa, bb, cc, seed, seed_words, program, &why);
     if (!s) return -why;
     while (!rc) rc = loops_go(s);
     if (rc == 1) for (size_t k = 0; k < (size_t)(n + 1) * (n + 1); ++k) out[k] = s->H[k];

@@ -768,7 +768,7 @@ class Crew {
     const { x, s } = this;
     if (Atomics.load(x.halt, 0)) throw new Error("not needed any more");
     const size = x.vt_crew_size(s), here = x.vt_crew_here();
-    if (!size) return x.vt_grow_go(s);
+    if (!size) return x.vt_crew_go(s, here);       // the chains of the first
     if (size !== this.size || here !== this.here) {
       // Another size, or more helpers than before: try the numbers about the
       // best so far, or, when helpers have come, about two thirds of them all.
@@ -794,13 +794,14 @@ class Crew {
 
 // An approximate sample, grown from a small size (sixvertex/_loops.c). For the
 // weights it can do see canGrow.
-function drawGrown(x, { n, w, seed }, progress) {
+// `before`: as it was drawn when links said v=2.
+function drawGrown(x, { n, w, seed, before }, progress) {
   x.vt_reset();
   const words = seedWords(normaliseSeed(seed));
   const sd = need(x.vt_alloc(4 * words.length));
   new Uint32Array(x.memory.buffer, sd, words.length).set(words);
   const s = need(x.vt_grow_open(n, w.a1 * w.a2, w.b1 * w.b2, w.c1 * w.c2, sd,
-                                words.length));
+                                words.length, before ? 2 : 3));
   const crew = x.threads > 1 && new Crew(x, s);
   let rc = 0, told = 0;
   while (!rc) {
@@ -813,7 +814,8 @@ function drawGrown(x, { n, w, seed }, progress) {
   if (rc !== 1) throw new Error("not enough memory for this size");
   return { H: Int16Array.from(new Int32Array(
              x.memory.buffer, x.vt_grow_heights(s), (n + 1) * (n + 1))),
-           info: { method: "grown", seed: Number(normaliseSeed(seed)) } };
+           info: { method: "grown", before: Boolean(before),
+                   seed: Number(normaliseSeed(seed)) } };
 }
 
 // Many exact samples from one (sixvertex/runs.py, _loops.c): the first by the
@@ -842,7 +844,7 @@ function canGrow(w) {
   const A = w.a1 * w.a2, B = w.b1 * w.b2, C = w.c1 * w.c2;
   const a = Math.sqrt(A), b = Math.sqrt(B), c = Math.sqrt(C);
   return A > 0 && B > 0 && C > 0 && a <= b + c && b <= a + c &&
-         A + B - C <= 0.9 * 2 * a * b;
+         A + B - C <= 0.9 * 2 * a * b && A + B - C >= -4 * 2 * a * b * (1 + 1e-9);
 }
 
 // Samples added up as an average needs them, by wasm/tally.c. The sums live in

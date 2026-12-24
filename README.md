@@ -228,17 +228,28 @@ engine, seconds:
 | 256 | -1 | 2.2 | 0.20 |
 
 So below n = 150 or so, and at any n when Δ = 0 (where the exact shuffle is much
-faster), use the exact sample. n = 1000 takes 0.9 s at Δ = 1/2 and 2.4 s at
-Δ = -1; n = 2048 takes 5 and 12 s. It also covers `|a - b| <= c` up to Δ = 0.9,
+faster), use the exact sample. n = 1000 takes 0.8 s at Δ = 1/2 and 2 s at
+Δ = -1; n = 2048 takes 5 and 12 s. It covers `|a - b| <= c` for Δ from -4 to 0.9,
 part of which no exact method reaches; at Δ = 0.95 it did not agree with long
 runs, so it is refused.
+
+The mean shape at the smallest size is that of eight separate chains, each from
+an exact sample (for c < a or c < b, from one state found by a long run). Links to
+such samples say `v=3`. **Those that say `v=2`** name samples of the program
+before, which began one chain at the lowest state; they are still drawn as they
+were (`grown_sample(..., program=2)`), but for Δ < -4. There the chain had not
+settled, and heights were too low: for a = b, where their mean must be n / 2, by
+0.25 at Δ = -5, 1.2 at -7 and 4.3 at -17 (n = 64). Such samples, and averages of
+them, should not be used, and both programs refuse those weights now. Near
+Δ = 0.75 the old one spreads heights up to a fifth too much (n = 100, b = 1.5 a,
+against 2500 long runs); the new one by up to 6%.
 
 From n = 300 the page shares one sample between the cores (`wasm/crew.c`): the
 flips by the bands of rows that an exact sample is cut in, the loops by bands whose
 labels are joined afterwards. Most of the flips are near the frozen edge, so the
 bands are cut to have as much of it each, not as many rows. It is the sample one
-thread draws, bit for bit. The steps at the smallest size are not shared: at
-n = 1000 on twelve threads they are half of 1.3 s, where one thread takes 2.5 s.
+thread draws, bit for bit. The eight chains of the smallest size are a thread's
+work each.
 
 Two things settle more slowly than the steps allow, and are seen to by
 themselves. The first version did not, and at n = 1024 had the frozen edge a

@@ -58,6 +58,7 @@ static void team_take(int32_t step, int k) {
     case CREW_TURN: crew_turn(k); break;
     case CREW_FLIP: crew_flip(k, step); break;
     case CREW_TALLY: crew_tally(k); break;
+    case CREW_CHAIN: loops_chain_go(crew.s, crew.s->step + k); break;
     default:
         if (bands_go(&team.s, k, step, team.first, team.block, team.t0, team.seed,
                      team.seed_words, FOR_CFTP))
@@ -158,7 +159,17 @@ EXPORT(vt_help_stack) void *vt_help_stack(int me) {
  * size, and on to the next after its last. */
 static int crew_go(loops_t *s, int bands) {
     const int n = s->size[s->level];
-    if (bands < 2 || !s->edge) return loops_go(s);
+    if (loops_apart(s) && bands > CHAINS - s->step) bands = CHAINS - s->step;
+    if (bands < 2) return loops_go(s);
+    if (loops_apart(s)) {
+        int rc = 0;
+        team.bands = bands;
+        team.what = CREW_CHAIN;
+        team_step(team_ready());
+        while (bands--) rc = loops_next(s);
+        return rc;
+    }
+    if (!s->edge) return loops_go(s);
     if (crew.level != s->level) {
         if (!bands_open(&crew.b, s->z, MOST_BANDS)) return -2;
         crew.level = s->level;
@@ -236,7 +247,7 @@ EXPORT(vt_crew_open) int vt_crew_open(loops_t *s) { return crew_open(s); }
 EXPORT(vt_crew_go) int vt_crew_go(loops_t *s, int bands) { return crew_go(s, bands); }
 /* Threads there are by now: helpers take a while to start. */
 EXPORT(vt_crew_here) int vt_crew_here(void) { return 1 + LOOK(&team.here); }
-/* 0 where a step is not shared out: the sizes to begin with. */
+/* 0 where the rows are not cut in bands: the sizes to begin with. */
 EXPORT(vt_crew_size) int vt_crew_size(const loops_t *s) {
     return s->edge ? s->size[s->level] : 0;
 }
