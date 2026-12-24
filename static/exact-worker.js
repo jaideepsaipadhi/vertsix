@@ -805,6 +805,8 @@ class Tally {
     this.view(Int32Array, this.cAt, n * n).fill(0);
     if (region) this.view(Uint8Array, this.cells, n * n).set(region.cells);
     const m = n >> 1;                       // is the centre in the domain?
+    this.lines = job.method === "stochastic" || region || job.edge ? null
+      : new Float64Array(LINES * n);
     this.centre = !region || [0, 1].some(a => [0, 1].some(b =>
       region.cells[(m - a) * n + m - b]));
   }
@@ -818,6 +820,7 @@ class Tally {
     const stochastic = method === "stochastic";
     const got = draw(this.x, { ...this.job, seed }), H = got.H;
     this.view(Int16Array, this.H, size * size).set(H);
+    if (this.lines) countLines(H, n, this.lines);
     this.x.vt_tally(this.H, n, stochastic ? 1 : 0, this.cells, this.sum,
                     this.sumSq, this.cAt, this.types);
     return { got, row: [
@@ -831,10 +834,27 @@ class Tally {
     const { n } = this.job, N = (n + 1) * (n + 1);
     const out = { sum: this.view(Float64Array, this.sum, N).slice(),
                   sumSq: this.view(Float64Array, this.sumSq, N).slice(),
-                  cAt: this.view(Int32Array, this.cAt, n * n).slice() };
+                  cAt: this.view(Int32Array, this.cAt, n * n).slice(),
+                  lines: this.lines || new Float64Array(0) };
     this.x.vt_keep(0);
     return out;
   }
+}
+
+// Line k, for k = 1, 2, ..., is the k-th row of heights in from a side. With
+// domain walls the height goes down along it at exactly k steps, near where the
+// arctic curve touches that side. Adds to into[(k - 1) n + j] how many of the
+// four sides have line k go down at step j. Exchanging rows and columns, or
+// half a turn, takes every side to the top one and leaves the law as it is.
+const LINES = 5;
+function countLines(H, n, into) {
+  const size = n + 1;
+  for (let k = 1; k <= LINES && k < n; k++)
+    for (const [start, step] of [
+      [k * size, 1], [(n - k) * size + n, -1],              // top, bottom
+      [k, size], [n * size + n - k, -size]])                // left, right
+      for (let j = 0, at = start; j < n; j++, at += step)
+        if (H[at + step] < H[at]) into[(k - 1) * n + j]++;
 }
 
 function countTypes(H, n, cAt, cells, stochastic) {

@@ -38,6 +38,7 @@
   const btnAverage = document.getElementById("btn-average");
   const btnGrow = document.getElementById("btn-grow");
   const averageCount = document.getElementById("average-count");
+  const averageApprox = document.getElementById("average-approx");
   const btnStop = document.getElementById("btn-stop");
   const viewMode = document.getElementById("viewmode");
   const sweepCount = document.getElementById("sweep-count");
@@ -86,7 +87,7 @@
   // seed gives the same sample in either place. The server remains for
   // browsers that cannot run this; with one that can, the page needs no server
   // at all, only its files.
-  const LOCAL_VERSION = "17";            // bump with exact.wasm or the worker
+  const LOCAL_VERSION = "18";            // bump with exact.wasm or the worker
   const LOCAL_MAX_CFTP_N = 1024, LOCAL_MAX_AZTEC_N = 2048;
   let localModule = null;
   const localJobs = new Set();
@@ -488,7 +489,7 @@
           }
           if (data.closed) {
             if (!total) total = data.closed;
-            else for (const key of ["sum", "sumSq", "cAt"]) {
+            else for (const key of ["sum", "sumSq", "cAt", "lines"]) {
               const a = total[key], b = data.closed[key];
               for (let i = 0; i < a.length; i++) a[i] += b[i];
             }
@@ -548,7 +549,9 @@
   //   n, count, method, seeds
   //   mean, variance   of the height, at the (n+1)^2 lattice corners
   //   cDensity         chance of a c vertex, at the n^2 faces
-  //   samples          per sample: [a1, a2, b1, b2, c1, c2, centre height]
+  //   samples          per sample: [a1, a2, b1, b2, c1, c2, centre height, ...]
+  //   lines            see countLines in exact-worker.js; domain wall only
+  //   kind             "exact" or "approximate"
   let averages = null;
   const AVERAGE_VIEWS = { "avg-mean": "mean", "avg-var": "variance",
                           "avg-c": "cDensity" };
@@ -561,6 +564,8 @@
     }
     const box = document.getElementById("average-results");
     if (box) box.style.display = a ? "" : "none";
+    if (a) document.getElementById("btn-avg-lines").style.display =
+      a.lines ? "" : "none";
     if (a) drawHistogram();
     if (!a && viewMode.value in AVERAGE_VIEWS) viewMode.value = "height";
   }
@@ -1736,7 +1741,8 @@
     const link = pictureLink();
     if (link) out.push(`link: ${link}`);
     if (shown.average)
-      out.push(`averages: over ${shown.average} independent exact samples, ` +
+      out.push(`averages: over ${shown.average} independent ` +
+               `${shown.approximate ? "APPROXIMATE" : "exact"} samples, ` +
                "of which the seed above names the first");
     return out;
   }
@@ -1919,7 +1925,10 @@
         }
     }
     document.getElementById("seed").value = get("seed");
-    if (average !== null) averageCount.value = average;
+    if (average !== null) {
+      averageCount.value = average;
+      averageApprox.checked = q.get("draw") === "grown";
+    }
     nOut.textContent = nSlider.value;
     modelSel.value = model;
     return average !== null ? "btn-average"
@@ -1998,7 +2007,8 @@
           `c=${t(w.c1)}/${t(w.c2)}`;
     let text = `picture: n=${lastFrame ? lastFrame.n : "?"}, ${params}, ` +
                `seed ${shown.seed}` +
-               (shown.average ? `, ${shown.average} exact samples`
+               (shown.average ? `, ${shown.average} ` +
+                 `${shown.approximate ? "APPROXIMATE" : "exact"} samples`
                 : shown.approximate ? ", APPROXIMATE"
                 : shown.method ? ", exact" : ", Markov chain");
     // A running chain picks new weights up on its next step; a still picture
@@ -2222,7 +2232,8 @@
     const lines = [`vertsix height along ${cut.name}, n = ${lastFrame.n}`,
                    ...describeShown()];
     if (averages) lines.push(`mean and standard deviation of one sample, ` +
-                             `from ${averages.count} exact samples`);
+                             `from ${averages.count} ` +
+                             `${averages.kind} samples`);
     lines.push("columns: position, row, column, height" +
                (averages ? ", mean, sd" : ""));
     downloadText(`vertsix_section_n${lastFrame.n}.txt`,
@@ -3472,6 +3483,7 @@
   // when the sequential method was the server's alone: links to averages
   // depend on it.
   function averageMethod(w, n) {
+    if (averageApprox.checked && canGrowHere()) return "grown";
     if (isStochastic()) return localModule === null ? null : "stochastic";
     if (isDomain())
       return localModule !== null && n <= LOCAL_MAX_CFTP_N &&
@@ -3480,10 +3492,18 @@
       : exactMethod(w, Math.max(n, MAX_EXACT_N + 1));
   }
 
+  function canGrowHere() {
+    return localModule !== null && !isStochastic() && !isDomain() &&
+           !isBoundary() && canGrow(currentWeights());
+  }
+
   function updateAverageButton() {
+    averageApprox.disabled = !canGrowHere();
     const ok = averageMethod(currentWeights(), parseInt(nSlider.value, 10));
     btnAverage.disabled = !ok || exactInFlight;
   }
+
+  averageApprox.addEventListener("change", updateAverageButton);
 
   btnAverage.addEventListener("click", async () => {
     if (exactInFlight) return;
@@ -3520,7 +3540,8 @@
       const seeds = runSeeds(seed, count);
       const job = { n, w, method: program(method), region,
                     edge: region || stoch ? null : boundary.edge };
-      const { first, samples, sum, sumSq, cAt } = await tallyMany(job, seeds, (some) => {
+      const kind = method === "grown" ? "approximate" : "exact";
+      const { first, samples, sum, sumSq, cAt, lines } = await tallyMany(job, seeds, (some) => {
         done += some;
         const left = (Date.now() - startTime) / done * (count - done) / 1000;
         btnAverage.textContent = `averaging... ${done} of ${count}`;
@@ -3539,7 +3560,8 @@
       else if (domain) acceptDomain(shownFrame, w, domain, count);
       else acceptExact(shownFrame, w, requestedGen, "this browser", count);
       setAverages({
-        n, count, seeds, samples, cells, job,
+        n, count, seeds, samples, cells, job, kind,
+        lines: lines.length ? lines : null,
         inside: (i, j) => cornerInDomain(shownFrame, i, j),
         mean: sum.map(x => x / count),
         variance: sumSq.map((x, i) =>
@@ -3553,11 +3575,11 @@
       const m = c.reduce((a, b) => a + b) / count;
       const v = c.reduce((a, b) => a + (b - m) ** 2, 0) / (count - 1);
       exactInfo.textContent =
-        `${count} independent exact samples. c vertices per sample: ` +
+        `${count} independent ${kind} samples. c vertices per sample: ` +
         `${m.toFixed(2)} \u00b1 ${Math.sqrt(v / count).toFixed(2)} ` +
         `(standard error), out of ` +
         `${cells ? cells.reduce((a, b) => a + b) : n * n} vertices`;
-      hudStatus.textContent = `average of ${count} exact samples`;
+      hudStatus.textContent = `average of ${count} ${kind} samples`;
     } catch (err) {
       // A stopped run is thrown away, not averaged over what had finished:
       // CFTP takes longer for some samples than others, so the ones that
@@ -3593,19 +3615,54 @@
                          < 1e-9 * w.c1 * w.c2 },
     corner: { of: r => r[8], tracyWidom: w => w.b1 > w.b2 },
   };
+  // And the steps where line k goes down (countLines in exact-worker.js), as
+  // columns 1 to n, over all samples and all four sides. For Delta < 1, less
+  // their mean and over a constant times sqrt(n), they are in the limit the
+  // eigenvalues of the k x k corner of one GUE matrix: V. Gorin and
+  // K. Liechty, arXiv:2310.12735.
+  for (const k of [1, 2, 3, 4, 5]) QUANTITIES[`line${k}`] = { line: k };
+
+  // [value, how often] for each sample, or for each column.
+  function histogramValues(quantity) {
+    const { samples, lines, n } = averages, k = quantity.line;
+    if (!k) return samples.map(r => [quantity.of(r), 1]);
+    return Array.from({ length: n }, (_, j) => [j + 1, lines[(k - 1) * n + j]])
+      .filter(([, c]) => c > 0);
+  }
+  function spreadOf(v) {
+    const N = v.reduce((a, [, c]) => a + c, 0);
+    const mean = v.reduce((a, [b, c]) => a + b * c, 0) / N;
+    const moment = (k) => v.reduce((a, [b, c]) => a + c * (b - mean) ** k, 0) / N;
+    return { N, mean, moment, sd: Math.sqrt(moment(2)) };
+  }
+
+  // The density of one eigenvalue, picked at random, of a k x k GUE matrix with
+  // entries of variance 1, scaled to variance 1 (it is k): the mean square of
+  // the first k Hermite functions.
+  function eigenvalueDensity(k) {
+    return (z) => {
+      const x = z * Math.sqrt(k);
+      let before = 0, h = Math.exp(-x * x / 4) / (2 * Math.PI) ** 0.25, sum = 0;
+      for (let j = 0; j < k; j++) {
+        sum += h * h;
+        [before, h] = [h, (x * h - Math.sqrt(j) * before) / Math.sqrt(j + 1)];
+      }
+      return sum / Math.sqrt(k);
+    };
+  }
 
   function drawHistogram() {
     if (!averages) return;
-    const { samples, job } = averages;
-    const has = (q) => samples.every(r => !Number.isNaN(QUANTITIES[q].of(r)));
+    const { samples, lines, job, n } = averages;
+    const has = (q) => (QUANTITIES[q].line ? lines !== null
+      : samples.every(r => !Number.isNaN(QUANTITIES[q].of(r))));
     for (const o of histogramOf.options) o.disabled = o.hidden = !has(o.value);
     if (!has(histogramOf.value)) histogramOf.value = "c";
     const quantity = QUANTITIES[histogramOf.value];
-    const v = samples.map(quantity.of), N = v.length;
-    const mean = v.reduce((a, b) => a + b, 0) / N;
-    const moment = (k) => v.reduce((a, b) => a + (b - mean) ** k, 0) / N;
-    const sd = Math.sqrt(moment(2));
-    const lo = v.reduce((a, b) => Math.min(a, b)), hi = v.reduce((a, b) => Math.max(a, b));
+    const line = quantity.line, v = histogramValues(quantity);
+    const { N, mean, moment, sd } = spreadOf(v);
+    const lo = v.reduce((a, [b]) => Math.min(a, b), Infinity);
+    const hi = v.reduce((a, [b]) => Math.max(a, b), -Infinity);
     if (lo === hi) {
       histogramPlot.innerHTML = "";
       histogramNote.textContent = `${lo} in every sample`;
@@ -3613,10 +3670,10 @@
     }
     // One bar for each value it can take, or for a few of them if many.
     const gcd = (a, b) => (b ? gcd(b, a % b) : a);
-    const step = v.reduce((g, x) => gcd(g, x - lo), 0);
+    const step = v.reduce((g, [x]) => gcd(g, x - lo), 0);
     const per = Math.ceil(((hi - lo) / step + 1) / 45), width = step * per;
     const bars = new Array(Math.floor((hi - lo) / width) + 1).fill(0);
-    for (const x of v) bars[Math.floor((x - lo) / width)]++;
+    for (const [x, c] of v) bars[Math.floor((x - lo) / width)] += c;
     // The bar for the values lo .. lo + width - step is centred on them.
     const left = lo - step / 2, right = left + bars.length * width;
     const tw = quantity.tracyWidom && quantity.tracyWidom(job.w);
@@ -3627,7 +3684,7 @@
         : TRACY_WIDOM[k] + (t - k) * (TRACY_WIDOM[k + 1] - TRACY_WIDOM[k]);
     };
     const W = 240, H = 120, B = 16, T = 4;
-    const top = 1.08 * Math.max(...bars, N * width / sd * (tw ? 0.42 : 0.4));
+    const top = 1.08 * Math.max(...bars, N * width / sd * (tw ? 0.42 : line ? 0.46 : 0.4));
     const x = (a) => (4 + (W - 8) * (a - left) / (right - left)).toFixed(1);
     const y = (c) => (T + (H - T - B) * (1 - c / top)).toFixed(1);
     const curve = (f) => "M" + Array.from({ length: 121 }, (_, k) => {
@@ -3638,14 +3695,33 @@
       return `<rect x="${x(left + k * width)}" y="${y(c)}" ` +
         `width="${((W - 8) / bars.length * 0.88).toFixed(2)}" ` +
         `height="${(y(0) - y(c)).toFixed(1)}" class="bar"><title>` +
-        `${a}${b > a ? ` to ${b}` : ""}: ${c} samples</title></rect>`;
+        `${a}${b > a ? ` to ${b}` : ""}: ${c} ${line ? "times" : "samples"}</title></rect>`;
     }).join("") + `<path d="M4 ${H - B}H${W - 4}" class="axis"/>` +
       `<path d="${curve(normal)}" class="normal"/>` +
       (tw ? `<path d="${curve(tracy)}" class="mean"/>` : "") +
+      (line > 1 ? `<path d="${curve(eigenvalueDensity(line))}" class="mean"/>` : "") +
       `<text x="4" y="${H - 4}">${lo}</text>` +
       `<text x="${W - 4}" y="${H - 4}" text-anchor="end">${hi}</text>`;
     const skew = sd ** -3 * moment(3);
     const num = (a, d) => a.toFixed(d).replace("-", "\u2212");
+    if (line) {
+      const one = spreadOf(histogramValues(QUANTITIES.line1));
+      const curveOf = arcticCurve(job.w);     // it touches the top side here
+      const touch = curveOf && curveOf.reduce((a, p) => (p[1] < a[1] ? p : a))[0];
+      histogramNote.textContent =
+        `Where line ${line} in from a side goes down (${line === 1 ? "once"
+          : `${line} times`}), over ${averages.count} samples and four sides. ` +
+        `Mean ${((mean - 0.5) / n).toFixed(3)} n` +
+        (touch ? `; the arctic curve touches at ${touch.toFixed(3)} n` : "") +
+        `. s.d. ${(sd / Math.sqrt(n)).toFixed(4)} \u221an. ` +
+        (line === 1 ? "Dashed: normal, the limit as n grows."
+          : `Variance ${(sd * sd / one.moment(2)).toFixed(2)} times that of ` +
+            `line 1; in the limit ${line}. Blue: an eigenvalue of a ` +
+            `${line} \u00d7 ${line} GUE matrix, the limit as n grows, with the ` +
+            "same mean and s.d. Dashed: normal.") +
+        " (Gorin and Liechty, for \u0394 < 1.)";
+      return;
+    }
     histogramNote.textContent =
       `mean ${num(mean, 2)}, s.d. ${(sd * Math.sqrt(N / (N - 1))).toFixed(2)}, ` +
       `skewness ${num(skew, 3)} \u00b1 ${Math.sqrt(6 / N).toFixed(3)}. ` +
@@ -3662,7 +3738,17 @@
     const { n, seeds, samples } = averages;
     const lines = [`vertsix ${what}, n = ${n}`, ...describeShown()];
     let rows;
-    if (what === "per-sample statistics") {
+    if (what === "GUE corners counts") {
+      const L = averages.lines.length / n;
+      lines.push(
+        "line k is the k-th row of heights in from a side; along it the height " +
+        "goes down at k steps. How often it does at step j, over all samples " +
+        "and all four sides, each turned to the top (exchange of rows and " +
+        "columns, half a turn)",
+        `columns: j, line 1, ..., line ${L}`);
+      rows = Array.from({ length: n }, (_, j) => [j + 1,
+        ...Array.from({ length: L }, (_, k) => averages.lines[k * n + j])]);
+    } else if (what === "per-sample statistics") {
       lines.push(
         "columns: a1 a2 b1 b2 c1 c2 (numbers of vertices), " +
         `height at corner (${n >> 1}, ${n >> 1}), length of the frozen ` +
@@ -3696,6 +3782,7 @@
     ["btn-avg-mean", "mean height", "mean_height"],
     ["btn-avg-var", "height variance", "height_variance"],
     ["btn-avg-c", "c-vertex density", "c_density"],
+    ["btn-avg-lines", "GUE corners counts", "gue_corners"],
     ["btn-avg-samples", "per-sample statistics", "per_sample"]])
     document.getElementById(id).addEventListener("click", () => {
       if (averages) downloadText(
@@ -3754,8 +3841,7 @@
   btnStop.addEventListener("click", () => stopLocal("stopped"));
 
   function updateGrowButton() {
-    btnGrow.disabled = exactInFlight || localModule === null || isStochastic() ||
-      isDomain() || isBoundary() || !canGrow(currentWeights());
+    btnGrow.disabled = exactInFlight || !canGrowHere();
   }
 
   // Fast and approximate. Everything it writes, on the page and in files, says

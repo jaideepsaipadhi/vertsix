@@ -601,6 +601,25 @@ other Δ the page draws the curve and claims nothing. Convergence is slow: with
 -0.134 ± 0.055 at the stochastic corner, n = 150, against -0.224 in the limit.
 Both are among the examples and take 1.3 s and 1.2 s on two cores.
 
+**GUE corners.** With domain walls, the k-th row of heights in from a side goes
+down at exactly k steps, near where the arctic curve touches that side. V. Gorin
+and K. Liechty (arXiv:2310.12735) proved that for every Δ < 1 these positions,
+centred and over a constant times √n, tend to the eigenvalues of the corners of
+one GUE matrix. An average counts them for k = 1 to 5 over all samples and all
+four sides, which have the same law, and the histogram draws the density of an
+eigenvalue of a k × k GUE matrix over them, at the counts' own mean and standard
+deviation. Two things are left to compare besides the shape: the mean with the
+point where the arctic curve touches, and the variance, which should be k times
+that of line 1. At Δ = 1/2 and n = 100, 2000 samples give 1.86, 2.67, 3.45 and
+4.20 for k = 2 to 5, and the k separate bumps are plain to see. "save GUE corners
+counts" has the numbers.
+
+**Averages of approximate samples.** With "of approximate samples" ticked, an
+average is over samples of the kind above, which are not exact, and it says so
+everywhere. For n = 256 or more, where exact samples take long, it is the way to
+see a variance; and it does Δ from 1/2 to 0.9, where there are no exact ones. The
+systematic errors listed above do not average away.
+
 **Examples.** The list at the top of the panel holds ordinary links, in
 `static/index.html`; a test opens each. "copy link" also carries the view, the
 arctic curve, the cross section and the histogram (`view`, `arctic`,

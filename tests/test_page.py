@@ -1603,7 +1603,10 @@ def test_every_example_opens(local_page, k):
     from urllib.parse import parse_qs
     p, link = local_page, example_links()[k]
     want = {a: b[0] for a, b in parse_qs(link[1:]).items()}
-    said = ("independent exact" if "average" in want else "exact stochastic"
+    grown = want.get("draw") == "grown"
+    said = ("independent approximate" if "average" in want and grown
+            else "independent exact" if "average" in want
+            else "approximate sample" if grown else "exact stochastic"
             if want["model"] == "stochastic" else "exact sample")
     p.page.select_option("#examples", link)
     wait_drawn(p, said)
@@ -2157,8 +2160,8 @@ def test_when_there_is_an_approximate_sample(local_page):
     assert grow()
     follow = "#v=2&model=dwbc&n=2048&a1=1&a2=1&b1=1&b2=1&c1=2&c2=2&seed=4&draw=grown"
     tab.evaluate("h => { location.hash = h; }", follow)             # and stopped
-    time.sleep(.8)
-    assert "growing" in p.text("btn-grow")
+    tab.wait_for_function("document.getElementById('btn-grow').textContent"
+                          ".includes('growing')")
     p.click("btn-stop")
     time.sleep(.3)
     assert "stopped" in p.text("exact-info")
@@ -2178,3 +2181,119 @@ def test_an_approximate_sample_for_old_weights_is_dropped(local_page):
     time.sleep(.3)
     assert p.text("hud-status") != "approximate sample"
     assert "APPROXIMATE" not in p.text("shown-info")
+
+
+def lines_of(H, k):
+    """The columns where line k in from each side goes down, side by side."""
+    n = len(H) - 1
+    return [np.flatnonzero(np.diff(np.asarray(r, int)) < 0) + 1 for r in
+            (H[k], H[n - k][::-1], H[:, k], H[:, n - k][::-1])]
+
+
+def test_the_gue_corners_counts(local_page):
+    p = local_page
+    p.page.uncheck("#symmetric-check")
+    for k, x in dict(a1=1, a2=2, b1=1.5, b2=1, c1=2, c2=2).items():
+        p.set(f"{k}-weight", x)
+    p.set("seed", 3)
+    p.size(16)
+    p.set("average-count", 25)
+    p.click("btn-average")
+    p.wait_text("exact-info", "independent exact samples")
+    A = saved_array(p)
+    text = p.download("btn-avg-lines")
+    T = table(text)
+    assert T.shape == (16, 6) and (T[:, 0] == np.arange(1, 17)).all()
+    for k in range(1, 6):
+        at = [x for H in A for x in lines_of(H, k)]
+        assert all(len(x) == k for x in at)           # a monotone triangle
+        at = np.concatenate(at)
+        assert (T[:, k] == np.bincount(at, minlength=17)[1:]).all()
+        p.page.select_option("#histogram-of", f"line{k}")
+        assert sum(c for *_, c in bars(p)) == 100 * k
+        note = p.text("histogram-note")
+        assert f"Mean {(at.mean() - .5) / 16:.3f} n" in note
+        assert ("times that of" in note) == (k > 1)
+    assert "over 25 independent exact samples" in text
+
+
+def test_the_gue_curves(local_page):
+    """As drawn, against eigenvalues of random matrices and the variance k."""
+    p = local_page
+    average(p, 200, n=40, c=2)
+    rng = np.random.default_rng(1)
+    for k in (2, 3, 5):
+        p.page.select_option("#histogram-of", f"line{k}")
+        d = p.page.evaluate("document.querySelector('#histogram-plot "
+                            ".mean').getAttribute('d')")
+        xy = np.array([q.split() for q in d[1:].split("L")], float)
+        T = table(p.download("btn-avg-lines"))
+        N, m = T[:, k].sum(), (T[:, 0] * T[:, k]).sum() / T[:, k].sum()
+        sd = (T[:, k] * (T[:, 0] - m) ** 2).sum() / N
+        got = bars(p)
+        lo, hi = got[0][0] - .5, got[-1][1] + .5
+        z = (lo + (xy[:, 0] - 4) / 232 * (hi - lo) - m) / sd ** .5
+        f = 104 - xy[:, 1]                         # height above the axis
+        f /= (f[1:] + f[:-1]).sum() / 2 * (z[1] - z[0])
+        X = rng.normal(size=(200000, k, k)) + 1j * rng.normal(size=(200000, k, k))
+        e = np.linalg.eigvalsh((X + X.conj().transpose(0, 2, 1)) / 2).ravel()
+        assert abs(e.var() - k) < .03 * k
+        edges = np.linspace(-2, 2, 21)
+        inside = (z[0] < -2) and (z[-1] > 2)
+        assert inside
+        want = np.histogram(e / k ** .5, edges)[0] / len(e) / .2
+        assert np.abs(np.interp((edges[1:] + edges[:-1]) / 2, z, f) - want).max() < .02
+
+
+def test_no_gue_corners_without_domain_walls(local_page):
+    p = local_page
+    average_stochastic(p, 5)
+    assert p.page.evaluate(
+        "document.querySelector('#histogram-of [value=line1]').disabled")
+    assert not p.page.is_visible("#btn-avg-lines")
+
+
+def test_averages_of_approximate_samples(local_page, browser):
+    from sixvertex import grown_sample
+    p = local_page
+    p.set("c1-weight", .7)                           # Delta = 0.755: only these
+    p.size(40)
+    assert p.disabled("btn-average") and not p.disabled("average-approx")
+    p.page.check("#average-approx")
+    assert not p.disabled("btn-average")
+    p.set("seed", 5)
+    p.set("average-count", 12)
+    p.click("btn-average")
+    p.wait_text("exact-info", "12 independent approximate samples", timeout=60)
+    assert p.text("hud-status") == "average of 12 approximate samples"
+    assert "12 APPROXIMATE samples" in p.text("shown-info")
+    stats = p.download("btn-avg-samples")
+    assert "over 12 independent APPROXIMATE samples" in stats
+    assert "NOT exact" in stats and "exact sample:" not in stats
+    seeds = re.search(r"^# seeds: (.*)$", stats, re.M).group(1).split()
+    w = dict(a1=1, a2=1, b1=1, b2=1, c1=.7, c2=.7)
+    H = np.array([grown_sample(40, w, int(s))[0] for s in seeds]).astype(int)
+    assert np.allclose(table(p.download("btn-avg-mean")), H.mean(0), atol=1e-12)
+    assert (saved_array(p) == H).all()
+    # its link draws it again, elsewhere, where the box is not ticked
+    p.page.evaluate("() => { navigator.clipboard.writeText = "
+                    "() => Promise.reject(); }")
+    p.click("btn-link")
+    time.sleep(.2)
+    assert "&average=12&draw=grown" in p.text("link-out")
+    q = opened(browser, p.text("link-out"))
+    wait_drawn(q, "independent approximate")
+    assert q.download("btn-avg-mean") == p.download("btn-avg-mean")
+    # and a link to exact ones unticks it
+    q.page.evaluate("h => { location.hash = h; }", "#" + GOOD + "&average=5")
+    wait_drawn(q, "5 independent exact samples")
+    assert not q.page.is_checked("#average-approx")
+    assert not q.errors
+    q.page.close()
+
+
+def test_a_ticked_box_does_nothing_where_it_does_not_apply(local_page):
+    p = local_page
+    p.page.check("#average-approx")
+    average_stochastic(p, 5)
+    assert p.page.is_disabled("#average-approx")
