@@ -614,6 +614,25 @@ that of line 1. At Δ = 1/2 and n = 100, 2000 samples give 1.86, 2.67, 3.45 and
 4.20 for k = 2 to 5, and the k separate bumps are plain to see. "save GUE corners
 counts" has the numbers.
 
+**Covariance with the centre.** An average also adds up the height at every site
+times that at the centre, and shows the covariance as a view and, among the
+histograms, as means over rings against the logarithm of the distance. Near the
+centre, where the height is flat, its fluctuations for -1 <= Δ < 1 are expected to
+be those of a Gaussian free field, whose covariance falls by 1/(π arccos Δ) for
+every factor e of distance. (That is 2K/π² with K = π/(2 arccos Δ), the Luttinger
+parameter of the XXZ chain, put together here rather than quoted; for domain walls
+the coupling is expected to vary with the slope, so this is for the centre only.
+See Granet, Budzynski, Dubail and Jacobsen, arXiv:1807.07927, and for these
+correlations Belov and Reshetikhin, arXiv:2012.05182.) From distance 3 to n/8:
+
+| Δ | n | samples | measured | 1/(π arccos Δ) |
+|---|---|---|---|---|
+| 1/2 | 128 | 4000 in runs | 0.305 | 0.304 |
+| 0 | 200 | 8000 | 0.199 | 0.203 |
+| -1/2 | 128 | 4000 in runs | 0.153 | 0.152 |
+
+No error is given for the measured slope: the rings are strongly correlated.
+
 **How it grows with n.** Under an average, this button draws as many samples at
 up to six smaller sizes, each 1/√2 of the one before and at least 12, with the
 same weights and with seeds that follow the average's, and fits the growth of the
@@ -624,7 +643,8 @@ for the frozen edge, where 1/3 is the limit, and 0.512 ± 0.009 for line 1 at th
 sides, where it is 1/2; the stochastic corner at b = 0.8, 0.2 gives 0.314 ± 0.009,
 where it is 1/3. The errors are of the sampling alone: at sizes like these the
 power is still on its way to its limit, more so for lines further in (0.531 for
-line 5). With domain walls the centre is fitted as a variance against log n. A
+line 5). With domain walls the centre is fitted as a variance against log n,
+where the same constant is expected. A
 link carries it as `growth=1`.
 
 **Exact samples in runs.** An average of independent exact samples begins a new
@@ -643,7 +663,7 @@ above some 590 for the number of c vertices, 500 for the frozen edge, 320 for th
 height at the centre, which forgets slowest. Means are unbiased as always; for the
 variance the square of the mean is taken from pairs of samples in different runs
 only, so that it is unbiased too. It is not offered at Δ = 0, where shuffling a new
-sample is faster. `tests/test_runs.py` compares three samples of each of 15,000
+sample is faster; it is for boundaries typed in as well. `tests/test_runs.py` compares three samples of each of 15,000
 runs with the 42 configurations at n = 4, and looks for any drift in twenty steps
 from 2500 exact samples at n = 40.
 

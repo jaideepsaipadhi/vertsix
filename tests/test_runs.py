@@ -64,6 +64,28 @@ def test_nothing_drifts(n, w, runs):
     assert np.abs(z).max() < 4, z
 
 
+def test_nothing_drifts_on_another_boundary():
+    from sixvertex.boundary import piecewise_boundary
+    n = 36
+    edge = piecewise_boundary(n, [0, 1 / 3], [1 / 3, 0], [.5, 0], [0, .5])
+    w = weights(1, 1.2, 1.5)
+    def numbers(H):
+        H = H.astype(int)
+        return [kinds(H)[2].sum(), H[18, 18], H[9, 27], H[27, 9],
+                (H[18, 18] - 9) ** 2, H.sum()]
+    X = []
+    for s in range(2500):
+        A = exact_run(n, w, 2, s, steps=20, boundary=edge)
+        X.append([numbers(H) for H in A])
+    rim = np.ones((n + 1, n + 1), bool)
+    rim[1:-1, 1:-1] = False
+    assert (A[1][rim] == A[0][rim]).all() and (A[1] != A[0]).any()
+    X = np.array(X, float)
+    d = X[:, 1] - X[:, 0]
+    z = d.mean(0) / (d.std(0, ddof=1) / len(d) ** .5)
+    assert np.abs(z).max() < 4, z
+
+
 def test_a_run_begins_at_the_sample_of_its_seed():
     w = weights(1, 1, 2)
     A = exact_run(30, w, 5, 9)

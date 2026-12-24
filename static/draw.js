@@ -87,7 +87,7 @@
   // seed gives the same sample in either place. The server remains for
   // browsers that cannot run this; with one that can, the page needs no server
   // at all, only its files.
-  const LOCAL_VERSION = "19";            // bump with exact.wasm or the worker
+  const LOCAL_VERSION = "20";            // bump with exact.wasm or the worker
   const LOCAL_MAX_CFTP_N = 1024, LOCAL_MAX_AZTEC_N = 2048;
   let localModule = null;
   const localJobs = new Set();
@@ -424,7 +424,7 @@
           if (next >= seeds.length) return;
           k = next++;
           worker.postMessage(plan
-            ? { module: localModule, n, w, method, run: { seed: seeds[k],
+            ? { module: localModule, n, w, method, edge, run: { seed: seeds[k],
                 count: Math.min(plan.size, plan.count - k * plan.size) } }
             : { module: localModule, n, w, method, seed: seeds[k], edge, region });
         };
@@ -507,7 +507,8 @@
           }
           if (data.closed) {
             if (!total) total = data.closed;
-            else for (const key of ["sum", "sumSq", "cAt", "lines", "runSq"]) {
+            else for (const key of ["sum", "sumSq", "cAt", "lines", "runSq", "withCentre",
+                                      "runWithCentre"]) {
               const a = total[key], b = data.closed[key];
               for (let i = 0; i < a.length; i++) a[i] += b[i];
             }
@@ -566,6 +567,7 @@
   // Averages over many exact samples, or null:
   //   n, count, method, seeds
   //   mean, variance   of the height, at the (n+1)^2 lattice corners
+  //   covariance       of the height with that at the centre, or null
   //   cDensity         chance of a c vertex, at the n^2 faces
   //   samples          per sample: [a1, a2, b1, b2, c1, c2, centre height, ...]
   //   lines            see countLines in exact-worker.js; domain wall only
@@ -573,18 +575,19 @@
   //   runs             null, or { size, lines }: samples a run, lines of each
   let averages = null;
   const AVERAGE_VIEWS = { "avg-mean": "mean", "avg-var": "variance",
-                          "avg-c": "cDensity" };
+                          "avg-c": "cDensity",
+                          "avg-cov": "covariance" };
 
   function setAverages(a) {
     averages = a;
     for (const v of Object.keys(AVERAGE_VIEWS)) {
       const opt = document.querySelector(`#viewmode option[value="${v}"]`);
-      if (opt) opt.disabled = opt.hidden = a === null;
+      if (opt) opt.disabled = opt.hidden = a === null || !a[AVERAGE_VIEWS[v]];
     }
     const box = document.getElementById("average-results");
     if (box) box.style.display = a ? "" : "none";
-    if (a) document.getElementById("btn-avg-lines").style.display =
-      a.lines ? "" : "none";
+    if (a) for (const [id, has] of [["lines", a.lines], ["cov", a.covariance]])
+      document.getElementById(`btn-avg-${id}`).style.display = has ? "" : "none";
     if (a) drawHistogram();
     if (!a && viewMode.value in AVERAGE_VIEWS) viewMode.value = "height";
   }
@@ -3521,6 +3524,9 @@
     if (isDomain())
       return localModule !== null && n <= LOCAL_MAX_CFTP_N &&
              domainWeightsOk(w) ? "cftp" : null;
+    return averageMethodExact(w, n);
+  }
+  function averageMethodExact(w, n) {
     return localModule === null ? null : isBoundary() ? methodFor(w, n)
       : exactMethod(w, Math.max(n, MAX_EXACT_N + 1));
   }
@@ -3545,7 +3551,7 @@
   // past. Shuffling, at \u0394 = 0, is faster than the steps would be.
   function canRunHere(w, n) {
     return localModule !== null && !isStochastic() && !isDomain() &&
-           !isBoundary() && exactMethod(w, Math.max(n, MAX_EXACT_N + 1)) === "cftp";
+           averageMethodExact(w, n) === "cftp";
   }
 
   // How `count` samples are shared out in runs: at least 12, so that errors can
@@ -3601,7 +3607,8 @@
       const job = { n, w, method: program(method), region,
                     edge: region || stoch ? null : boundary.edge };
       const kind = method === "grown" ? "approximate" : "exact";
-      const { first, samples, sum, sumSq, cAt, lines, runSq, runLines } =
+      const { first, samples, sum, sumSq, cAt, lines, runSq, runLines, withCentre,
+              runWithCentre } =
         await tallyMany(job, seeds, (some) => {
         done += some;
         const left = (Date.now() - startTime) / done * (count - done) / 1000;
@@ -3626,6 +3633,7 @@
       // With runs, the usual formula would be too small: the mean square of the
       // mean is taken from pairs of samples in different runs alone, which are
       // independent, so that the variance has no bias.
+      const mid = (n >> 1) * (n + 1) + (n >> 1);
       const pairs = plan && count * count - seeds.reduce((a, _, r) =>
         a + Math.min(plan.size, count - r * plan.size) ** 2, 0);
       setAverages({
@@ -3638,6 +3646,9 @@
           ? (x, i) => Math.max(0, x / count - (sum[i] ** 2 - runSq[i]) / pairs)
           : (x, i) => (x - sum[i] * sum[i] / count) / (count - 1)),
         cDensity: Float64Array.from(cAt, x => x / count),
+        covariance: withCentre.length ? withCentre.map(plan
+          ? (x, i) => x / count - (sum[i] * sum[mid] - runWithCentre[i]) / pairs
+          : (x, i) => (x - sum[i] * sum[mid] / count) / (count - 1)) : null,
       });
       viewMode.value = "avg-c";
       vertex6Legend.style.display = "none";
@@ -3694,6 +3705,19 @@
   // eigenvalues of the k x k corner of one GUE matrix: V. Gorin and
   // K. Liechty, arXiv:2310.12735.
   for (const k of [1, 2, 3, 4, 5]) QUANTITIES[`line${k}`] = { line: k };
+  // Not a quantity of a sample: drawn against the distance.
+  QUANTITIES.cov = { against: "distance" };
+
+  // Where the height is flat, as it is at the centre with domain walls, its
+  // fluctuations at -1 <= Delta < 1 are expected to be those of a Gaussian free
+  // field, with variance log n / (pi arccos Delta) + ..., and covariance
+  // -log r / (pi arccos Delta) + ... at distance r: the Luttinger parameter
+  // K = pi / (2 arccos Delta) of the XXZ chain, in 2 K / pi^2.
+  function freeField(w) {
+    const d = (w.a1 * w.a2 + w.b1 * w.b2 - w.c1 * w.c2) /
+              (2 * Math.sqrt(w.a1 * w.a2 * w.b1 * w.b2));
+    return d >= -1 && d < 1 - 1e-9 ? 1 / (Math.PI * Math.acos(d)) : null;
+  }
 
   // [value, how often] for each sample, or for each column.
   function histogramValues(quantity, of = averages) {
@@ -3747,6 +3771,52 @@
       `${QUANTITIES[q].line ? "values" : "ones"}.`;
   }
 
+  // Means over rings about the centre, against the distance on a logarithmic
+  // scale, and a line through those from 3 sites to n / 8 away.
+  function drawCovariance() {
+    const { covariance: C, n, job, count } = averages, m = n >> 1, rings = [];
+    for (let i = 0; i <= n; i++)
+      for (let j = 0; j <= n; j++) {
+        const r = Math.hypot(i - m, j - m);
+        if (r < 1 || r > n / 2 || !averages.inside(i, j)) continue;
+        const k = Math.round(4 * Math.log2(r));
+        const at = rings[k] || (rings[k] = [0, 0, 0]);
+        at[0]++; at[1] += Math.log(r); at[2] += C[i * (n + 1) + j];
+      }
+    const p = rings.filter(Boolean).map(([c, x, y]) => [x / c, y / c, c]);
+    const used = p.filter(([x]) => x >= Math.log(3) && x <= Math.log(n / 8));
+    const line = used.length > 2 ? fitLine(used.map(a => a[0]), used.map(a => a[1]),
+                                           used.map(() => 1)) : null;
+    const W = 240, H = 120, L = 30, B = 16, T = 6;
+    const lo = Math.min(0, ...p.map(a => a[1])), hi = Math.max(...p.map(a => a[1]));
+    const end = Math.log(n / 2);
+    const px = (x) => (L + (W - L - 10) * x / end).toFixed(1);
+    const py = (y) => (T + (H - T - B) * (hi - y) / (hi - lo || 1)).toFixed(1);
+    const [a, b] = line ? [used[0][0], used[used.length - 1][0]] : [0, 0];
+    histogramPlot.innerHTML =
+      `<path d="M${L} ${T}V${py(0)}H${W - 4}" class="axis"/>` +
+      (line ? `<path d="M${px(a)} ${py(line.level + line.slope * a)}L${px(b)} ` +
+              `${py(line.level + line.slope * b)}" class="mean"/>` : "") +
+      p.map(([x, y]) => `<circle cx="${px(x)}" cy="${py(y)}" r="2" class="point">` +
+        `<title>distance ${Math.exp(x).toFixed(1)}: ${y.toFixed(4)}</title></circle>`)
+        .join("") +
+      `<text x="${L - 3}" y="${T + 7}" text-anchor="end">${hi.toPrecision(3)}</text>` +
+      `<text x="${L}" y="${H - 4}">1</text>` +
+      `<text x="${W - 4}" y="${H - 4}" text-anchor="end">${(n / 2).toFixed(0)}</text>`;
+    // Only with domain walls is the centre known to be flat.
+    const free = job.region || job.edge || job.w.a1 === undefined
+      ? null : freeField(job.w);
+    histogramNote.textContent = "Covariance of the height with that at the " +
+      "centre, in rings about it, against the distance on a logarithmic scale" +
+      ` (${count} samples). Variance at the centre itself: ` +
+      `${C[m * (n + 1) + m].toFixed(3)}.` + (line
+        ? ` Blue: from distance 3 to n/8 it falls by ${(-line.slope).toFixed(3)} ` +
+          "for every factor e" + (free
+            ? `; ${free.toFixed(3)} is expected close by, 1/(\u03c0 arccos ` +
+              "\u0394), if the fluctuations are those of a Gaussian free field."
+            : ".") : "");
+  }
+
   // The density of one eigenvalue, picked at random, of a k x k GUE matrix with
   // entries of variance 1, scaled to variance 1 (it is k): the mean square of
   // the first k Hermite functions.
@@ -3769,6 +3839,7 @@
     const has = (q) => hasQuantity(q);
     for (const o of histogramOf.options) o.disabled = o.hidden = !has(o.value);
     if (!has(histogramOf.value)) histogramOf.value = "c";
+    if (histogramOf.value === "cov") return drawCovariance();
     const quantity = QUANTITIES[histogramOf.value];
     const line = quantity.line, v = histogramValues(quantity);
     const { N, mean, moment, sd } = spreadOf(v);
@@ -3862,6 +3933,7 @@
   const growthNote = document.getElementById("growth-note");
 
   function hasQuantity(q) {
+    if (q === "cov") return averages.covariance !== null;
     return QUANTITIES[q].line ? averages.lines !== null
       : averages.samples.every(r => !Number.isNaN(QUANTITIES[q].of(r)));
   }
@@ -3879,7 +3951,7 @@
   function growthAt(some) {
     const of = {}, count = some.samples.length;
     for (const q of Object.keys(QUANTITIES)) {
-      if (!hasQuantity(q)) continue;
+      if (q === "cov" || !hasQuantity(q)) continue;
       const { N, mean, sd, moment } = spreadOf(histogramValues(QUANTITIES[q], some));
       // The values of a line are several for each sample, and not independent;
       // counted as one, the error is if anything too large.
@@ -3913,13 +3985,14 @@
 
   function drawGrowth() {
     const { growth, job, count } = averages, q = histogramOf.value;
-    btnGrowth.style.display = !growth && !job.region && !job.edge &&
+    const single = q !== "cov";
+    btnGrowth.style.display = single && !growth && !job.region && !job.edge &&
       smallerSizes(averages.n).length > 1 ? "" : "none";
     const at = growth ? growth.filter(g => g.of[q] && g.of[q].sd > 0 &&
                                            g.of[q].error > 0) : [];
     for (const el of [growthPlot, growthNote, btnSaveGrowth])
-      el.style.display = growth ? "" : "none";
-    if (!growth) return;
+      el.style.display = growth && single ? "" : "none";
+    if (!growth || !single) return;
     growthPlot.innerHTML = "";
     if (at.length < 3) {
       growthNote.textContent = "too few sizes at which this varies";
@@ -3959,7 +4032,9 @@
       `${at.length} sizes. ` + (flat
         ? `Variance, against n on a logarithmic scale: ${num(slope, 3)} \u00b1 ` +
           `${error.toFixed(3)} more for every factor e.` +
-          (Math.abs(delta) < 1 ? " A straight line is expected."
+          (freeField(w) ? " A straight line is expected, with " +
+            `${freeField(w).toFixed(3)}, that is 1/(\u03c0 arccos \u0394): a ` +
+            "Gaussian free field."
             : delta < -1 ? " Expected to stay bounded as n grows." : "")
         : `s.d., both scales logarithmic: it grows like n to the power ` +
           `${num(slope, 3)} \u00b1 ${error.toFixed(3)} over these sizes` +
@@ -4056,12 +4131,15 @@
       rows = samples.map(r => r.map(v => (Number.isNaN(v) ? "nan" : v)));
     } else {
       const field = averages[{ "mean height": "mean",
-        "height variance": "variance", "c-vertex density": "cDensity" }[what]];
+        "height variance": "variance", "c-vertex density": "cDensity",
+        "covariance with the centre": "covariance" }[what]];
       const side = what === "c-vertex density" ? n : n + 1;
       lines.push(`layout: ${side} x ${side}, row i from the TOP of the picture` +
                  (side === n ? ", one value per vertex"
                              : ", one value per height") + ", tab separated");
-      if (what === "height variance")
+      if (what === "covariance with the centre")
+        lines.push(`with the height at (${n >> 1}, ${n >> 1})`);
+      if (/variance/.test(what))
         lines.push("unbiased: " + (averages.runs
           ? "the square of the mean is from pairs in different runs"
           : "divided by the number of samples minus one"));
@@ -4078,6 +4156,7 @@
     ["btn-avg-mean", "mean height", "mean_height"],
     ["btn-avg-var", "height variance", "height_variance"],
     ["btn-avg-c", "c-vertex density", "c_density"],
+    ["btn-avg-cov", "covariance with the centre", "covariance"],
     ["btn-avg-lines", "GUE corners counts", "gue_corners"],
     ["btn-avg-samples", "per-sample statistics", "per_sample"]])
     document.getElementById(id).addEventListener("click", () => {

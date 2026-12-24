@@ -23,14 +23,14 @@ def run_steps(n):
     return max(1, int(n * np.cbrt(n) / 192 + 0.5))
 
 
-def exact_run(n, weights, count, master_seed=None, steps=None):
+def exact_run(n, weights, count, master_seed=None, steps=None, boundary=None):
     """``count`` samples as an array of heights [sample, row, column]. The first
-    is bits_sample(n, weights, master_seed)."""
+    is bits_sample(n, weights, master_seed, boundary)."""
     if master_seed is None:
         master_seed = int(np.random.randint(0, 2 ** 31 - 1))
     if count < 1:
         raise ValueError("a run has at least one sample")
-    H, _ = bits_sample(n, weights, master_seed)
+    H, _ = bits_sample(n, weights, master_seed, boundary)
     out = np.empty((count, n + 1, n + 1), dtype=np.int32)
     out[0] = H
     words, k = _seed(master_seed)

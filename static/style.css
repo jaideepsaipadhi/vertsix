@@ -604,5 +604,5 @@ input[type="range"]:disabled { opacity: 0.3; }
 
 #histogram-plot .bar { fill: #e8a05c; opacity: 0.75; }
 #histogram-plot .normal { stroke: #cfc4b4; stroke-width: 1.2; stroke-dasharray: 4 3; }
-#growth-plot .point { fill: #e8a05c; }
+#growth-plot .point, #histogram-plot .point { fill: #e8a05c; }
 #growth-plot .error { stroke: #e8a05c; stroke-width: 1; }

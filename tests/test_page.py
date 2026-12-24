@@ -1605,7 +1605,8 @@ def test_every_example_opens(local_page, k):
     p, link = local_page, example_links()[k]
     want = {a: b[0] for a, b in parse_qs(link[1:]).items()}
     grown = want.get("draw") == "grown"
-    said = ("independent approximate" if "average" in want and grown
+    said = ("exact samples in" if want.get("draw") == "runs"
+            else "independent approximate" if "average" in want and grown
             else "independent exact" if "average" in want
             else "approximate sample" if grown else "exact stochastic"
             if want["model"] == "stochastic" else "exact sample")
@@ -2509,7 +2510,7 @@ def test_where_there_are_runs(local_page):
     assert kind_off(p, "runs") and not kind_off(p, "grown")
     p.set("c1-weight", 1.5)
     assert not kind_off(p, "runs")
-    for model in ("boundary", "domain", "stochastic"):
+    for model in ("domain", "stochastic"):
         p.page.select_option("#model", model)
         time.sleep(.3)
         assert kind_off(p, "runs"), model
@@ -2519,3 +2520,81 @@ def test_where_there_are_runs(local_page):
     p.size(12)
     p.click("btn-average")
     p.wait_text("exact-info", "2 exact samples in 2 runs", timeout=60)
+
+
+def test_the_covariance_with_the_centre(local_page):
+    p = local_page
+    average(p, 50, n=20, c=2)
+    H = saved_array(p).astype(float)
+    X = H.reshape(50, -1)
+    x = H[:, 10, 10]
+    want = ((X - X.mean(0)) * (x - x.mean())[:, None]).sum(0) / 49
+    text = p.download("btn-avg-cov")
+    C = table(text)
+    assert np.allclose(C.ravel(), want, atol=1e-9)
+    assert "with the height at (10, 10)" in text and "unbiased" in text
+    assert abs(C[10, 10] - table(p.download("btn-avg-var"))[10, 10]) < 1e-9
+    p.page.select_option("#viewmode", "avg-cov")
+    p.page.select_option("#histogram-of", "cov")
+    note = p.text("histogram-note").replace("\u2212", "-")
+    assert f"centre itself: {C[10, 10]:.3f}" in note
+    # the rings, from the titles of the points
+    i, j = np.indices((21, 21)) - 10
+    r = np.hypot(i, j)
+    ring = np.floor(4 * np.log2(np.where(r > 0, r, 1)) + .5)
+    seen = dict(p.page.evaluate("""() =>
+        [...document.querySelectorAll('#histogram-plot circle title')].map(t =>
+          t.textContent.match(/distance ([\\d.]+): (-?[\\d.]+)/).slice(1))"""))
+    for k in np.unique(ring[(r >= 1) & (r <= 10)]):
+        at = (ring == k) & (r >= 1) & (r <= 10)
+        got = float(seen[f"{np.exp(np.log(r[at]).mean()):.1f}"])
+        assert abs(got - C[at].mean()) < 6e-5
+
+
+def test_the_free_field_constant(local_page):
+    p = local_page
+    average(p, 20, n=40, c=1)
+    p.page.select_option("#histogram-of", "cov")
+    assert "0.304 is expected" in p.text("histogram-note")       # 3 / pi^2
+    assert not p.page.is_visible("#btn-growth")       # it is no one quantity
+    p.page.select_option("#histogram-of", "c")
+    p.click("btn-growth")
+    wait_growth(p)
+    p.page.select_option("#histogram-of", "centre")
+    assert "with 0.304" in p.text("growth-note")
+    p.page.select_option("#histogram-of", "cov")
+    assert not p.page.is_visible("#growth-plot")
+    average(p, 20, n=40, c=3)                                    # Delta = -3.5
+    p.page.select_option("#histogram-of", "cov")
+    assert "expected" not in p.text("histogram-note")
+
+
+def test_runs_on_a_boundary_typed_in(local_page):
+    from sixvertex import exact_run
+    from sixvertex.boundary import piecewise_boundary
+    p = local_page
+    p.page.select_option("#model", "boundary")       # slope 1/2 on every side
+    p.set("seed", 3)
+    p.size(24)
+    p.page.select_option("#average-kind", "runs")
+    p.set("average-count", 40)
+    p.click("btn-average")
+    p.wait_text("exact-info", "40 exact samples in 10 runs", timeout=60)
+    A = saved_array(p)
+    stats = p.download("btn-avg-samples")
+    seeds = re.search(r"^# seeds: (.*)$", stats, re.M).group(1).split()
+    edge = piecewise_boundary(24, [0, .5], [.5, 0], [.5, 0], [0, .5])
+    w = dict(a1=1, a2=1, b1=1, b2=1, c1=1, c2=1)
+    want = np.concatenate([exact_run(24, w, 4, int(s), boundary=edge) for s in seeds])
+    assert (A == want).all()
+    X = want.reshape(40, -1).astype(float)
+    run = np.arange(40) // 4
+    apart = (run[:, None] != run).astype(float)
+    x = X[:, 12 * 25 + 12]
+    cov = (X * x[:, None]).mean(0) - x @ apart @ X / apart.sum()
+    assert np.allclose(table(p.download("btn-avg-cov")).ravel(), cov, atol=1e-8)
+    assert not p.page.is_visible("#btn-avg-lines")
+    p.page.select_option("#histogram-of", "centre")
+    assert "worth about" in p.text("histogram-note")
+    p.page.select_option("#histogram-of", "cov")
+    assert "expected" not in p.text("histogram-note")

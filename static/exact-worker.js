@@ -828,10 +828,13 @@ class Tally {
     this.view(Int32Array, this.cAt, n * n).fill(0);
     if (region) this.view(Uint8Array, this.cells, n * n).set(region.cells);
     const m = n >> 1;                       // is the centre in the domain?
+    // sums of the height times that at the centre
+    this.withCentre = null;
     this.lines = job.method === "stochastic" || region || job.edge ? null
       : new Float64Array(LINES * n);
     this.centre = !region || [0, 1].some(a => [0, 1].some(b =>
       region.cells[(m - a) * n + m - b]));
+    if (this.centre) this.withCentre = new Float64Array(N);
   }
   // The memory moves when it grows, so a view is good for one use.
   view(T, at, length) { return new T(this.x.memory.buffer, at, length); }
@@ -848,7 +851,7 @@ class Tally {
   run(seed, count, tell) {
     const { n } = this.job, N = (n + 1) * (n + 1), rows = [];
     const before = this.view(Float64Array, this.sum, N).slice();
-    const lines = this.lines.slice();
+    const lines = this.lines && this.lines.slice();
     let first = null, told = performance.now(), quiet = 0;
     for (const got of drawRun(this.x, this.job, seed, count)) {
       first = first || got;
@@ -863,8 +866,15 @@ class Tally {
     tell(quiet);
     if (!this.runSq) this.runSq = new Float64Array(N);
     const sum = this.view(Float64Array, this.sum, N);
-    for (let k = 0; k < N; k++) this.runSq[k] += (sum[k] - before[k]) ** 2;
-    return { first, rows, lines: this.lines.map((v, k) => v - lines[k]) };
+    if (!this.runWithCentre) this.runWithCentre = new Float64Array(N);
+    const mid = (n >> 1) * (n + 1) + (n >> 1), own = sum[mid] - before[mid];
+    for (let k = 0; k < N; k++) {
+      const d = sum[k] - before[k];
+      this.runSq[k] += d * d;
+      this.runWithCentre[k] += d * own;
+    }
+    return { first, rows,
+             lines: lines && this.lines.map((v, k) => v - lines[k]) };
   }
 
   record(H) {
@@ -872,6 +882,10 @@ class Tally {
     const stochastic = method === "stochastic";
     this.view(Int16Array, this.H, size * size).set(H);
     if (this.lines) countLines(H, n, this.lines);
+    if (this.withCentre) {
+      const sum = this.withCentre, own = H[(n >> 1) * size + (n >> 1)];
+      for (let k = 0; k < sum.length; k++) sum[k] += own * H[k];
+    }
     this.x.vt_tally(this.H, n, stochastic ? 1 : 0, this.cells, this.sum,
                     this.sumSq, this.cAt, this.types);
     return [
@@ -887,7 +901,9 @@ class Tally {
                   sumSq: this.view(Float64Array, this.sumSq, N).slice(),
                   cAt: this.view(Int32Array, this.cAt, n * n).slice(),
                   lines: this.lines || new Float64Array(0),
-                  runSq: this.runSq || new Float64Array(0) };
+                  runSq: this.runSq || new Float64Array(0),
+                  withCentre: this.withCentre || new Float64Array(0),
+                  runWithCentre: this.runWithCentre || new Float64Array(0) };
     this.x.vt_keep(0);
     return out;
   }
