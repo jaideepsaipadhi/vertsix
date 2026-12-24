@@ -101,8 +101,10 @@ jobs:
               hdiutil attach -quiet -mountpoint disk "$f"
               rm -rf copied.app; cp -R disk/vertsix.app copied.app
               hdiutil detach -quiet disk
-              codesign --verify --deep --strict copied.app
-              try copied.app/Contents/MacOS/vertsix
+              said=$(codesign --verify --deep --strict copied.app 2>&1) ||
+                echo "::error::$f codesign: $(echo "$said" | tr '\n' ' ')"
+              try copied.app/Contents/MacOS/vertsix ||
+                { echo "::error::$f status $status: $(tr '\n' ' ' < test.log)"; exit 1; }
             done ;;
           Linux)
             sudo apt-get install -y ./dist/vertsix-*.deb

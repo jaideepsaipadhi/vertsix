@@ -8960,6 +8960,8 @@ def test_every_third_party_import_in_the_repository_is_a_declared_dependency():
 
     found = {}
     for path in sorted(root.rglob("*.py")):
+        if "node_modules" in path.parts:         # what the app is built with
+            continue
         tree = ast.parse(path.read_text(), filename=str(path))
         for node in ast.walk(tree):
             if isinstance(node, ast.Import):

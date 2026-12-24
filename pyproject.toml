@@ -41,6 +41,8 @@ dependencies = ["numpy>=1.24"]
 fast = ["numba>=0.58"]   # fastest sweep tier; the C tier in sixvertex/_sweep.c
                          # needs only a compiler and is used when numba is absent
 torch = ["torch>=2.0"]
+# what makes the wheels: tools/native.py, tools/wheel_hook.py
+release = ["ziglang==0.17.1", "build", "hatchling", "twine"]
 web = ["flask>=2.3", "gunicorn>=21.2"]
 # scipy and pytest were missing here until they were censused against the
 # source tree: tests/test_sampler.py imports scipy in twelve places and
