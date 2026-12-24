@@ -4713,7 +4713,7 @@
       "# Heights H[row][column], rows from the top, " + (shown.approximate
         ? "of an APPROXIMATE sample, NOT exact." : "of an exact sample."),
       ...(shown.model === "domain" ? ["# They are 0 outside the domain."] : []),
-      "# pip install vertsix"];
+      "# By the Python package at github.com/jaideepsaipadhi/vertsix"];
     if (/\bnp\./.test(text)) first.push("import numpy as np");
     if (shown.model === "stochastic") use.add("stochastic");
     if (shown.model === "boundary") use.add("piecewise_boundary");

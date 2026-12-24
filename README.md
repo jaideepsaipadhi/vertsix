@@ -89,6 +89,28 @@ than a failure -- compare Figure 17 of arXiv:2309.12495, whose caption notes
 that in the gaseous region "the paths form a regular zig-zag pattern, with
 only occasional defects".
 
+## The package and the app
+
+`PACKAGE.md` is about the Python package: `vertsix.sample(200, delta=-1)`,
+`vertsix.from_link(...)` for what a link of the page names, and a command line.
+From this repository, with a C compiler:
+
+```bash
+pip install git+https://github.com/jaideepsaipadhi/vertsix
+```
+
+`tools/native.py` builds the C parts for Windows, macOS and Linux, on Intel and ARM
+processors, from any one system, and `VERTSIX_TARGET=win-x64 python -m build -w`
+makes the wheel that carries them, for which nobody needs a compiler. Before one is
+loaded its source is compared with the source installed, so that it cannot draw
+other samples unnoticed.
+
+`app/` is the page as an app for the three systems, without the network.
+`.github/workflows/build.yml` builds both, installs them on every system, and
+compares samples there with known ones. To release: the same new version in
+`pyproject.toml`, `sixvertex/__init__.py` and `app/package.json`, then a tag
+`v1.2.3`, which makes a draft of a release with everything in it.
+
 ## Setup
 
 ```bash
