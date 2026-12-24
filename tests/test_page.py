@@ -2909,3 +2909,23 @@ def test_there_is_no_code_for_a_state_of_the_chain(local_page):
     local_page.click("btn-code")
     assert "Only a sample" in local_page.text("link-out")
     assert not local_page.page.is_visible("#code-out")
+
+
+def test_where_to_get_the_app_and_the_package(browser, base_url):
+    q = opened(browser, f"{base_url}#{GOOD}")
+    wait_drawn(q, "exact sample")
+    before = q.page.evaluate("location.hash")
+    q.page.click("header .get-it a")
+    assert q.page.is_visible("#get-it-section")
+    assert q.page.evaluate("location.hash") == before     # which names the picture
+    links = q.page.eval_on_selector_all("#get-it-section a", "l => l.map(a => a.href)")
+    assert links == ["https://github.com/jaideepsaipadhi/vertsix/releases/latest",
+                     "https://pypi.org/project/vertsix/"]
+    q.page.close()
+    # not in the app itself
+    tab = browser.new_page()
+    tab.add_init_script("window.VERTSIX_HOME = 'https://www.vertsix.com/'")
+    tab.goto(base_url)
+    tab.wait_for_function("document.documentElement.dataset.exact === 'browser'")
+    assert not tab.is_visible("#get-it-section") and not tab.is_visible("header .get-it")
+    tab.close()

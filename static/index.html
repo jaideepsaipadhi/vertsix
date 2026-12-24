@@ -10,7 +10,7 @@
 <link rel="icon" type="image/png" sizes="16x16" href="icons/favicon-16x16.png" />
 <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png" />
 <link rel="stylesheet" href="style.css?v=47" />
-<link rel="preload" href="exact.wasm?v=28" as="fetch" crossorigin />
+<link rel="preload" href="exact.wasm?v=29" as="fetch" crossorigin />
 </head>
 <body>
   <noscript>
@@ -65,7 +65,7 @@
     <header>
       <h1>vertsix</h1>
       <div class="subtitle">six-vertex height-function sampler &middot; domain wall boundary conditions</div>
-      <div class="credit">built by Jaideep Sai Padhi &middot; the project was proposed by Vadim Gorin</div>
+      <div class="credit">built by Jaideep Sai Padhi &middot; the project was proposed by Vadim Gorin<span class="get-it"> &middot; <a href="#get-it-section">app and Python</a></span></div>
     </header>
     <main>
       <div class="stage" id="stage">
@@ -402,6 +402,21 @@
           </div>
         </div>
 
+        <div class="section get-it" id="get-it-section">
+          <div class="section-title">on your computer</div>
+          <p class="get-text">
+            <a href="https://github.com/jaideepsaipadhi/vertsix/releases/latest" target="_blank" rel="noopener">The app</a>,
+            for Windows, Mac and Linux: this page in a window of its own, without
+            the network. It is not signed, so the system warns the first time; the
+            release says what to do.
+          </p>
+          <p class="get-text">
+            <a href="https://pypi.org/project/vertsix/" target="_blank" rel="noopener">The Python package</a>,
+            with the same samples for the same seeds:
+            <code>pip install vertsix</code>
+          </p>
+        </div>
+
         <div class="counter">
           sweeps elapsed: <span id="sweep-count">0</span><br/>
           <span id="exact-info"></span><br/>
@@ -421,7 +436,7 @@
           region contains the whole antiferroelectric phase &Delta;&lt;&minus;1,
           so &Delta;=&minus;3 is exactly samplable. At &Delta;=0 exactly,
           samples come from domino shuffling on the Aztec diamond instead,
-          up to n&nbsp;=&nbsp;2048.
+          up to n&nbsp;=&nbsp;4096.
         </p>
         <p class="note">
           <strong>How long CFTP runs.</strong> The stopping time
@@ -501,7 +516,7 @@
 <script src="arctic.js?v=1"></script>
 <script src="tracy-widom.js?v=1"></script>
 <script src="surface.js?v=1"></script>
-<script src="exact-worker.js?v=28"></script>
-  <script src="draw.js?v=114"></script>
+<script src="exact-worker.js?v=29"></script>
+  <script src="draw.js?v=115"></script>
 </body>
 </html>

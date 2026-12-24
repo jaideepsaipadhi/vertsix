@@ -609,3 +609,7 @@ input[type="range"]:disabled { opacity: 0.3; }
 
 /* the panel scrolls on its own; light bars stood out in the app */
 * { scrollbar-color: #4a3a2a #0c0a08; }
+
+.get-it a { color: var(--accent); }
+.get-text { margin: 0 0 0.6em; font-size: 0.8em; line-height: 1.5; }
+.get-text code { color: var(--accent-soft); user-select: all; white-space: nowrap; }

@@ -93,10 +93,11 @@ only occasional defects".
 
 `PACKAGE.md` is about the Python package: `vertsix.sample(200, delta=-1)`,
 `vertsix.from_link(...)` for what a link of the page names, and a command line.
-From this repository, with a C compiler:
+It is on PyPI, and the app is under
+[releases](https://github.com/jaideepsaipadhi/vertsix/releases/latest):
 
 ```bash
-pip install git+https://github.com/jaideepsaipadhi/vertsix
+pip install vertsix
 ```
 
 `tools/native.py` builds the C parts for Windows, macOS and Linux, on Intel and ARM

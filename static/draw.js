@@ -90,7 +90,7 @@
   // The server gives every file an address that changes with its contents, so
   // that a browser can keep it. The number is for a server that does not; bump
   // it with exact.wasm or the worker.
-  const LOCAL_VERSION = "28";
+  const LOCAL_VERSION = "29";
   const addressOf = (file) =>
     `${file}?v=${(window.FILE_VERSIONS || {})[file] || LOCAL_VERSION}`;
   const CREW_N = 300;                    // the same for an approximate one
@@ -4713,7 +4713,7 @@
       "# Heights H[row][column], rows from the top, " + (shown.approximate
         ? "of an APPROXIMATE sample, NOT exact." : "of an exact sample."),
       ...(shown.model === "domain" ? ["# They are 0 outside the domain."] : []),
-      "# By the Python package at github.com/jaideepsaipadhi/vertsix"];
+      "# pip install vertsix"];
     if (/\bnp\./.test(text)) first.push("import numpy as np");
     if (shown.model === "stochastic") use.add("stochastic");
     if (shown.model === "boundary") use.add("piecewise_boundary");
@@ -4790,6 +4790,15 @@
       history.replaceState(null, "", hash);
     openLink();
   });
+
+  // Not the address: that names a picture.
+  const getIt = document.getElementById("get-it-section");
+  document.querySelector("header .get-it a").addEventListener("click", (e) => {
+    e.preventDefault();
+    getIt.scrollIntoView({ block: "center" });
+  });
+  if (window.VERTSIX_HOME)                 // the app, or the package's page
+    for (const el of document.querySelectorAll(".get-it")) el.style.display = "none";
 
   sizeStage();
   localInit();
