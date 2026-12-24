@@ -794,8 +794,8 @@ class Crew {
 
 // An approximate sample, grown from a small size (sixvertex/_loops.c). For the
 // weights it can do see canGrow.
-// program: 5, or 2 to 4 for one that a link from before names.
-function drawGrown(x, { n, w, seed, program = 5 }, progress) {
+// program: 6, or 2 to 5 for one that a link from before names.
+function drawGrown(x, { n, w, seed, program = 6 }, progress) {
   x.vt_reset();
   const words = seedWords(normaliseSeed(seed));
   const sd = need(x.vt_alloc(4 * words.length));

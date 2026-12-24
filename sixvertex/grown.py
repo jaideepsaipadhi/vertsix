@@ -47,16 +47,16 @@ def _load():
     return _lib
 
 
-def grown_sample(n, weights, master_seed=None, program=5):
+def grown_sample(n, weights, master_seed=None, program=6):
     """One approximate sample with domain walls: (heights, info).
 
-    ``program=2``, ``3`` and ``4`` give the samples that links with v=2, 3 and 4
-    name. In 4 some slow waves of the height spread two or three times too much at
+    ``program=2`` to ``5`` give the samples that links with v=2 to v=5 name. In 5
+    two waves of the height spread 1.6 times too much at n = 2048. In 4 some slow waves of the height spread two or three times too much at
     n = 1024. In 3 it is so too, and if a != b heights as a whole spread far too
     much, more so the larger n is. In 2 besides, near Delta = 0.75, heights spread
     up to a fifth too much for any weights."""
-    if program not in (2, 3, 4, 5):
-        raise ValueError("program is 2, 3, 4 or 5")
+    if program not in (2, 3, 4, 5, 6):
+        raise ValueError("program is 2 to 6")
     if master_seed is None:
         master_seed = int(np.random.randint(0, 2 ** 31 - 1))
     words, count = _seed(master_seed)

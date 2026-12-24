@@ -10,7 +10,7 @@
 <link rel="icon" type="image/png" sizes="16x16" href="icons/favicon-16x16.png" />
 <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png" />
 <link rel="stylesheet" href="style.css?v=47" />
-<link rel="preload" href="exact.wasm?v=26" as="fetch" crossorigin />
+<link rel="preload" href="exact.wasm?v=27" as="fetch" crossorigin />
 </head>
 <body>
   <noscript>
@@ -104,8 +104,8 @@
               <option value="#v=2&amp;model=dwbc&amp;n=100&amp;a1=1&amp;a2=1&amp;b1=1&amp;b2=1&amp;c1=1.414213562373&amp;c2=1.414213562373&amp;seed=1&amp;average=300&amp;view=avg-var&amp;section=up">height variance over 300 samples</option>
               <option value="#v=2&amp;model=dwbc&amp;n=200&amp;a1=1&amp;a2=1&amp;b1=1&amp;b2=1&amp;c1=1&amp;c2=1&amp;seed=1&amp;view=height&amp;arctic=1&amp;surface=325,50,0.45">the height function as a surface</option>
               <option value="#v=2&amp;model=dwbc&amp;n=300&amp;a1=1&amp;a2=1&amp;b1=1&amp;b2=1&amp;c1=1.414213562373&amp;c2=1.414213562373&amp;seed=1&amp;draw=fluctuations&amp;view=fluct&amp;surface=35,50,0.25">height fluctuations as a surface</option>
-              <option value="#v=5&amp;model=dwbc&amp;n=1000&amp;a1=1&amp;a2=1&amp;b1=1&amp;b2=1&amp;c1=2&amp;c2=2&amp;seed=1&amp;draw=grown&amp;view=vertex6&amp;arctic=1">n = 1000 at &Delta; = -1, fast and approximate</option>
-              <option value="#v=5&amp;model=dwbc&amp;n=256&amp;a1=1&amp;a2=1&amp;b1=1&amp;b2=1&amp;c1=2&amp;c2=2&amp;seed=1&amp;average=100&amp;draw=grown&amp;view=avg-var&amp;arctic=1">variance at &Delta; = -1, n = 256, 100 approximate samples</option>
+              <option value="#v=6&amp;model=dwbc&amp;n=1000&amp;a1=1&amp;a2=1&amp;b1=1&amp;b2=1&amp;c1=2&amp;c2=2&amp;seed=1&amp;draw=grown&amp;view=vertex6&amp;arctic=1">n = 1000 at &Delta; = -1, fast and approximate</option>
+              <option value="#v=6&amp;model=dwbc&amp;n=256&amp;a1=1&amp;a2=1&amp;b1=1&amp;b2=1&amp;c1=2&amp;c2=2&amp;seed=1&amp;average=100&amp;draw=grown&amp;view=avg-var&amp;arctic=1">variance at &Delta; = -1, n = 256, 100 approximate samples</option>
             </select>
           </div>
         </div>
@@ -392,7 +392,9 @@
           </div>
           <div class="stack" style="margin-top:0.4em;">
             <button id="btn-link" title="An address that opens this exact picture again: the same model, size, weights, boundary and seed. It is also written into every text and SVG file saved here.">copy link to this picture</button>
+            <button id="btn-code" title="A few lines that draw the same heights with the Python package this page is made from: this sample, or every sample of this average.">copy Python that draws it</button>
             <span id="link-out" class="note" style="overflow-wrap:anywhere"></span>
+            <textarea id="code-out" class="note" readonly rows="8" aria-label="Python code" style="display:none;width:100%;font-family:monospace;white-space:pre;overflow-x:auto"></textarea>
           </div>
           <div class="stack" style="margin-top:0.4em;">
             <button id="btn-save-heights" title="The height function as an (N+1)x(N+1) table of integers, tab separated. Loads with numpy.loadtxt.">save heights (.txt)</button>
@@ -499,7 +501,7 @@
 <script src="arctic.js?v=1"></script>
 <script src="tracy-widom.js?v=1"></script>
 <script src="surface.js?v=1"></script>
-<script src="exact-worker.js?v=26"></script>
-  <script src="draw.js?v=112"></script>
+<script src="exact-worker.js?v=27"></script>
+  <script src="draw.js?v=113"></script>
 </body>
 </html>

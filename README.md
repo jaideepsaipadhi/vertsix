@@ -235,7 +235,7 @@ runs, so it is refused.
 
 The mean shape at the smallest size is that of eight separate chains, each from
 an exact sample (for c < a or c < b, from one state found by a long run). Links to
-such samples say `v=5`. **Those that say `v=2`** name samples of the program
+such samples say `v=6`. **Those that say `v=2`** name samples of the program
 before, which began one chain at the lowest state; they are still drawn as they
 were (`grown_sample(..., program=2)`), but for Δ < -4. There the chain had not
 settled, and heights were too low: for a = b, where their mean must be n / 2, by
@@ -259,10 +259,13 @@ much at large n: at Δ = 0 and n = 1024 those with (p, q) = (2, 4) and (4, 4) 2.
 2.4 times, and for b = 1.5 a also (1, 3), (3, 3) and (1, 5), 2.3 to 3 times. At
 n = 200 and 256 nothing was off, at Δ = -1 to -2.5 with a ≠ b. All such waves up to
 p, q = 8 are now carried up from the smallest size and weighed against what is
-seen on the way (`loops_waves`). Of ten waves none spreads more than 1.3 times
-the right amount at n = 1024 now, with 150 samples against 300 exact ones; at
-n = 2048, with 60 against 100, most are right but (2, 4) and (4, 4) are 1.5 to 1.6
-times too wide. Means of these waves are within 0.3 of a spread at n = 1024.
+seen on the way (`loops_waves`). **`v=5`** did so with weights that were still not
+right: at n = 2048 (2, 4) and (4, 4) spread 1.5 to 1.6 times too much. In samples
+drawn now, with `v=6`, of the five waves of this kind that were compared none
+spreads more than 1.2 times the right amount at n = 1024, 160 samples against 400
+exact ones, for a = b and b = 1.5 a; and 1.26 at n = 2048, 80 against 150. Their
+means are within 0.25 of a spread at n = 1024 and 0.5 at 2048. All this is at
+Δ = 0, the only place with exact samples of that size.
 
 From n = 300 the page shares one sample between the cores (`wasm/crew.c`): the
 flips by the bands of rows that an exact sample is cut in, the loops by bands whose
@@ -446,6 +449,12 @@ carries it. Only exact samples have one, since a state of the live chain also
 depends on what was changed while it ran. A link that cannot be honoured
 exactly draws nothing and says why. The settings follow a `#`, so they are not
 sent to the server.
+
+**Python.** "copy Python that draws it" gives a few lines that draw the same
+heights with this package: one sample, the two of a fluctuation field, or every
+sample of an average, with its mean and variance. `tests/test_page.py` runs such
+code for fifteen links, of every model and method, and compares it with what the
+page saves.
 
 **Other boundary conditions.** "six-vertex, your own boundary" samples the
 square with any piecewise linear boundary height, typed in side by side. CFTP

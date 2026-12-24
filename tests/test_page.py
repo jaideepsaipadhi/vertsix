@@ -1620,7 +1620,7 @@ def test_every_example_opens(local_page, k):
     assert p.value("n") == int(want["n"])
     assert f"seed {want['seed']}" in p.text("shown-info")
     assert "could not" not in p.text("exact-info")
-    assert re.search("#v=[25]&", p.page.url)                       # still names the picture
+    assert re.search("#v=[26]&", p.page.url)                       # still names the picture
     assert p.page.evaluate("document.getElementById('examples').value") == ""
     if want.get("c1", "").startswith("1.414"):
         assert "shuffling" in p.download("btn-save-types")   # really Delta = 0
@@ -2170,7 +2170,7 @@ def test_approximate_averages_and_samples_from_old_links(local_page, extra):
     assert "v=2" in p.download("btn-save-heights")
     p.click("btn-grow")                             # the next is a new one
     time.sleep(1)
-    assert "v=5" in p.download("btn-save-heights")
+    assert "v=6" in p.download("btn-save-heights")
 
 
 def test_when_there_is_an_approximate_sample(local_page):
@@ -2819,7 +2819,7 @@ def test_a_shared_approximate_sample_is_the_package_s(browser, base_url):
     H = grown_sample(420, w, master_seed=6, program=2)[0]
     assert (table(q.download("btn-save-heights")) == H).all()
     q.page.close()
-    for v, b in ((3, 1), (3, 1.5), (4, 1.5), (5, 1.5)):
+    for v, b in ((3, 1), (3, 1.5), (4, 1.5), (5, 1.5), (6, 1.5)):
         q = opened(browser, link.replace("v=2", f"v={v}").replace(
             "b1=1&b2=1", f"b1={b}&b2={b}"))
         wait_drawn(q, "approximate sample", timeout=60)
@@ -2830,7 +2830,7 @@ def test_a_shared_approximate_sample_is_the_package_s(browser, base_url):
         assert ("far too much" in said) == (v < 4 and b != 1)
         assert ("far too much" in q.text("exact-info")) == (v < 4 and b != 1)
         assert ("three times too much" in said) == (v == 4 or v == 3 and b == 1)
-        if v < 5: q.page.close()
+        if v < 6: q.page.close()
     # and stopped half way, the team is there for the next
     q.page.evaluate("location.hash = '#v=2&model=dwbc&n=2000&a1=1&a2=1&b1=1&b2=1"
                     "&c1=2&c2=2&seed=6&draw=grown'")
@@ -2860,3 +2860,52 @@ def test_a_link_that_comes_as_the_page_tidies_its_address(local_page):
     time.sleep(1.5)
     assert "seed=8" in tab.evaluate("location.hash")
     assert "seed: 8" in p.download("btn-save-heights")
+
+
+def test_the_python_code_draws_the_picture(browser, base_url):
+    """Run it, and compare with the heights the page saves."""
+    w = "&a1=1&a2=1&b1=1&b2=1.2&c1=1.6&c2=1.7"
+    third = "&top=0,0,1/3,1/3&right=1/3,1/3,0,0&bottom=1/3,1/3,0,0&left=0,0,1/3,1/3"
+    links = {
+        "v=2&model=dwbc&n=40" + w: "exact sample",
+        "v=1&model=dwbc&n=30" + w: "exact sample",
+        "v=2&model=dwbc&n=10" + w: "exact sample",
+        "v=2&model=dwbc&n=40&a1=1&a2=1&b1=1&b2=1&c1=1&c2=2": "exact sample",
+        "v=1&model=dwbc&n=30&a1=1&a2=1&b1=1&b2=1&c1=1&c2=2": "exact sample",
+        "v=3&model=dwbc&n=70&draw=grown" + w: "approximate sample",
+        "v=6&model=dwbc&n=70&draw=grown" + w: "approximate sample",
+        "v=2&model=boundary&n=30" + w + third: "exact sample",
+        "v=2&model=domain&n=30&x=10,20&y=10,20&blocks=111111110" + w: "exact sample",
+        "v=2&model=stochastic&n=30&b1=0.8&b2=0.3": "exact stochastic",
+        "v=2&model=dwbc&n=30&draw=fluctuations" + w: "",
+        "v=2&model=dwbc&n=30&average=5" + w: "5 independent exact samples",
+        "v=2&model=dwbc&n=30&average=30&draw=runs" + w: "30 exact samples in",
+        "v=6&model=dwbc&n=30&average=4&draw=grown" + w: "independent approximate",
+        "v=2&model=stochastic&n=30&b1=0.8&b2=0.3&average=4": "4 independent exact"}
+    for link, said in links.items():
+        q = opened(browser, f"{base_url}#{link}&seed=11")
+        wait_drawn(q, said)
+        time.sleep(.3)
+        q.click("btn-code")
+        code = q.page.evaluate("document.getElementById('code-out').value")
+        got = {}
+        exec(code, got)
+        H = np.asarray(got["H"])
+        if "average" in link:
+            assert (saved_array(q) == H).all(), link
+            assert np.allclose(table(q.download("btn-avg-mean")), got["mean"]), link
+        else:
+            page = table(q.download("btn-save-heights"))
+            inside = ~np.isnan(page)
+            assert inside.mean() > .8 and (page == H)[inside].all(), link
+        assert ("NOT exact" in code) == ("draw=grown" in link)
+        assert not q.errors
+        q.page.close()
+
+
+def test_there_is_no_code_for_a_state_of_the_chain(local_page):
+    local_page.sample()
+    local_page.click("btn-step")
+    local_page.click("btn-code")
+    assert "Only a sample" in local_page.text("link-out")
+    assert not local_page.page.is_visible("#code-out")

@@ -90,7 +90,7 @@
   // The server gives every file an address that changes with its contents, so
   // that a browser can keep it. The number is for a server that does not; bump
   // it with exact.wasm or the worker.
-  const LOCAL_VERSION = "26";
+  const LOCAL_VERSION = "27";
   const addressOf = (file) =>
     `${file}?v=${(window.FILE_VERSIONS || {})[file] || LOCAL_VERSION}`;
   const CREW_N = 300;                    // the same for an approximate one
@@ -208,8 +208,8 @@
   // sampler, which is a hundred times faster, and the one before it. A seed names a different
   // sample in each, so a link from before (v=1) is drawn by the older one.
   let olderProgram = false;
-  // The approximate sampler has its own: 5, and 2 to 4 for links from before.
-  const GROWN = 5;
+  // The approximate sampler has its own: 6, and 2 to 5 for links from before.
+  const GROWN = 6;
   let grownProgram = GROWN;
   function program(method) {
     return olderProgram ? method
@@ -799,7 +799,11 @@
 
   // Of approximate samples that only a link from before can ask for.
   function spreadNote(program, w, n) {
-    if (program >= GROWN) return "";
+    if (program >= GROWN || (program === 5 && n < 1500)) return "";
+    if (program === 5)
+      return " It is drawn as when its link was made: at n = 2048 two waves of " +
+        "its height vary 1.6 times too much from one sample to the next. Press " +
+        "\u201cfast approximate sample\u201d for a better one.";
     return program === 4 || w.a1 * w.a2 === w.b1 * w.b2
       ? (n < 400 ? "" : " It is drawn as when its link was made: at large n " +
           "some waves of its height vary up to three times too much from one " +
@@ -1958,7 +1962,7 @@
           throw new Error(`${name} = ${value} is outside the range allowed here`);
       } else el.value = value;
     };
-    if (!(q.get("draw") === "grown" ? ["2", "3", "4", "5"]
+    if (!(q.get("draw") === "grown" ? ["2", "3", "4", "5", "6"]
           : ["1", "2"]).includes(get("v")))
       throw new Error("it was made by a newer version of this page");
     const model = get("model");
@@ -4633,7 +4637,110 @@
     URL.revokeObjectURL(url);
   });
 
+  // Python that draws the heights on screen, by the package the page is made
+  // from, or null if no seed gives them. tests/test_page.py runs it.
+  function pictureCode() {
+    if (!shown || !shown.method || !lastFrame) return null;
+    const n = lastFrame.n, w = shown.weights, m = shown.method;
+    const out = [], use = new Set();
+    const draw = (seed) => {
+      const take = (name, rest) => { use.add(name); return `${name}(n, w, ${rest})`; };
+      const more = shown.model === "domain" ? ", mask=mask"
+        : shown.model === "boundary" ? ", boundary=boundary" : "";
+      if (shown.model === "stochastic")
+        return `stochastic.height_function(*stochastic.sample(n, ${w.b1}, ` +
+               `${w.b2}, seed=${seed}))[::-1]`;
+      if (shown.approximate)
+        return take("grown_sample", `${seed}, program=${shown.program}`) + "[0]";
+      if (/^sequential/.test(m)) {
+        use.add("exact_sample");
+        return `exact_sample(n, **w, seed=${seed})[0]`;
+      }
+      if (/shuffling/.test(m))
+        return /bit sampler/.test(m) ? take("shuffle_sample", seed) + "[0]"
+          : take("free_fermion_sample", `1, master_seed=${seed}`) + "[0]";
+      return take(/bit sampler/.test(m) ? "bits_sample" : "cftp_sample",
+                  seed + more) + "[0]";
+    };
+    out.push(`n = ${n}`);
+    if (shown.model !== "stochastic")
+      out.push("w = dict(" + ["a1", "a2", "b1", "b2", "c1", "c2"]
+        .map(k => `${k}=${w[k]}`).join(", ") + ")");
+    if (shown.model === "domain") {
+      const cuts = (c) => `[0, ${c.join(", ")}, n]`;
+      out.push(`mask = domain_mask(${cuts(shown.xCuts)}, ${cuts(shown.yCuts)},`,
+               `                   ${JSON.stringify(shown.I)})`);
+    }
+    if (shown.model === "boundary")
+      out.push("boundary = piecewise_boundary(n, " +
+        ["top", "right", "bottom", "left"]
+          .map(k => `${k}=[${shown.sides[k]}]`).join(",\n    ") + ")");
+    if (shown.average && averages) {
+      const { runs, count } = averages;
+      out.push("", "def seeds(first, count):                  # as the page has them",
+        "    M = 2 ** 64 - 1",
+        "    def mix(z):",
+        "        z = (z ^ z >> 30) * 0xbf58476d1ce4e5b9 & M",
+        "        z = (z ^ z >> 27) * 0x94d049bb133111eb & M",
+        "        return z ^ z >> 31",
+        "    at, words = mix((first ^ first >> 64) & M), []",
+        "    for _ in range(2 * count - 2):",
+        "        at = at + 0x9e3779b97f4a7c15 & M",
+        "        words.append(mix(at))",
+        "    return [first] + [a << 64 | b for a, b in zip(words[::2], words[1::2])]",
+        "");
+      if (runs) {
+        use.add("exact_run");
+        const more = shown.model === "boundary" ? ", boundary=boundary" : "";
+        out.push(`H = np.concatenate([exact_run(n, w, min(${runs.size}, ` +
+                 `${count} - k), s${more})`,
+                 `    for k, s in zip(range(0, ${count}, ${runs.size}), ` +
+                 `seeds(${shown.seed}, ${Math.ceil(count / runs.size)}))])`);
+      } else
+        out.push(`H = np.array([${draw("s")}`,
+                 `              for s in seeds(${shown.seed}, ${count})])`);
+      out.push("mean, variance = H.mean(0), H.var(0, ddof=1)" +
+               (runs ? "    # within a run samples are not independent" : ""));
+    } else if (shown.seed2 !== undefined) {
+      out.push(`H, G = (${draw("s")} for s in (${shown.seed}, ${shown.seed2}))`,
+               "field = (np.asarray(H, float) - G) / 2 ** .5");
+    } else out.push(`H = ${draw(shown.seed)}`);
+    const text = out.join("\n");
+    const first = [
+      "# Heights H[row][column], rows from the top, " + (shown.approximate
+        ? "of an APPROXIMATE sample, NOT exact." : "of an exact sample."),
+      ...(shown.model === "domain" ? ["# They are 0 outside the domain."] : []),
+      "# Run it in a copy of github.com/jaideepsaipadhi/vertsix."];
+    if (/\bnp\./.test(text)) first.push("import numpy as np");
+    if (shown.model === "stochastic") use.add("stochastic");
+    if (shown.model === "boundary") use.add("piecewise_boundary");
+    first.push(`from sixvertex import ${[...use].join(", ")}`);
+    if (shown.model === "domain")
+      first.push("from sixvertex.domains import domain_mask");
+    return [...first, "", text, ""].join("\n");
+  }
+
+  document.getElementById("btn-code").addEventListener("click", async () => {
+    const out = document.getElementById("link-out");
+    const box = document.getElementById("code-out"), code = pictureCode();
+    box.style.display = code ? "" : "none";
+    if (!code) {
+      out.textContent = "Only a sample can be drawn again. This picture is a " +
+        "state of the live chain, which a seed alone does not fix.";
+      return;
+    }
+    box.value = code;
+    try {
+      await navigator.clipboard.writeText(code);
+      out.textContent = "Copied:";
+    } catch (e) {
+      out.textContent = "Copy this:";
+      box.select();
+    }
+  });
+
   document.getElementById("btn-link").addEventListener("click", async () => {
+    document.getElementById("code-out").style.display = "none";
     const out = document.getElementById("link-out");
     const link = pictureLink() && pictureLink() + viewPart();
     if (!link) {

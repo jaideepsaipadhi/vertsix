@@ -352,6 +352,12 @@ static inline int loops_rim(int n, int i, int j) {
 #define LOOPS_FIRST 20                  /* n^2 times this is spent at the first */
 #endif
 #define LOOPS_LAST 16                   /* steps at the size asked for */
+#ifndef LOOPS_BETWEEN
+#define LOOPS_BETWEEN 8                 /* at half the size 2 * this, then 4 *, ... */
+#endif
+#ifndef LOOPS_FINAL
+#define LOOPS_FINAL 10                  /* the same from program 6 on */
+#endif
 #define LOOPS_STEPS 18                  /* at half of it 2 * 30, then 4 *, ... */
 
 /* THE SMALLEST SIZE, from program 3 on. The mean is over CHAINS chains
@@ -393,7 +399,7 @@ typedef struct {
     double swell, sure;                 /* and the variance of what is known */
     uint8_t *only;                      /* the tiles at the frozen edge */
     int edge;                           /* blocks of sweeps they get in a step */
-    int program;                        /* 5, or 2 to 4 for samples named before it */
+    int program;                        /* 6, or 2 to 5 for samples named before it */
     double *sine;                       /* from program 5 on: see THE WAVES */
     double wave[WAVES][WAVES], off[WAVES][WAVES];
     double *low, *high;                 /* at the smallest size, not in 2 */
@@ -458,9 +464,10 @@ static void loops_rows(loops_t *s) {
 
 /* The number of steps at a size. */
 static int loops_steps(const loops_t *s, int level) {
-    if (!level) return LOOPS_LAST;
+    if (!level) return s->program > 5 ? LOOPS_FINAL : LOOPS_LAST;
     /* fewer from program 5 on, which does not leave the slow waves to them */
-    const int most = (s->program > 4 && level < s->levels ? 12 : LOOPS_STEPS)
+    const int most = (level == s->levels || s->program < 5 ? LOOPS_STEPS
+                      : s->program < 6 ? 12 : LOOPS_BETWEEN)
                    * (1 << (level < 4 ? level : 4));
     if (level < s->levels) return most;
     const double x = (double)s->n / s->size[level];
@@ -619,6 +626,8 @@ static int loops_begin(loops_t *s) {
     if (s->shape && n >= LOOPS_ZONED) {
         const double x = n / 256.0, root = __builtin_sqrt(__builtin_sqrt(x));
         s->edge = (int)(LOOPS_EDGE * x * root * (1 + root) / 2 + 1.5);
+        if (s->program > 5 && !s->level)        /* as many sweeps in fewer steps */
+            s->edge = (s->edge * LOOPS_LAST + LOOPS_FINAL - 1) / LOOPS_FINAL;
     }
     s->z->parity = 0;                   /* of the height at the corner, 0 */
     if (!s->shape && s->program > 2) {
@@ -781,11 +790,19 @@ static void loops_mean(loops_t *s) {
  * with the k below, from thousands of exact samples each at n = 64 and 256 or 128,
  * for five pairs of weights from Delta = -2.5 to 1/2. They hardly depend on the
  * weights, coming as they do from the corners of the boundary. */
-static const double loops_shift[WAVES][WAVES] = {
+static const double loops_shift[2][WAVES][WAVES] = {{
     {1.6, 0, 2.2, 0, 3.5, 0, 4.75, 0}, {0, -1.4, 0, -1.75, 0, -2.25, 0, -2.85},
     {2.2, 0, 1.1, 0, 1.45, 0, 1.8, 0}, {0, -1.75, 0, -1.15, 0, -1.4, 0, -1.6},
     {3.5, 0, 1.45, 0, 1.45, 0, 1.4, 0}, {0, -2.25, 0, -1.4, 0, -1.35, 0, -1.45},
-    {4.75, 0, 1.8, 0, 1.4, 0, 1.4, 0}, {0, -2.85, 0, -1.6, 0, -1.45, 0, -1.4}};
+    {4.75, 0, 1.8, 0, 1.4, 0, 1.4, 0}, {0, -2.85, 0, -1.6, 0, -1.45, 0, -1.4}}, {     /* from program 6 on, better known */
+    {1.55, 0, 2.25, 0, 3.47, 0, 4.81, 0},
+    {0, -1.7, 0, -1.69, 0, -2.22, 0, -2.86},
+    {2.25, 0, 1.2, 0, 1.47, 0, 1.83, 0},
+    {0, -1.69, 0, -1.2, 0, -1.44, 0, -1.65},
+    {3.47, 0, 1.47, 0, 1.4, 0, 1.45, 0},
+    {0, -2.22, 0, -1.44, 0, -1.29, 0, -1.37},
+    {4.81, 0, 1.83, 0, 1.45, 0, 1.33, 0},
+    {0, -2.86, 0, -1.65, 0, -1.37, 0, -1.29}}};
 
 static double loops_sine(double x) {            /* of pi x, 0 <= x <= 1 */
     if (x > 0.5) x = 1 - x;
@@ -846,10 +863,11 @@ static void loops_waves(loops_t *s) {
                 s->wave[p][q] = c[p][q]; s->off[p][q] = own;
                 continue;
             }
-            const double N = s->size[s->level + 1], r = n / N, doubt = 0.3 * r / N;
+            const double N = s->size[s->level + 1], r = n / N;
+            const double doubt = (s->program < 6 ? 0.3 : p == q ? 0.2 : 0.1) * r / N;
             const double was = r * r * s->off[p][q] + doubt * doubt;
             const double from = r * s->wave[p][q]
-                              + loops_shift[p][q] * (r / N - 1.0 / n);
+                              + loops_shift[s->program > 5][p][q] * (r / N - 1.0 / n);
             s->wave[p][q] = (from * own + c[p][q] * was) / (own + was);
             s->off[p][q] = own * was / (own + was);
         }
