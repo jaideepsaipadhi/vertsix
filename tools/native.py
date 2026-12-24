@@ -8,6 +8,7 @@ A processor of the x86-64 kind gets each library three times, for what it can
 do; which one to load is decided there. All give the same samples.
 """
 import concurrent.futures
+import importlib.util
 import json
 import os
 import pathlib
@@ -16,8 +17,10 @@ import subprocess
 import sys
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-sys.path.insert(0, str(ROOT))
-from sixvertex import _cbuild                                    # noqa: E402
+# alone, not as part of the package: that would take numpy
+_spec = importlib.util.spec_from_file_location("_cbuild", ROOT / "sixvertex/_cbuild.py")
+_cbuild = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(_cbuild)
 
 # target: (zig's name, wheel's name, ending, levels)
 X86 = {1: "x86_64", 3: "x86_64_v3", 4: "x86_64_v4"}
