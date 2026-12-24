@@ -9,6 +9,7 @@ import math
 import os
 import pathlib
 import re
+import subprocess
 import shutil
 import sys
 import threading
@@ -2297,3 +2298,118 @@ def test_a_ticked_box_does_nothing_where_it_does_not_apply(local_page):
     p.page.check("#average-approx")
     average_stochastic(p, 5)
     assert p.page.is_disabled("#average-approx")
+
+
+def wait_growth(p, timeout=60):
+    p.page.wait_for_function("""() => document.getElementById('growth-note')
+        .textContent.includes('sizes') && document.getElementById('growth-note')
+        .offsetParent !== null""", timeout=1000 * timeout)
+
+
+def test_growth_with_n(local_page):
+    """The table against the package, the fit against numpy."""
+    p = local_page
+    count = 40
+    average(p, count, n=48, c=2)
+    assert not p.page.is_visible("#growth-plot")
+    p.click("btn-growth")
+    wait_growth(p)
+    text = p.download("btn-save-growth")
+    T = table(text)
+    assert T[:, 0].tolist() == [12, 16, 24, 34, 48]
+    assert "over 40 independent exact samples" in text
+    first = re.search(r"^# seeds: (.*)$", p.download("btn-avg-samples"),
+                      re.M).group(1).split()
+    script = """const vm = require("vm");
+      vm.runInThisContext(require("fs").readFileSync(process.argv[1], "utf8"));
+      console.log(runSeeds(BigInt(process.argv[2]), 200).join(" "));"""
+    seeds = subprocess.run(
+        ["node", "-e", script, str(pathlib.Path(__file__).parent.parent /
+                                   "static" / "exact-worker.js"), first[0]],
+        capture_output=True, text=True, check=True).stdout.split()
+    assert seeds[:count] == first
+    w = dict(a1=1, a2=1, b1=1, b2=1, c1=2, c2=2)
+    names = ["c", "centre", "edge"] + [f"line{k}" for k in range(1, 6)]
+    for row, n in enumerate([48, 34, 24, 16, 12]):
+        A = [bits_sample(n, w, int(s))[0].astype(int)
+             for s in seeds[count * row: count * (row + 1)]]
+        want = [np.array([(types_of(H) >= 5).sum() for H in A]),
+                np.array([H[n // 2, n // 2] for H in A]),
+                np.array([frozen(H) for H in A])]
+        want += [np.concatenate([x for H in A for x in lines_of(H, k)])
+                 for k in range(1, 6)]
+        got = T[len(T) - 1 - row, 1:].reshape(-1, 2)
+        for v, (mean, sd), name in zip(want, got, names):
+            assert abs(v.mean() - mean) < 1e-9, (n, name)
+            one = 1 if name in ("c", "centre", "edge") else 0
+            assert abs(v.std(ddof=one) - sd) < 1e-9, (n, name)
+    # the exponent shown is a weighted fit, so near the plain one
+    p.page.select_option("#histogram-of", "line1")
+    said = float(re.search(r"power ([\d.]+)", p.text("growth-note")).group(1))
+    plain = np.polyfit(np.log(T[:, 0]), np.log(T[:, 2 + 2 * 3]), 1)[0]
+    assert abs(said - plain) < .1 and "Gorin and Liechty" in p.text("growth-note")
+    assert len(p.page.query_selector_all("#growth-plot circle")) == 5
+    p.page.select_option("#histogram-of", "centre")
+    assert "Variance" in p.text("growth-note")
+    # another average has none yet
+    average(p, 5, n=48, c=2)
+    assert not p.page.is_visible("#growth-plot")
+    assert p.page.is_visible("#btn-growth")
+
+
+def test_growth_stops_and_leaves_the_average(local_page):
+    p = local_page
+    p.page.check("#average-approx")
+    p.set("seed", 1)
+    p.size(200)
+    p.set("average-count", 10)
+    p.click("btn-average")
+    p.wait_text("exact-info", "10 independent approximate", timeout=60)
+    before = p.download("btn-avg-mean")
+    p.click("btn-growth")
+    p.page.wait_for_function(
+        "document.getElementById('btn-growth').textContent.startsWith('n = ')")
+    p.click("btn-stop")
+    p.wait_text("exact-info", "sizes stopped")
+    assert not p.page.is_visible("#growth-plot")
+    assert not p.disabled("btn-growth") and not p.disabled("btn-exact")
+    assert p.download("btn-avg-mean") == before
+    p.click("btn-growth")
+    p.set("c1-weight", 1.3)                       # given up with the average
+    time.sleep(.5)
+    assert not p.page.is_visible("#growth-plot")
+    assert not p.disabled("btn-exact")
+
+
+def test_growth_only_where_sizes_compare(local_page):
+    p = local_page
+    average(p, 5, n=12)
+    assert not p.page.is_visible("#btn-growth")            # nothing smaller
+    p.page.select_option("#model", "boundary")
+    p.size(40)
+    p.click("btn-average")
+    p.wait_text("exact-info", "independent exact samples", timeout=60)
+    assert not p.page.is_visible("#btn-growth")
+    average_stochastic(p, 30, n=40, b1=.8, b2=.2)
+    p.click("btn-growth")
+    wait_growth(p)
+    p.page.select_option("#histogram-of", "corner")
+    assert "Borodin" in p.text("growth-note")
+    p.page.select_option("#histogram-of", "centre")
+    assert "power" in p.text("growth-note")
+
+
+def test_a_link_in_another_order_with_growth(browser, base_url):
+    """A link written by hand has its parameters in any order."""
+    q = opened(browser, f"{base_url}#growth=1&histogram=edge&view=avg-var&average=20"
+                        "&seed=7&c2=2&c1=2&b2=1&b1=1&a2=1&a1=1&n=40&model=dwbc&v=2")
+    wait_growth(q)
+    assert q.page.input_value("#viewmode") == "avg-var"
+    assert q.page.input_value("#histogram-of") == "edge"
+    q.page.evaluate("""() => {
+        navigator.clipboard.writeText = () => Promise.reject(); }""")
+    q.click("btn-link")
+    time.sleep(0.2)
+    assert q.text("link-out").endswith("&view=avg-var&histogram=edge&growth=1")
+    assert not q.errors
+    q.page.close()

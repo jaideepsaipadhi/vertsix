@@ -1785,7 +1785,8 @@
 
   // How the picture is looked at, which a copied link also carries. Not part
   // of what the picture is: the link in an exported file leaves it out.
-  const VIEW_KEYS = ["view", "arctic", "section", "histogram", "surface"];
+  const VIEW_KEYS = ["view", "arctic", "section", "histogram", "surface",
+                     "growth"];
   function viewPart() {
     const q = new URLSearchParams();
     if (viewMode.value !== "height") q.set("view", viewMode.value);
@@ -1798,6 +1799,7 @@
                                             : `:${sectionAt.value}`));
     const of = document.getElementById("histogram-of").value;
     if (averages && of !== "c") q.set("histogram", of);
+    if (averages && averages.growth) q.set("growth", "1");
     return q.toString() ? "&" + q : "";
   }
 
@@ -1815,6 +1817,9 @@
       if (q.has(k) && mine.has(k) &&
           Math.abs(q.get(k) - mine.get(k)) <= 1e-11 * mine.get(k))
         q.set(k, mine.get(k));
+    // Nor need it have them in the order this page writes them.
+    q.sort();
+    mine.sort();
     return q.toString() === mine.toString();
   }
 
@@ -1843,6 +1848,8 @@
                                            !o.disabled) ? q.get("histogram") : "c";
       drawHistogram();
     }
+    if (averages && !averages.growth && q.get("growth") === "1" &&
+        btnGrowth.style.display === "") btnGrowth.click();
     sectionCheck.checked = [...sectionLine.options].some(o => o.value === line);
     if (sectionCheck.checked) {
       sectionLine.value = line;
@@ -3623,8 +3630,8 @@
   for (const k of [1, 2, 3, 4, 5]) QUANTITIES[`line${k}`] = { line: k };
 
   // [value, how often] for each sample, or for each column.
-  function histogramValues(quantity) {
-    const { samples, lines, n } = averages, k = quantity.line;
+  function histogramValues(quantity, of = averages) {
+    const { samples, lines, n } = of, k = quantity.line;
     if (!k) return samples.map(r => [quantity.of(r), 1]);
     return Array.from({ length: n }, (_, j) => [j + 1, lines[(k - 1) * n + j]])
       .filter(([, c]) => c > 0);
@@ -3653,9 +3660,9 @@
 
   function drawHistogram() {
     if (!averages) return;
-    const { samples, lines, job, n } = averages;
-    const has = (q) => (QUANTITIES[q].line ? lines !== null
-      : samples.every(r => !Number.isNaN(QUANTITIES[q].of(r))));
+    drawGrowth();
+    const { job, n } = averages;
+    const has = (q) => hasQuantity(q);
     for (const o of histogramOf.options) o.disabled = o.hidden = !has(o.value);
     if (!has(histogramOf.value)) histogramOf.value = "c";
     const quantity = QUANTITIES[histogramOf.value];
@@ -3733,6 +3740,178 @@
               : "the proved limit at \u0394 = 0, here only for comparison.") : "");
   }
   histogramOf.addEventListener("input", drawHistogram);
+
+  // --- how the spread of a quantity grows with n
+  //
+  // The average on screen, and as many samples at each of some smaller sizes,
+  // with seeds that follow its own. averages.growth is a list by size, smallest
+  // first: { n, of: { quantity: { mean, sd, error } } }, error being that of
+  // log sd.
+
+  const btnGrowth = document.getElementById("btn-growth");
+  const btnSaveGrowth = document.getElementById("btn-save-growth");
+  const growthPlot = document.getElementById("growth-plot");
+  const growthNote = document.getElementById("growth-note");
+
+  function hasQuantity(q) {
+    return QUANTITIES[q].line ? averages.lines !== null
+      : averages.samples.every(r => !Number.isNaN(QUANTITIES[q].of(r)));
+  }
+
+  // Even, so that the centre is always on the same kind of site.
+  function smallerSizes(n) {
+    const out = [];
+    for (let k = 1; k <= 6; k++) {
+      const m = 2 * Math.round(n * 2 ** (-k / 2) / 2);
+      if (m >= 12 && m < n) out.push(m);
+    }
+    return out;
+  }
+
+  function growthAt(some) {
+    const of = {}, count = some.samples.length;
+    for (const q of Object.keys(QUANTITIES)) {
+      if (!hasQuantity(q)) continue;
+      const { N, mean, sd, moment } = spreadOf(histogramValues(QUANTITIES[q], some));
+      // The values of a line are several for each sample, and not independent;
+      // counted as one, the error is if anything too large.
+      of[q] = { mean, sd: sd * (N === count ? Math.sqrt(N / (N - 1)) : 1),
+                error: sd > 0 ? Math.sqrt(Math.max(moment(4) / sd ** 4 - 1, 0) /
+                                          (4 * count)) : NaN };
+    }
+    return { n: some.n, of };
+  }
+
+  // y = level + slope x by least squares, for errors e of the y.
+  function fitLine(x, y, e) {
+    const w = e.map(t => 1 / (t * t)), S = w.reduce((a, b) => a + b);
+    const mid = x.reduce((a, t, i) => a + w[i] * t, 0) / S;
+    const D = x.reduce((a, t, i) => a + w[i] * (t - mid) ** 2, 0);
+    const slope = x.reduce((a, t, i) => a + w[i] * (t - mid) * y[i], 0) / D;
+    const level = y.reduce((a, t, i) => a + w[i] * t, 0) / S - slope * mid;
+    return { slope, level, error: 1 / Math.sqrt(D) };
+  }
+
+  // What is known or expected of the growth of a quantity.
+  function growthExpected(q, w) {
+    if (QUANTITIES[q].line) return "1/2 in the limit (Gorin and Liechty)";
+    if (q === "edge") return QUANTITIES.edge.proved(w)
+      ? "1/3 in the limit (Johansson)" : "1/3 expected, proved at \u0394 = 0";
+    if (q === "corner" && w.b1 > w.b2)
+      return "1/3 in the limit (Borodin, Corwin and Gorin)";
+    return null;
+  }
+
+  function drawGrowth() {
+    const { growth, job, count } = averages, q = histogramOf.value;
+    btnGrowth.style.display = !growth && !job.region && !job.edge &&
+      smallerSizes(averages.n).length > 1 ? "" : "none";
+    const at = growth ? growth.filter(g => g.of[q] && g.of[q].sd > 0 &&
+                                           g.of[q].error > 0) : [];
+    for (const el of [growthPlot, growthNote, btnSaveGrowth])
+      el.style.display = growth ? "" : "none";
+    if (!growth) return;
+    growthPlot.innerHTML = "";
+    if (at.length < 3) {
+      growthNote.textContent = "too few sizes at which this varies";
+      return;
+    }
+    // Powers of n on two logarithmic scales; with domain walls the centre's
+    // variance, which grows like log n where it grows, on one.
+    const flat = q === "centre" && job.w.a1 !== undefined;
+    const x = at.map(g => Math.log(g.n));
+    const y = at.map(({ of }) => (flat ? of[q].sd ** 2 : Math.log(of[q].sd)));
+    const e = at.map(({ of }) => (flat ? 2 * of[q].sd ** 2 : 1) * of[q].error);
+    const { slope, level, error } = fitLine(x, y, e);
+    const W = 240, H = 120, L = 30, B = 16, T = 6;
+    const lo = Math.min(...y.map((v, i) => v - e[i])),
+          hi = Math.max(...y.map((v, i) => v + e[i]));
+    const px = (v) => (L + (W - L - 10) * (v - x[0]) / (x[x.length - 1] - x[0])).toFixed(1);
+    const py = (v) => (T + (H - T - B) * (hi - v) / (hi - lo || 1)).toFixed(1);
+    const label = (v) => (flat ? v : Math.exp(v)).toPrecision(3);
+    growthPlot.innerHTML =
+      `<path d="M${L} ${T}V${H - B}H${W - 4}" class="axis"/>` +
+      `<path d="M${px(x[0])} ${py(level + slope * x[0])}` +
+      `L${px(x[x.length - 1])} ${py(level + slope * x[x.length - 1])}" class="mean"/>` +
+      at.map((g, i) => `<path d="M${px(x[i])} ${py(y[i] - e[i])}` +
+        `V${py(y[i] + e[i])}" class="error"/><circle cx="${px(x[i])}" ` +
+        `cy="${py(y[i])}" r="2.6" class="point"><title>n = ${g.n}: s.d. ` +
+        `${g.of[q].sd.toPrecision(4)}</title></circle>`).join("") +
+      `<text x="${L - 3}" y="${T + 7}" text-anchor="end">${label(hi)}</text>` +
+      `<text x="${L - 3}" y="${H - B}" text-anchor="end">${label(lo)}</text>` +
+      `<text x="${L}" y="${H - 4}">n = ${at[0].n}</text>` +
+      `<text x="${W - 4}" y="${H - 4}" text-anchor="end">${at[at.length - 1].n}</text>`;
+    const num = (a, d) => a.toFixed(d).replace("-", "\u2212");
+    const w = job.w, delta = flat
+      ? (w.a1 * w.a2 + w.b1 * w.b2 - w.c1 * w.c2) /
+        (2 * Math.sqrt(w.a1 * w.a2 * w.b1 * w.b2)) : NaN;
+    const known = growthExpected(q, w);
+    growthNote.textContent = `${count} ${averages.kind} samples at each of ` +
+      `${at.length} sizes. ` + (flat
+        ? `Variance, against n on a logarithmic scale: ${num(slope, 3)} \u00b1 ` +
+          `${error.toFixed(3)} more for every factor e.` +
+          (Math.abs(delta) < 1 ? " A straight line is expected."
+            : delta < -1 ? " Expected to stay bounded as n grows." : "")
+        : `s.d., both scales logarithmic: it grows like n to the power ` +
+          `${num(slope, 3)} \u00b1 ${error.toFixed(3)} over these sizes` +
+          (known ? `; ${known}.` : "."));
+  }
+
+  btnGrowth.addEventListener("click", async () => {
+    if (exactInFlight || !averages) return;
+    const mine = averages, { n, count, seeds, job } = mine;
+    const sizes = smallerSizes(n);
+    exactInFlight = true;
+    btnGrowth.disabled = btnExact.disabled = btnAverage.disabled = true;
+    btnFluct.disabled = btnGrow.disabled = true;
+    btnStop.style.display = "";
+    try {
+      const all = runSeeds(seeds[0], count * (sizes.length + 1));
+      const out = [growthAt(mine)];
+      for (const [k, m] of sizes.entries()) {
+        let done = 0;
+        const got = await tallyMany({ ...job, n: m },
+          all.slice(count * (k + 1), count * (k + 2)), (some) => {
+            done += some;
+            btnGrowth.textContent = `n = ${m}: ${done} of ${count}`;
+          });
+        if (averages !== mine) return;
+        out.unshift(growthAt({ n: m, samples: got.samples,
+                               lines: got.lines.length ? got.lines : null }));
+      }
+      mine.growth = out;
+      drawGrowth();
+    } catch (err) {
+      exactInfo.textContent = err.stopped ? `sizes ${err.message}`
+        : `the smaller sizes failed: ${err.message}`;
+    } finally {
+      exactInFlight = false;
+      btnGrowth.disabled = false;
+      btnGrowth.textContent = "how it grows with n";
+      btnStop.style.display = "none";
+      btnFluct.disabled = isStochastic() || isDomain();
+      updateDeltaDisplay();
+      catchUpWithSize();
+    }
+  });
+
+  btnSaveGrowth.addEventListener("click", () => {
+    if (!averages || !averages.growth) return;
+    const { growth, count, n } = averages, q = Object.keys(growth[0].of);
+    const names = { c: "number of c vertices", centre: "height at the centre",
+                    edge: "length of the frozen stretch",
+                    corner: "height at the top right corner" };
+    const lines = [`vertsix growth with n, up to n = ${n}`, ...describeShown(),
+      `${count} samples at every size; those at the smaller ones, from the ` +
+      "largest down, have the seeds that follow in the same sequence",
+      "columns: n, then mean and standard deviation of: " +
+      q.map(k => names[k] || `where line ${QUANTITIES[k].line} in from a side ` +
+                             "goes down").join("; ")];
+    downloadText(`vertsix_growth_n${n}_N${count}.txt`,
+      lines.map(l => `# ${l}\n`).join("") + growth.map(g =>
+        [g.n, ...q.flatMap(k => [g.of[k].mean, g.of[k].sd])].join("\t"))
+        .join("\n") + "\n");
+  });
 
   function averageTable(what) {
     const { n, seeds, samples } = averages;

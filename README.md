@@ -614,6 +614,19 @@ that of line 1. At Δ = 1/2 and n = 100, 2000 samples give 1.86, 2.67, 3.45 and
 4.20 for k = 2 to 5, and the k separate bumps are plain to see. "save GUE corners
 counts" has the numbers.
 
+**How it grows with n.** Under an average, this button draws as many samples at
+up to six smaller sizes, each 1/√2 of the one before and at least 12, with the
+same weights and with seeds that follow the average's, and fits the growth of the
+standard deviation of whichever quantity the histogram shows. Smaller sizes are
+quick, so it takes no longer than the average did. At Δ = 0, n = 26 to 200 with
+2000 samples each, two and a half seconds on two cores give a power 0.324 ± 0.009
+for the frozen edge, where 1/3 is the limit, and 0.512 ± 0.009 for line 1 at the
+sides, where it is 1/2; the stochastic corner at b = 0.8, 0.2 gives 0.314 ± 0.009,
+where it is 1/3. The errors are of the sampling alone: at sizes like these the
+power is still on its way to its limit, more so for lines further in (0.531 for
+line 5). With domain walls the centre is fitted as a variance against log n. A
+link carries it as `growth=1`.
+
 **Averages of approximate samples.** With "of approximate samples" ticked, an
 average is over samples of the kind above, which are not exact, and it says so
 everywhere. For n = 256 or more, where exact samples take long, it is the way to
@@ -623,7 +636,7 @@ systematic errors listed above do not average away.
 **Examples.** The list at the top of the panel holds ordinary links, in
 `static/index.html`; a test opens each. "copy link" also carries the view, the
 arctic curve, the cross section and the histogram (`view`, `arctic`,
-`section`, `histogram`), which are not
+`section`, `histogram`, `surface`, `growth`), which are not
 part of the picture, so the links inside exported files leave them out.
 
 **Reading numbers.** The pointer shows the vertex type and nearest height, and
