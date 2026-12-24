@@ -86,7 +86,7 @@
   // seed gives the same sample in either place. The server remains for
   // browsers that cannot run this; with one that can, the page needs no server
   // at all, only its files.
-  const LOCAL_VERSION = "16";            // bump with exact.wasm or the worker
+  const LOCAL_VERSION = "17";            // bump with exact.wasm or the worker
   const LOCAL_MAX_CFTP_N = 1024, LOCAL_MAX_AZTEC_N = 2048;
   let localModule = null;
   const localJobs = new Set();

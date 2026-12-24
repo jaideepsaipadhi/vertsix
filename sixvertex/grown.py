@@ -4,10 +4,9 @@ The method and what is wrong with it are in _loops.c. A sample is grown from
 size 64 by doubling, with loops of arrows flipped at every size. It takes work
 in proportion to n^2, where coupling from the past takes n^4, and it does all
 weights with |a - b| <= c, Delta <= 0.9, for domain walls. Against exact
-samples the numbers of vertices, the heights and their spread and the frozen
-edge agree within the errors of some hundreds of samples (tests/test_loops.py),
-but nothing guarantees it, and for a result in print the exact samplers are
-the ones to use.
+samples the heights, the frozen edge and their spread agree to about a tenth of
+a standard deviation up to n = 1024 (README, tests/test_loops.py), but nothing
+guarantees it, and for a result in print the exact samplers are the ones to use.
 """
 from __future__ import annotations
 

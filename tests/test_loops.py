@@ -97,6 +97,33 @@ def test_it_agrees_with_exact_samples(n, w, runs):
     assert (sy / sx < 1.6).all() and (sy / sx > .6).all(), sy / sx
 
 
+def test_the_whole_shape_swells_as_much_as_it_should():
+    """At n = 1024, Delta = 0. The amplitude of a wave with the four corners'
+    signs has mean -0.043778 n and spread 0.064, from 1000 exact samples. It is
+    the slowest thing there is, and was once 2.4 times as wide as this."""
+    n, w = 1024, weights(1, 1, 2 ** .5)
+    x = np.arange(1, n) / n
+    f = np.where(x < .5, 8 * x * (1 - 2 * x), -8 * (1 - x) * (2 * x - 1))
+    A = [f @ grown_sample(n, w, master_seed=s)[0][1:-1, 1:-1].astype(float) @ f / n ** 2
+         for s in range(40)]
+    assert abs(np.mean(A) + .043778 * n) < .06
+    assert .04 < np.std(A) < .11
+
+
+def test_the_edge_is_where_it_should_be():
+    """The four places where the diagonals leave the frozen corners. Growing puts
+    them too far in at first, and only single flips bring them back."""
+    n, w = 256, weights(1, 1, 2 ** .5)
+    def edge(H):
+        a, b = np.diagonal(H), np.diagonal(H[:, ::-1])
+        return np.mean([np.argmax(np.diff(d.astype(int)) == 0)
+                        for d in (a, a[::-1], b, b[::-1])])
+    X = [edge(shuffle_sample(n, w, master_seed=s)[0]) for s in range(3000)]
+    Y = [edge(grown_sample(n, w, master_seed=s)[0]) for s in range(300)]
+    assert abs(np.mean(X) - np.mean(Y)) < .25 * np.std(X)
+    assert .8 < np.std(Y) / np.std(X) < 1.25
+
+
 @pytest.mark.parametrize("n", [2, 3, 5, 63, 64, 65, 127, 129, 200])
 @pytest.mark.parametrize("w", [weights(1, 1, 1), weights(1, 1.5, 1), weights(1, 1, 4),
                                weights(1, 1, .5)])

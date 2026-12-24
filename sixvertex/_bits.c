@@ -93,6 +93,8 @@ typedef struct {
     uint32_t count;             /* the generators' common counter */
     uint64_t key[2];
     int chains;
+    const uint8_t *only;        /* for _loops.c: if set, and there is one chain,
+                                 * the tiles to sweep, bits_tile() of them */
 } bits_t;
 
 static inline bv bv_load(const uint32_t *p) { return *(const bv *)p; }
@@ -110,6 +112,13 @@ static inline int bv_any(bv x) {
     const w2 y = (w2)x;
     return (y[0] | y[1]) != 0;
 #endif
+}
+
+/* A tile is 32 rows of 64 columns: whatever the width of a vector, all of it is
+ * inside one, so that what is drawn does not depend on the machine. */
+#define TILE 16
+static inline size_t bits_tile(const bits_t *z, i64 r, i64 w) {
+    return (size_t)(r / TILE * z->words + w);
 }
 
 /* the bits of rows of parity rp, columns of parity cp, word w */
@@ -314,8 +323,8 @@ bv bits_settle(const bits_t *z, bv up, bv s, bv xp, bv xm, bv yp, bv ym,
  * less one beyond. Everything about the weights is a compile-time constant in
  * the copies made below. */
 static inline __attribute__((always_inline))
-void bits_rows(bits_t *z, int chains, int kind, uint32_t sweep, uint32_t count0,
-               int rp, i64 r0, i64 r1) {
+void bits_rows(bits_t *z, int chains, int kind, int tiles, uint32_t sweep,
+               uint32_t count0, int rp, i64 r0, i64 r1) {
     const i64 S = z->stride;
     uint32_t *ga = z->rng + (size_t)rp * 3 * S, *gb = ga + S, *gc = gb + S;
     const int levels = kind == 0 ? 0 : kind == 1 ? 3 : 4;
@@ -337,6 +346,7 @@ void bits_rows(bits_t *z, int chains, int kind, uint32_t sweep, uint32_t count0,
             for (i64 w = 0; w < z->busy_words;
                     ++w, me += S, up_ += S, ot_ += S, di_ += S) {
                 bv s, E[4], open[4];
+                if (tiles && !z->only[bits_tile(z, r, w)]) continue;
                 DRAW(s);
                 if (levels) {
                     /* open: every bit so far is that of |q|. The first to
@@ -426,7 +436,8 @@ static inline uint32_t bits_words(const bits_t *z) {
 /* Sweep t of the block, for rows [r0, r1) of parity rp; count is that of the
  * generators when the sweep begins. */
 static void bits_some(bits_t *z, int t, uint32_t count, int rp, i64 r0, i64 r1) {
-#define GO(ch, k) bits_rows(z, ch, k, (uint32_t)t, count, rp, r0, r1)
+#define GO(ch, k) bits_rows(z, ch, k, 0, (uint32_t)t, count, rp, r0, r1)
+#define GO_ONLY(k) bits_rows(z, 1, k, 1, (uint32_t)t, count, rp, r0, r1)
     if (z->chains > 2) {
         const int all = z->chains;
         if (z->coin) GO(all, 0); else if (z->same) GO(all, 1); else GO(all, 2);
@@ -434,11 +445,15 @@ static void bits_some(bits_t *z, int t, uint32_t count, int rp, i64 r0, i64 r1) 
     }
     if (z->chains == 2) {
         if (z->coin) GO(2, 0); else if (z->same) GO(2, 1); else GO(2, 2);
+    } else if (z->only) {
+        if (z->coin) GO_ONLY(0); else if (z->same) GO_ONLY(1);
+        else if (z->ordered) GO_ONLY(2); else GO_ONLY(3);
     } else {
         if (z->coin) GO(1, 0); else if (z->same) GO(1, 1);
         else if (z->ordered) GO(1, 2); else GO(1, 3);
     }
 #undef GO
+#undef GO_ONLY
 }
 
 static void bits_pass(bits_t *z, int t, int rp) {

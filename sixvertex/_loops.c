@@ -24,6 +24,16 @@
  * shape as a whole only slowly. So that is found at a small size, averaged over
  * steps, stretched to twice the size, and the loops go on from there.
  *
+ * HOW A STEP IS DONE. Heights are kept as one bit each, h / 2 mod 2, a row in
+ * 64-bit words with column j at bit j; with the rim they fix the heights. Two
+ * heights that are equal or two apart are equal if their bits are, which gives
+ * the states. A sweep over the vertices carries a label along each line of
+ * edges. S and Q only pass the labels on, straight or exchanged; P joins the two
+ * that come in and hands out a new one; T joins them. So labels have to be
+ * looked up in pairs for P and T alone, and that is put off to the end of a row
+ * to keep the sweep free of branches. Turning an edge moves everything to its
+ * right in the row by two, which changes the bits there.
+ *
  * After any number of steps the law is only near the right one, and nothing in
  * a sample says how near; tests/test_loops.py compares with exact samples.
  */
@@ -32,6 +42,7 @@
 #include <string.h>
 #include "_bits.c"
 
+typedef uint64_t u64;
 typedef struct { uint32_t a, b, c, k; } loops_rng;
 static inline uint32_t loops_draw(loops_rng *g) {
     const uint32_t o = g->a + g->b + g->k++;
@@ -41,90 +52,171 @@ static inline uint32_t loops_draw(loops_rng *g) {
     return o;
 }
 
+/* 32 of them side by side */
+#define LANES 32
+typedef struct { uint32_t a[LANES], b[LANES], c[LANES], k; } loops_many;
+static inline void loops_draws(loops_many *g, uint32_t *restrict out) {
+    const uint32_t k = g->k++;
+    for (int l = 0; l < LANES; ++l) {
+        const uint32_t b = g->b[l], c = g->c[l], o = g->a[l] + b + k;
+        g->a[l] = b ^ (b >> 9);
+        g->b[l] = c + (c << 3);
+        g->c[l] = ((c << 21) | (c >> 11)) + o;
+        out[l] = o;
+    }
+}
+
 static inline int32_t loops_find(int32_t *up, int32_t x) {
     while (up[x] != x) { up[x] = up[up[x]]; x = up[x]; }
     return x;
 }
 static inline void loops_join(int32_t *up, int32_t x, int32_t y) {
     x = loops_find(up, x); y = loops_find(up, y);
-    /* the smaller number is the root, and edge 0 stands for the boundary */
+    /* the smaller number is the root, and 0 stands for the boundary */
     if (x < y) up[y] = x; else up[x] = y;
 }
 
-/* p <= 1 as a number of 2^32ths, less one, so that r <= level has chance p;
- * -1 if p is 0 */
-static int64_t loops_level(double p) {
-    return p >= 1.0 ? 0xffffffffll : p <= 0.0 ? -1 : (int64_t)(p * 4294967296.0) - 1;
+/* p <= 1 as a number of 2^32ths, less one, so that r <= at has chance p;
+ * never set if p is 0 */
+typedef struct { uint32_t at, ever; } loops_level;
+static loops_level loops_chance(double p) {
+    loops_level v = {0, 0};
+    if (p * 4294967296.0 < 1.0) return v;
+    v.ever = 0xffffffffu;
+    v.at = p >= 1.0 ? 0xffffffffu : (uint32_t)(p * 4294967296.0) - 1u;
+    return v;
 }
 
-typedef struct { int64_t pa, qb, pc, qc; } loops_law;
-
+typedef struct { loops_level pa, qb, pc, qc; } loops_law;
 /* Returns 0 if the weights are not ones this can do. */
 static int loops_weights(loops_law *w, double a, double b, double c) {
     if (!(a > 0) || !(b > 0) || !(c > 0) || a > b + c || b > a + c) return 0;
     const int tied = c > a + b;
     const double p = tied ? a : (a + c - b) / 2, q = tied ? b : (b + c - a) / 2;
-    w->pa = loops_level(p / a); w->qb = loops_level(q / b);
-    w->pc = loops_level(p / c); w->qc = tied ? loops_level((p + q) / c)
-                                             : 0xffffffffll;
+    w->pa = loops_chance(p / a); w->qb = loops_chance(q / b);
+    w->pc = loops_chance(p / c); w->qc = loops_chance(tied ? (p + q) / c : 1.0);
     return 1;
 }
 
-/* One step on H, of (n + 1)^2 heights. up has room for 1 + 2 n (n + 1). */
-static void loops_step(int32_t *H, int n, const loops_law *w, loops_rng *g,
-                       int32_t *up, uint8_t *turn) {
-    const int m = n + 1;
-    /* edge left of vertex (i, j): 1 + i m + j; above it: V + i n + j */
-    const int32_t V = 1 + n * m, edges = V + m * n;
-    for (int32_t e = 0; e < edges; ++e) up[e] = e;
-    for (int i = 0; i < n; ++i) { up[1 + i * m] = 0; up[1 + i * m + n] = 0; }
-    for (int j = 0; j < n; ++j) { up[V + j] = 0; up[V + n * n + j] = 0; }
-    for (int i = 0; i < n; ++i) {
-        const int32_t *t = H + (size_t)i * m, *u = t + m;
-        for (int j = 0; j < n; ++j) {
-            const int32_t left = 1 + i * m + j, right = left + 1;
-            const int32_t top = V + i * n + j, bottom = top + n;
-            const int64_t r = loops_draw(g);
-            const int fall = t[j] == u[j + 1], rise = t[j + 1] == u[j];
-            int how;                                      /* P, Q, S, T */
-            if (fall && rise) how = r <= w->pc ? 0 : r <= w->qc ? 1 : 3;
-            else if (rise)    how = r <= w->pa ? 0 : 2;
-            else              how = r <= w->qb ? 1 : 2;
-            if (how == 2) {
-                loops_join(up, left, right); loops_join(up, top, bottom);
-            } else if (how == 1) {
-                loops_join(up, left, bottom); loops_join(up, right, top);
-            } else {
-                loops_join(up, left, top); loops_join(up, right, bottom);
-                if (how == 3) loops_join(up, left, right);
-            }
-        }
-    }
-    /* roots come first, so one pass settles every edge */
-    turn[0] = 0;
-    uint32_t coins = 0, k = 0;
-    for (int32_t e = 1; e < edges; ++e) {
-        if (up[e] == e) {
-            if (!(k++ & 31)) coins = loops_draw(g);
-            turn[e] = coins & 1; coins >>= 1;
-        } else turn[e] = turn[up[e]];
-    }
-    /* heights again, along each row from its left end, which is fixed: the
-     * step from (i, j) to (i, j + 1) crosses the edge above vertex (i, j) */
-    for (int i = 1; i < n; ++i) {
-        int32_t *h = H + (size_t)i * m, was = h[0], now = h[0];
-        const uint8_t *over = turn + V + (size_t)i * n;
-        for (int j = 0; j < n; ++j) {
-            const int32_t d = h[j + 1] - was;
-            was = h[j + 1];
-            now += over[j] ? -d : d;
-            h[j + 1] = now;
+static inline int loops_words(int n) { return n / 64 + 1; }   /* n + 1 bits */
+
+/* Row h of n + 1 heights to bits, and back given h[0]. */
+static void loops_pack(const int32_t *h, int n, u64 *x) {
+    memset(x, 0, (size_t)loops_words(n) * 8);
+    for (int j = 0; j <= n; ++j) x[j >> 6] |= (u64)((h[j] >> 1) & 1) << (j & 63);
+}
+static void loops_unpack(const u64 *x, int n, int32_t *h) {
+    const int W = loops_words(n);
+    /* from an even height the bit stays on the way up, from an odd one it
+     * changes: up is 1 where the step to the right goes up */
+    const u64 odd = h[0] & 1 ? 0x5555555555555555ull : 0xaaaaaaaaaaaaaaaaull;
+    int32_t now = h[0];
+    for (int w = 0; w < W; ++w) {
+        const u64 next = (x[w] >> 1) | (w + 1 < W ? x[w + 1] << 63 : 0);
+        const u64 up = ~(x[w] ^ next) ^ odd;
+        const int most = n - 64 * w < 64 ? n - 64 * w : 64;
+        int32_t *to = h + 64 * w + 1;
+        for (int b = 0; b < most; ++b) {
+            now += 2 * (int32_t)((up >> b) & 1) - 1;
+            to[b] = now;
         }
     }
 }
 
-static loops_rng loops_seed(const uint32_t *seed, int seed_words, uint32_t part) {
-    uint32_t ent[20], pool[4];
+/* What a step needs beside the rows. */
+typedef struct { int32_t *up, *over, *pair; uint8_t *turn; } loops_room;
+static void loops_room_free(loops_room *r) {
+    free(r->up); free(r->over); free(r->pair); free(r->turn);
+}
+static int loops_room_get(loops_room *r, int n) {
+    const size_t all = (size_t)n * n;
+    r->up = malloc((all + 1) * 4);          /* a label for each P, and 0 */
+    r->over = malloc((all + n) * 4);        /* on the edge above each vertex */
+    r->pair = malloc((size_t)n * 8 + 8);
+    r->turn = malloc(all + 1);
+    return r->up && r->over && r->pair && r->turn;
+}
+
+/* One step on the rows of bits X, for n + 1 rows of loops_words(n). */
+static void loops_step(u64 *X, int n, const loops_law *law, loops_many *g,
+                       const loops_room *room) {
+    const int W = loops_words(n);
+    int32_t *restrict up = room->up, *restrict pair = room->pair;
+    int32_t *over = room->over;
+    const loops_law w = *law;
+    int32_t labels = 1;
+    up[0] = 0;
+    memset(over, 0, (size_t)n * 4);
+    for (int i = 0; i < n; ++i, over += n) {
+        const u64 *t = X + (size_t)i * W, *u = t + W;
+        const int32_t *restrict top = over;
+        int32_t *restrict down = over + n;
+        int32_t left = 0, pairs = 0;
+        for (int j0 = 0; j0 < n; j0 += LANES) {
+            const int v = j0 >> 6, b = j0 & 63;
+            const u64 t1 = (t[v] >> 1) | (v + 1 < W ? t[v + 1] << 63 : 0);
+            const u64 u1 = (u[v] >> 1) | (v + 1 < W ? u[v + 1] << 63 : 0);
+            const uint32_t fall = (uint32_t)(~(t[v] ^ u1) >> b);
+            const uint32_t rise = (uint32_t)(~(t1 ^ u[v]) >> b);
+            uint32_t r[LANES], P[LANES], Q[LANES], J[LANES];
+            loops_draws(g, r);
+            for (int l = 0; l < LANES; ++l) {
+                const uint32_t f = -((fall >> l) & 1), e = -((rise >> l) & 1);
+                const uint32_t pc = -(uint32_t)(r[l] <= w.pc.at) & w.pc.ever;
+                const uint32_t qc = -(uint32_t)(r[l] <= w.qc.at) & w.qc.ever;
+                const uint32_t pa = -(uint32_t)(r[l] <= w.pa.at) & w.pa.ever;
+                const uint32_t qb = -(uint32_t)(r[l] <= w.qb.at) & w.qb.ever;
+                P[l] = e & ((f & pc) | (~f & pa));
+                Q[l] = f & ((e & qc & ~pc) | (~e & qb));
+                J[l] = P[l] | (e & f & ~pc & ~qc);
+            }
+            const int most = n - j0 < LANES ? n - j0 : LANES;
+            for (int l = 0; l < most; ++l) {
+                const int32_t above = top[j0 + l], p = (int32_t)P[l];
+                const int32_t swap = (left ^ above) & (int32_t)Q[l];
+                pair[2 * pairs] = left; pair[2 * pairs + 1] = above;
+                pairs += (int32_t)(J[l] & 1);
+                up[labels] = labels;
+                const int32_t to = left ^ swap, under = above ^ swap;
+                down[j0 + l] = under ^ ((under ^ labels) & p);
+                left = to ^ ((to ^ labels) & p);
+                labels += p & 1;
+            }
+        }
+        for (int k = 0; k < pairs; ++k) loops_join(up, pair[2 * k], pair[2 * k + 1]);
+        loops_join(up, left, 0);
+    }
+    for (int j = 0; j < n; ++j) loops_join(up, over[j], 0);
+
+    /* a root is below what hangs on it, so one pass settles every label */
+    uint8_t *restrict turn = room->turn;
+    uint32_t coins[LANES];
+    for (int32_t e = 0; e < labels; ++e) {
+        if (!(e & (32 * LANES - 1))) loops_draws(g, coins);
+        const uint8_t coin = (coins[(e >> 5) & (LANES - 1)] >> (e & 31)) & 1;
+        const int32_t root = up[e];
+        turn[e] = coin;                        /* the root's own, if e is it */
+        turn[e] = e ? turn[root] : 0;
+    }
+    /* column j + 1 changes if an odd number of edges up to j are turned */
+    for (int i = 1; i < n; ++i) {
+        u64 *x = X + (size_t)i * W, before = 0;
+        const int32_t *o = room->over + (size_t)i * n;
+        for (int v = 0; 64 * v < n; ++v) {
+            const int most = n - 64 * v < 64 ? n - 64 * v : 64;
+            u64 y = 0;
+            for (int b = 0; b < most; ++b) y |= (u64)turn[o[64 * v + b]] << b;
+            for (int k = 1; k < 64; k *= 2) y ^= y << k;
+            y ^= -before;
+            x[v] ^= (y << 1) | before;
+            before = y >> 63;
+        }
+        if (!(n & 63)) x[n >> 6] ^= before;
+    }
+}
+
+static loops_many loops_seed(const uint32_t *seed, int seed_words, uint32_t part) {
+    uint32_t ent[20], pool[4], out[LANES];
     uint64_t w4[4];
     if (seed_words > 16) seed_words = 16;
     memcpy(ent, seed, (size_t)seed_words * 4);
@@ -132,10 +224,62 @@ static loops_rng loops_seed(const uint32_t *seed, int seed_words, uint32_t part)
     ent[seed_words + 1] = 0x6c6f6f70u;
     ss_mix_entropy(pool, ent, seed_words + 2);
     ss_state4(pool, w4);
-    loops_rng g = {(uint32_t)w4[0], (uint32_t)(w4[0] >> 32), (uint32_t)w4[1],
-                   (uint32_t)(w4[1] >> 32)};
-    for (int k = 0; k < 16; ++k) loops_draw(&g);
+    loops_rng one = {(uint32_t)w4[0], (uint32_t)(w4[0] >> 32), (uint32_t)w4[1],
+                     (uint32_t)(w4[1] >> 32)};
+    for (int k = 0; k < 16; ++k) loops_draw(&one);
+    loops_many g = {.k = 1};
+    for (int l = 0; l < LANES; ++l) {
+        g.a[l] = loops_draw(&one); g.b[l] = loops_draw(&one); g.c[l] = loops_draw(&one);
+    }
+    for (int k = 0; k < 16; ++k) loops_draws(&g, out);
     return g;
+}
+
+#define FOR_GROWING 0x67726f77u
+
+/* Rows of bits to the bit sampler's, which have even and odd columns apart,
+ * and back. */
+static inline u64 loops_even(u64 x) {
+    x &= 0x5555555555555555ull;
+    x = (x | x >> 1) & 0x3333333333333333ull;
+    x = (x | x >> 2) & 0x0f0f0f0f0f0f0f0full;
+    x = (x | x >> 4) & 0x00ff00ff00ff00ffull;
+    x = (x | x >> 8) & 0x0000ffff0000ffffull;
+    return (x | x >> 16) & 0xffffffffull;
+}
+static inline u64 loops_spread(u64 x) {
+    x = (x | x << 16) & 0x0000ffff0000ffffull;
+    x = (x | x << 8) & 0x00ff00ff00ff00ffull;
+    x = (x | x << 4) & 0x0f0f0f0f0f0f0f0full;
+    x = (x | x << 2) & 0x3333333333333333ull;
+    return (x | x << 1) & 0x5555555555555555ull;
+}
+/* Single flips: `every` sweeps of all, and `edge` blocks of BLOCK sweeps of the
+ * tiles marked in `only`, if there are any. */
+static void loops_flips(bits_t *z, u64 *X, int n, int every, int edge,
+                        const uint8_t *only, const uint32_t *seed,
+                        int seed_words, i64 block) {
+    const int W = loops_words(n);
+    uint32_t *to = z->chain[0];
+    for (int i = 0; i <= n; ++i)
+        for (int w = 0; w < W; ++w) {
+            const u64 x = X[(size_t)i * W + w];
+            to[bits_at(z, i & 1, 0, w) + (i >> 1)] = (uint32_t)loops_even(x);
+            to[bits_at(z, i & 1, 1, w) + (i >> 1)] = (uint32_t)loops_even(x >> 1);
+        }
+    bits_seed(z, seed, seed_words, block, FOR_GROWING);
+    bits_sweeps(z, 0, every);
+    z->only = only;
+    for (int k = 0; k < edge; ++k) {
+        bits_seed(z, seed, seed_words, block + 1 + k, FOR_GROWING);
+        bits_sweeps(z, 0, BLOCK);
+    }
+    z->only = NULL;
+    for (int i = 1; i < n; ++i)
+        for (int w = 0; w < W; ++w)
+            X[(size_t)i * W + w] =
+                loops_spread(to[bits_at(z, i & 1, 0, w) + (i >> 1)])
+                | loops_spread(to[bits_at(z, i & 1, 1, w) + (i >> 1)]) << 1;
 }
 
 /* The heights on the rim for domain walls. */
@@ -144,9 +288,16 @@ static inline int loops_rim(int n, int i, int j) {
 }
 
 #define LOOPS_SMALLEST 64               /* at most, where growing begins */
-#define LOOPS_LAST 40                   /* steps at the size asked for */
-#define LOOPS_STEPS 30                  /* at half of it 2 * 30, then 4 *, ... */
-#define FOR_GROWING 0x67726f77u
+#define LOOPS_ZONED 200                 /* sizes from which the edge is apart */
+#define LOOPS_INSIDE 16                 /* sweeps in a step away from it */
+#ifndef LOOPS_EDGE
+#define LOOPS_EDGE 1.0                  /* blocks of sweeps for it at n = 256, and 1 */
+#endif
+#ifndef LOOPS_FIRST
+#define LOOPS_FIRST 20                  /* n^2 times this is spent at the first */
+#endif
+#define LOOPS_LAST 16                   /* steps at the size asked for */
+#define LOOPS_STEPS 18                  /* at half of it 2 * 30, then 4 *, ... */
 
 typedef struct {
     int n, level, size[20];             /* size[0] = n, and halves of it */
@@ -154,19 +305,24 @@ typedef struct {
     loops_law law;
     const uint32_t *seed;
     int seed_words;
-    int32_t *H, *up;
-    uint8_t *turn;
-    double *D, *mean, *shape, *extra;   /* D: H for the single flips */
+    int32_t *H, *sum;                   /* sum: of H over the steps counted */
+    u64 *X;                             /* the bits of H, which the steps move */
+    double *shape, *extra;
+    loops_room room;
     bits_t *z;
-    loops_rng g;
-    int step, steps, counted;
+    loops_many g;
+    int step, steps, counted, levels;   /* levels: the first one's number */
+    double swell, sure;                 /* and the variance of what is known */
+    uint8_t *only;                      /* the tiles at the frozen edge */
+    int edge;                           /* blocks of sweeps they get in a step */
 } loops_t;
 
 static void loops_close(loops_t *s) {
     if (!s) return;
     bits_close(s->z);
-    free(s->H); free(s->up); free(s->turn); free(s->D);
-    free(s->mean); free(s->shape); free(s->extra); free(s);
+    loops_room_free(&s->room);
+    free(s->H); free(s->X); free(s->sum); free(s->shape); free(s->extra);
+    free(s->only); free(s);
 }
 
 /* Heights with the values `v` at least nearly: the greatest of the right
@@ -180,6 +336,53 @@ static int32_t loops_height(double v, int n, int i, int j) {
     return h < lo ? lo : h > hi ? hi : h;
 }
 
+/* THE FROZEN EDGE does not double as the rest does. Let k be the mean number of
+ * paths that lie between a point and the frozen corner; there the height is 2 k
+ * from its extreme. Within n^(1/3) of the edge, k is F(s), the mean number of
+ * points above s in the Airy process, with s the distance in units of n^(1/3)
+ * and s < 0 inside. The same place at twice the size has s 2^(2/3) times as
+ * large, so k becomes G(k) = F(2^(2/3) F^-1(k)), which is 2 k only further in;
+ * and a shift of the edge by one unit, which is as likely at both sizes, moves
+ * k by F'(2^(2/3) s) in place of F'(s). The tables have (2 k - G(k)) / k, and
+ * the ratio of the two F' where it is below 1, at k = 2^-14, 2^-13, ..., 2.
+ * This only makes a better beginning; the steps after it are what they are. */
+static const double loops_edge[2][16] = {
+    {1.9921, 1.9856, 1.9740, 1.9534, 1.9178, 1.8569, 1.7558, 1.5932,
+     1.3440, 0.9882, 0.5366, 0.0803, -0.1640, -0.0316, 0.0, 0.0},
+    {0.0093, 0.0169, 0.0303, 0.0537, 0.0938, 0.1610, 0.2700, 0.4395,
+     0.6864, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0}};
+static double loops_table(const double *t, double k) {
+    if (k <= 1.0 / 16384) return t[0];
+    if (k >= 2.0) return t[15];
+    int e = 0;
+    for (k *= 16384; k >= 2.0; k /= 2) ++e;
+    return t[e] + (k - 1.0) * (t[e + 1] - t[e]);
+}
+
+/* Bits of the heights at the present size, and heights of the bits. */
+static void loops_rows(loops_t *s) {
+    const int n = s->size[s->level];
+    for (int i = 0; i <= n; ++i)
+        loops_pack(s->H + (size_t)i * (n + 1), n, s->X + (size_t)i * loops_words(n));
+}
+static void loops_heights(loops_t *s) {
+    const int n = s->size[s->level];
+    for (int i = 0; i <= n; ++i) {
+        s->H[(size_t)i * (n + 1)] = i;
+        loops_unpack(s->X + (size_t)i * loops_words(n), n, s->H + (size_t)i * (n + 1));
+    }
+}
+
+/* The number of steps at a size. */
+static int loops_steps(const loops_t *s, int level) {
+    if (!level) return LOOPS_LAST;
+    const int most = LOOPS_STEPS * (1 << (level < 4 ? level : 4));
+    if (level < s->levels) return most;
+    const double x = (double)s->n / s->size[level];
+    const int first = (int)(LOOPS_FIRST * x * x);
+    return first > most ? first : most;
+}
+
 /* Begin at size[level]. */
 static int loops_begin(loops_t *s) {
     const int n = s->size[s->level], m = n + 1;
@@ -188,6 +391,7 @@ static int loops_begin(loops_t *s) {
         /* The mean doubles with the size. What a sample adds to it does not:
          * it is of the same height at every scale. */
         const int was = s->size[s->level + 1];
+        memset(s->only, 0, (size_t)(n / (2 * TILE) + 1) * (n / 64 + 1));
         for (int i = 0; i < m; ++i) {
             const double y = (double)i * was / n;
             const int i0 = i == n ? was - 1 : (int)y;
@@ -201,9 +405,22 @@ static int loops_begin(loops_t *s) {
                                 + fy * ((1 - fx) * A[was + 1] + fx * A[was + 2]);
                 const double more = (1 - fy) * ((1 - fx) * B[0] + fx * B[1])
                                 + fy * ((1 - fx) * B[was + 1] + fx * B[was + 2]);
-                s->H[(size_t)i * m + j] = !i || !j || i == n || j == n
-                    ? loops_rim(n, i, j)
-                    : loops_height(at * n / was + more, n, i, j);
+                if (!i || !j || i == n || j == n) {
+                    s->H[(size_t)i * m + j] = loops_rim(n, i, j);
+                    continue;
+                }
+                /* paths from the corners where H is greatest, and least */
+                const double least = y > x ? y - x : x - y;
+                const double most = x + y < was ? x + y : 2 * was - x - y;
+                const double p = (most - at) / 2, q = (at - least) / 2;
+                const double k = p < q ? p : q;
+                if (k > 2e-4 && k < 3.0)
+                    s->only[(size_t)(i / (2 * TILE)) * (size_t)(n / 64 + 1) + j / 64] = 1;
+                double v = 2 * k * loops_table(loops_edge[0], k);
+                if (k <= 0) v = 0;
+                s->H[(size_t)i * m + j] = loops_height(
+                    at * n / was + (p < q ? v : -v)
+                    + more * loops_table(loops_edge[1], k), n, i, j);
             }
         }
         /* The sum of the two may change by more than one here and there. */
@@ -224,26 +441,81 @@ static int loops_begin(loops_t *s) {
     s->z = bits_open(n, s->aa, s->bb, s->cc, NULL);
     if (!s->z) return -2;
     s->z->chains = 1;
+    /* The edge moves as far as it does by itself, n^(1/3), and in step over
+     * n^(2/3) along it, in about n^(4/3) sweeps. */
+    s->edge = 0;
+    if (s->shape && n >= LOOPS_ZONED) {
+        const double x = n / 256.0, root = __builtin_sqrt(__builtin_sqrt(x));
+        s->edge = (int)(LOOPS_EDGE * x * root * (1 + root) / 2 + 1.5);
+    }
+    s->z->parity = 0;                   /* of the height at the corner, 0 */
     if (!s->shape) {
         /* The smallest size: single flips, from the bottom, until settled. */
         for (int i = 0; i < m; ++i)
             for (int j = 0; j < m; ++j)
-                s->D[(size_t)i * m + j] = i > j ? i - j : j - i;
-        bits_split(s->z, s->D, s->z->chain[0]);
+                s->H[(size_t)i * m + j] = i > j ? i - j : j - i;
+        loops_rows(s);
         const i64 blocks = 20 * (i64)n * n / BLOCK + 1;
         for (i64 b = 0; b < blocks; ++b) {
-            bits_seed(s->z, s->seed, s->seed_words, (i64)(1u << 30) + b, FOR_GROWING);
-            bits_sweeps(s->z, 0, BLOCK);
+            loops_flips(s->z, s->X, n, BLOCK, 0, NULL, s->seed, s->seed_words,
+                        (i64)(1u << 30) + b);
         }
-        bits_merge(s->z, s->z->chain[0], s->D);
-        for (size_t k = 0; k < all; ++k) s->H[k] = (int32_t)s->D[k];
-    }
+    } else loops_rows(s);
     s->g = loops_seed(s->seed, s->seed_words, (uint32_t)s->level);
     s->step = s->counted = 0;
-    const int times = 1 << (s->level < 4 ? s->level : 4);
-    s->steps = s->level ? LOOPS_STEPS * times : LOOPS_LAST;
-    if (s->level) memset(s->mean, 0, all * sizeof(double));
+    s->steps = loops_steps(s, s->level);
+    if (s->level) memset(s->sum, 0, all * 4);
     return 0;
+}
+
+/* THE SWELL. The slowest thing in a sample is how far the whole shape swells
+ * toward its corners: it settles in some N / 16 steps at size N, more than are
+ * spent, so that an average over them keeps most of the swell of its own sample,
+ * and growing would add that once more at every size. But its mean is in
+ * proportion to N very closely (at Delta = 0 the height at the quarter points is
+ * 44.906 from the centre's for n = 256 and 179.707 for 1024). So it is measured
+ * well at the smallest size, where steps cost next to nothing, carried up, and
+ * weighed at every size against what is seen there, by their variances. */
+static inline double loops_wave(double x) {     /* like sin(2 pi x) */
+    return x < 0.5 ? 8 * x * (1 - 2 * x) : -8 * (1 - x) * (2 * x - 1);
+}
+static void loops_swell(loops_t *s) {
+    const int n = s->size[s->level], m = n + 1;
+    double seen = 0, gain = 0;
+    for (int pass = 0; pass < 2; ++pass) {
+        const double by = pass ? (s->swell - seen) / gain : 0;
+        for (int i = 1; i < n; ++i) {
+            const double y = loops_wave((double)i / n);
+            for (int j = 1; j < n; ++j) {
+                const double f = y * loops_wave((double)j / n);
+                double *h = s->shape + (size_t)i * m + j;
+                const double least = i > j ? i - j : j - i;
+                const double most = i + j < n ? i + j : 2 * n - i - j;
+                double k = *h - least < most - *h ? *h - least : most - *h;
+                k = k > 2 ? 1 : k > 0 ? k / 2 : 0;          /* not outside */
+                if (pass) *h += by * k * f;
+                else { seen += f * *h; gain += k * f * f; }
+            }
+        }
+        if (!pass) {
+            seen /= (double)n * n; gain /= (double)n * n;
+            /* it has a spread of 0.064 at every n, and some n / 8 steps count
+             * as one independent sample */
+            const double own = 0.0041 * n / 8 / s->counted;
+            if (s->level == s->levels) { s->swell = seen; s->sure = own; }
+            else {
+                /* The mean is n times a constant plus 0.46 / n, 0.1 more or
+                 * less: from exact samples at n = 33 to 256, at five Delta
+                 * from -1.9 to 1/2 with a = b, and at two with b = 1.5 a. */
+                const double N = s->size[s->level + 1], r = n / N;
+                const double was = r * r * s->sure + 0.01 * (r / N) * (r / N);
+                const double from = r * s->swell - 0.46 * (r / N - 1.0 / n);
+                s->swell = (from * own + seen * was) / (own + was);
+                s->sure = own * was / (own + was);
+            }
+            if (!(gain > 0)) return;
+        }
+    }
 }
 
 /* The average and what the last sample adds to it, for the next size. For
@@ -254,10 +526,10 @@ static void loops_settle(loops_t *s) {
     const int n = s->size[s->level], m = n + 1;
     for (int i = 0; i < m; ++i)
         for (int j = 0; j < m; ++j) {
-            const double v = s->mean[(size_t)i * m + j]
-                           + s->mean[(size_t)j * m + i]
-                           + s->mean[(size_t)(n - i) * m + n - j]
-                           + s->mean[(size_t)(n - j) * m + n - i];
+            const double v = (double)s->sum[(size_t)i * m + j]
+                           + (double)s->sum[(size_t)j * m + i]
+                           + (double)s->sum[(size_t)(n - i) * m + n - j]
+                           + (double)s->sum[(size_t)(n - j) * m + n - i];
             s->shape[(size_t)i * m + j] = v / (4.0 * s->counted);
         }
     if (s->aa == s->bb)
@@ -269,6 +541,7 @@ static void loops_settle(loops_t *s) {
                 *p = v;
                 *q = n - v;
             }
+    loops_swell(s);
     for (size_t k = 0; k < (size_t)m * m; ++k)
         s->extra[k] = s->H[k] - s->shape[k];
 }
@@ -293,15 +566,15 @@ static loops_t *loops_open(int n, double aa, double bb, double cc,
         s->size[s->level + 1] = (s->size[s->level] + 1) / 2;
         ++s->level;
     }
-    const size_t all = (size_t)(n + 1) * (n + 1), edges = 2 + 2 * (size_t)n * (n + 1);
+    s->levels = s->level;
+    const size_t all = (size_t)(n + 1) * (n + 1);
     const int h = (n + 1) / 2 + 1;
     const size_t half = (size_t)h * h;
     s->H = malloc(all * 4);
-    s->D = malloc(all * 8);
-    s->up = malloc(edges * 4);
-    s->turn = malloc(edges);
-    s->mean = malloc(half * 8);
-    if (!s->H || !s->D || !s->up || !s->turn || !s->mean || loops_begin(s)) {
+    s->X = malloc((size_t)(n + 1) * loops_words(n) * 8);
+    s->sum = malloc(half * 4);
+    s->only = malloc((size_t)(n / (2 * TILE) + 1) * (n / 64 + 1));
+    if (!s->only || !s->H || !s->X || !s->sum || !loops_room_get(&s->room, n) || loops_begin(s)) {
         loops_close(s);
         return NULL;
     }
@@ -315,18 +588,14 @@ static loops_t *loops_open(int n, double aa, double bb, double cc,
  * Returns 1 when H is done, -2 if out of memory, or 0. */
 static int loops_go(loops_t *s) {
     const int n = s->size[s->level];
-    const size_t all = (size_t)(n + 1) * (n + 1);
-    loops_step(s->H, n, &s->law, &s->g, s->up, s->turn);
-    for (size_t k = 0; k < all; ++k) s->D[k] = s->H[k];
-    bits_split(s->z, s->D, s->z->chain[0]);
-    bits_seed(s->z, s->seed, s->seed_words,
-              ((i64)s->level << 16) + s->step, FOR_GROWING);
-    bits_sweeps(s->z, 0, BLOCK);
-    bits_merge(s->z, s->z->chain[0], s->D);
-    for (size_t k = 0; k < all; ++k) s->H[k] = (int32_t)s->D[k];
+    loops_step(s->X, n, &s->law, &s->g, &s->room);
+    loops_flips(s->z, s->X, n, s->edge ? LOOPS_INSIDE : BLOCK, s->edge, s->only,
+                s->seed, s->seed_words, ((i64)s->level << 25) + ((i64)s->step << 10));
     ++s->step;
+    if (s->level ? 2 * s->step > s->steps : s->step == s->steps) loops_heights(s);
     if (s->level && 2 * s->step > s->steps) {
-        for (size_t k = 0; k < all; ++k) s->mean[k] += s->H[k];
+        const size_t all = (size_t)(n + 1) * (n + 1);
+        for (size_t k = 0; k < all; ++k) s->sum[k] += s->H[k];
         ++s->counted;
     }
     if (s->step < s->steps) return 0;
@@ -341,7 +610,7 @@ static double loops_share(const loops_t *s) {
     double all = 0, done = 0;
     for (int k = 0; k < 20 && s->size[k]; ++k) {
         const double one = (double)s->size[k] * s->size[k];
-        const int steps = k ? LOOPS_STEPS * (1 << (k < 4 ? k : 4)) : LOOPS_LAST;
+        const int steps = loops_steps(s, k);
         all += one * steps;
         done += one * (k > s->level ? steps : k == s->level ? s->step : 0);
     }
@@ -365,13 +634,16 @@ int sixvertex_loops(int32_t *H, int n, double a, double b, double c,
                     const uint32_t *seed, int seed_words, int count) {
     loops_law law;
     if (!loops_weights(&law, a, b, c)) return -1;
-    int32_t *up = malloc((2 + 2 * (size_t)n * (n + 1)) * 4);
-    uint8_t *turn = malloc(2 + 2 * (size_t)n * (n + 1));
-    if (up && turn) {
-        loops_rng g = loops_seed(seed, seed_words, 0xffffffffu);
-        for (int k = 0; k < count; ++k) loops_step(H, n, &law, &g, up, turn);
+    const int W = loops_words(n);
+    loops_room room;
+    u64 *X = malloc((size_t)(n + 1) * W * 8);
+    const int ok = loops_room_get(&room, n) && X;
+    if (ok) {
+        loops_many g = loops_seed(seed, seed_words, 0xffffffffu);
+        for (int i = 0; i <= n; ++i) loops_pack(H + (size_t)i * (n + 1), n, X + (size_t)i * W);
+        for (int k = 0; k < count; ++k) loops_step(X, n, &law, &g, &room);
+        for (int i = 0; i <= n; ++i) loops_unpack(X + (size_t)i * W, n, H + (size_t)i * (n + 1));
     }
-    const int ok = up && turn;
-    free(up); free(turn);
+    loops_room_free(&room); free(X);
     return ok ? 0 : -2;
 }
