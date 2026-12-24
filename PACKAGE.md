@@ -7,33 +7,56 @@ pip install vertsix
 ```
 
 ```python
-import math, sixvertex as sv   # installed as `vertsix`
+import vertsix
 
-# a = b = 1, c = sqrt(8)  ->  Delta = -3, antiferroelectric
-w = dict(a1=1., a2=1., b1=1., b2=1., c1=math.sqrt(8), c2=math.sqrt(8))
+s = vertsix.sample(200, delta=-1, seed=1)   # a = b = 1, domain walls; exact
+s.heights                                   # (201, 201), row 0 at the top
+s.types                                     # (200, 200), 1..6 = a1 a2 b1 b2 c1 c2
+s.save("picture.png")                       # also .npy, and .txt with the seed
+s.link                                      # the same picture on vertsix.com
 
-H, info = sv.sample(80, w, seed=1)
-print(info["method"])          # 'cftp'
-print(sv.delta(w))             # -3.0
+vertsix.from_link("https://www.vertsix.com/#v=2&model=dwbc&n=...")
+many = vertsix.samples(100, 500, delta=0)   # many.mean, many.variance
+big = vertsix.sample(1000, delta=0.8, approximate=True)     # NOT exact, and says so
 ```
 
-`H` is the height function as an `(n+1) x (n+1)` integer array.
+A seed gives the same sample here and on the page. From a shell:
+
+```bash
+vertsix sample 300 --delta 0 -o circle.png
+vertsix link "https://www.vertsix.com/#..." -o heights.npy
+vertsix app          # the page itself, in your browser, without the network
+```
+
+There are wheels with everything built for Windows, macOS and Linux, on Intel and
+ARM processors. Elsewhere it compiles its C parts at first use.
+
+`vertsix` is the short way in. The samplers one by one, and more of them, are in
+`sixvertex`, which comes along:
+
+```python
+import math, sixvertex as sv
+
+w = dict(a1=1., a2=1., b1=1., b2=1., c1=math.sqrt(8), c2=math.sqrt(8))
+H, info = sv.bits_sample(80, w, master_seed=1)
+print(sv.delta(w))             # -3.0
+```
 
 ## What is exact, and where
 
 The point of the package is that it will not hand you a configuration it
-cannot justify. Three methods cover complementary regimes:
+cannot justify. These methods cover complementary regimes:
 
 | method | valid for | cost |
 |---|---|---|
 | `exact_sample` | **any** positive weights | `C(n, n/2)`, so `n <= 14` |
 | `cftp_sample` | `c1*c2 >= a1*a2` and `c1*c2 >= b1*b2` | `~n^4`, steeper below `Delta ~ -5` |
-| `bits_sample` | the same, no weight zero, and a C compiler | the same growth, some thirty times faster; its own seeds |
-| `shuffle_sample` | `a1*a2 + b1*b2 = c1*c2`, no weight zero, and a C compiler | `n^3 / 128`, about 2 ms at `n = 512` |
+| `bits_sample` | the same, no weight zero | the same growth, some thirty times faster; its own seeds |
+| `shuffle_sample` | `a1*a2 + b1*b2 = c1*c2`, no weight zero | `n^3 / 128`, about 2 ms at `n = 512` |
+| `grown_sample` | `-4 <= Delta <= 0.9`; **approximate, not exact** | `n^2` |
 | `stochastic.sample` | stochastic weights, free exit, `Delta >= 1` | `O(n^2)` |
 
-`sv.sample(...)` picks between the first two and **raises** if neither
-applies, rather than silently falling back on a Markov chain.
+`vertsix.sample(...)` takes the fastest that applies and **raises** if none does, rather than silently falling back on a Markov chain.
 
 The CFTP condition is not a convenience bound. The single-site update has two
 outcomes, so a monotone coupling exists only if the two chains' flip-up
@@ -89,7 +112,7 @@ pip install vertsix[web]     # the Flask demo app
 
 ## Links
 
-- Interactive version: <https://vertsix.com>
+- The page, and the app for Windows, macOS and Linux: <https://www.vertsix.com>
 - Source and full notes: <https://github.com/jaideepsaipadhi/vertsix>
 
 MIT licensed.

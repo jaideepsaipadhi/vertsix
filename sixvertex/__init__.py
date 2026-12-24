@@ -58,7 +58,7 @@ from .grown import grown_sample
 from .runs import exact_run
 from . import stochastic
 
-__version__ = "0.1.0"
+__version__ = "0.9.0"
 
 __all__ = [
     "SixVertexSampler", "exact_sample", "ExactSampler", "cftp_sample",

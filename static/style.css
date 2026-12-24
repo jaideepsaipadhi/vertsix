@@ -606,3 +606,6 @@ input[type="range"]:disabled { opacity: 0.3; }
 #histogram-plot .normal { stroke: #cfc4b4; stroke-width: 1.2; stroke-dasharray: 4 3; }
 #growth-plot .point, #histogram-plot .point { fill: #e8a05c; }
 #growth-plot .error { stroke: #e8a05c; stroke-width: 1; }
+
+/* the panel scrolls on its own; light bars stood out in the app */
+* { scrollbar-color: #4a3a2a #0c0a08; }

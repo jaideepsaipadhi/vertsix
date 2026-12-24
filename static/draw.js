@@ -90,7 +90,7 @@
   // The server gives every file an address that changes with its contents, so
   // that a browser can keep it. The number is for a server that does not; bump
   // it with exact.wasm or the worker.
-  const LOCAL_VERSION = "27";
+  const LOCAL_VERSION = "28";
   const addressOf = (file) =>
     `${file}?v=${(window.FILE_VERSIONS || {})[file] || LOCAL_VERSION}`;
   const CREW_N = 300;                    // the same for an approximate one
@@ -1859,7 +1859,9 @@
 
   function pictureLink() {
     const hash = pictureHash();
-    return hash && location.origin + location.pathname + hash;
+    // In the app and from `vertsix app` a link is still one to the site.
+    return hash && (window.VERTSIX_HOME ||
+                    location.origin + location.pathname) + hash;
   }
 
   // How the picture is looked at, which a copied link also carries. Not part
@@ -3643,7 +3645,8 @@
                program: inf.program });
     hudDevice.textContent = where === "the server"
       ? "drawn on the server" : inf.card
-      ? "drawn on your graphics card" : "drawn in this browser";
+      ? "drawn on your graphics card" : window.VERTSIX_HOME ? "drawn on this computer"
+        : "drawn in this browser";
     hudStatus.textContent = approximate ? "approximate sample" : "exact sample";
   }
 
@@ -4710,7 +4713,7 @@
       "# Heights H[row][column], rows from the top, " + (shown.approximate
         ? "of an APPROXIMATE sample, NOT exact." : "of an exact sample."),
       ...(shown.model === "domain" ? ["# They are 0 outside the domain."] : []),
-      "# Run it in a copy of github.com/jaideepsaipadhi/vertsix."];
+      "# pip install vertsix"];
     if (/\bnp\./.test(text)) first.push("import numpy as np");
     if (shown.model === "stochastic") use.add("stochastic");
     if (shown.model === "boundary") use.add("piecewise_boundary");

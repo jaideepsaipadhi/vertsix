@@ -155,7 +155,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-#ifndef _OPENMP
+#if !defined(_OPENMP) && !defined(_WIN32)
 #include <unistd.h>     /* sysconf, for the core count when OpenMP is absent */
 #endif
 
@@ -169,6 +169,17 @@
 
 typedef long long i64;
 typedef unsigned __int128 u128;
+
+#ifndef _OPENMP
+static inline int cores_online(void) {
+#ifdef _WIN32
+    const char *n = getenv("NUMBER_OF_PROCESSORS");
+    return n ? atoi(n) : 1;
+#else
+    return (int)sysconf(_SC_NPROCESSORS_ONLN);
+#endif
+}
+#endif
 
 /* ---------------------------------------------------------------- PCG64 */
 
@@ -921,7 +932,7 @@ i64 sixvertex_run(double *Hlo, double *Hhi, const double *pu, i64 n, i64 T,
 #ifdef _OPENMP
             omp_get_num_procs();
 #else
-            (int)sysconf(_SC_NPROCESSORS_ONLN);
+            cores_online();
 #endif
         if (cores >= 1 && nthreads > cores) nthreads = cores;
     }

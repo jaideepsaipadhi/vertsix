@@ -1,0 +1,82 @@
+{
+  "name": "vertsix",
+  "productName": "vertsix",
+  "version": "0.9.0",
+  "description": "Exact samples of the six-vertex model",
+  "author": "Jaideep Sai Padhi <jpadhi@purdue.edu>",
+  "license": "MIT",
+  "homepage": "https://www.vertsix.com",
+  "main": "main.js",
+  "scripts": {
+    "page": "node copy-page.js",
+    "start": "npm run page && electron .",
+    "pack": "npm run page && electron-builder --publish never"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.vertsix.app",
+    "artifactName": "vertsix-${version}-${os}-${arch}.${ext}",
+    "directories": {
+      "output": "dist",
+      "buildResources": "resources"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "self-test.js",
+      "known.json",
+      "page/**"
+    ],
+    "electronLanguages": [
+      "en-US",
+      "en"
+    ],
+    "protocols": [
+      {
+        "name": "vertsix",
+        "schemes": [
+          "vertsix"
+        ]
+      }
+    ],
+    "win": {
+      "target": [
+        "nsis",
+        "zip"
+      ],
+      "icon": "resources/icon.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "deleteAppDataOnUninstall": true
+    },
+    "mac": {
+      "target": [
+        "dmg",
+        "zip"
+      ],
+      "icon": "resources/icon.png",
+      "category": "public.app-category.education",
+      "identity": "-",
+      "hardenedRuntime": false
+    },
+    "linux": {
+      "target": [
+        "AppImage",
+        "deb"
+      ],
+      "icon": "resources/icon.png",
+      "category": "Science",
+      "maintainer": "Jaideep Sai Padhi <jpadhi@purdue.edu>"
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/jaideepsaipadhi/vertsix.git"
+  }
+}

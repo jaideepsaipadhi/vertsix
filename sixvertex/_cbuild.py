@@ -17,6 +17,11 @@ with probability about 1e-16 -- so there is one copy.
 -march=native is safe only because the artifact is cached per machine and the
 cache key includes the platform.
 
+READY-MADE. A wheel from PyPI carries the libraries built already, in _native/
+(tools/native.py), so that nobody needs a compiler. They are used only if they
+were made from the very source that is here, which manifest.json tells, and
+VERTSIX_COMPILE=1 asks for a build on this machine instead.
+
 If anything at all goes wrong -- no compiler, read-only filesystem, unknown
 platform -- the caller's available() is False and cftp_exact falls back. These
 functions never raise.
@@ -24,7 +29,9 @@ functions never raise.
 from __future__ import annotations
 
 import ctypes
+import functools
 import hashlib
+import json
 import re
 import os
 import pathlib
@@ -36,6 +43,12 @@ import tempfile
 # Mandatory first; the tuning flags follow and may be dropped on retry.
 REQUIRED_FLAGS = ["-O3", "-ffp-contract=off", "-fPIC", "-shared"]
 TUNING_FLAGS = ["-march=native", "-funroll-loops"]
+
+
+# What each library is called and made from.
+SOURCES = {"sixvertex_sweep": "_sweep.c", "sixvertex_sweep2": "_sweep2.c",
+           "aztec_shuffle": "_aztec.c", "bits": "_bits.c", "loops": "_loops.c"}
+NATIVE = pathlib.Path(__file__).with_name("_native")
 
 
 def cache_dir() -> pathlib.Path:
@@ -56,6 +69,56 @@ def compiler() -> str:
     return os.environ.get("CC") or "cc"
 
 
+def _add_source(h, source, clean=lambda data: data):
+    h.update(clean(source.read_bytes()))
+    for header in sorted(source.parent.glob("_*.h")):      # what it includes
+        h.update(clean(header.read_bytes()))
+    for name in re.findall(r'#include "(_\w+\.c)"',
+                           source.read_text(encoding="utf-8")):
+        h.update(clean(source.with_name(name).read_bytes()))
+
+
+def source_hash(source: pathlib.Path) -> str:
+    """Of the source and all it includes, whatever its line ends are."""
+    h = hashlib.sha256()
+    _add_source(h, source, lambda data: data.replace(b"\r\n", b"\n"))
+    return h.hexdigest()
+
+
+@functools.lru_cache(maxsize=None)
+def _native():
+    """(manifest, level of this processor) of the ready-made libraries, or None."""
+    if os.environ.get("VERTSIX_COMPILE") == "1":
+        return None
+    try:
+        manifest = json.loads((NATIVE / "manifest.json").read_text())
+        cpu = ctypes.CDLL(str(NATIVE / f"cpu-1{manifest['ending']}"))
+        return manifest, int(cpu.vertsix_cpu_level())
+    except (OSError, ValueError, KeyError, AttributeError):
+        return None                     # none here, or for another system
+
+
+def prebuilt(source: pathlib.Path, prefix: str, configure):
+    """(library, what it is), or (None, why not)."""
+    found = _native()
+    if found is None:
+        return None, "no ready-made library"
+    manifest, able = found
+    if manifest["sources"].get(prefix) != source_hash(source):
+        return None, "the ready-made library is of another source"
+    why = "no ready-made library for this processor"
+    for level in manifest["levels"]:
+        if level > able:
+            continue
+        try:
+            lib = ctypes.CDLL(str(NATIVE / f"{prefix}-{level}{manifest['ending']}"))
+            configure(lib)
+            return lib, f"ready-made for {manifest['target']}, level {level}"
+        except Exception as exc:
+            why = str(exc)
+    return None, why
+
+
 def artifact_name(source: pathlib.Path, flags, prefix: str) -> str:
     """Cache key: source text, compiler identity, flags, platform, Python ABI.
 
@@ -63,11 +126,7 @@ def artifact_name(source: pathlib.Path, flags, prefix: str) -> str:
     rebuilds, and that two checkouts cannot share a stale object.
     """
     h = hashlib.sha256()
-    h.update(source.read_bytes())
-    for header in sorted(source.parent.glob("_*.h")):      # what it includes
-        h.update(header.read_bytes())
-    for name in re.findall(r'#include "(_\w+\.c)"', source.read_text()):
-        h.update(source.with_name(name).read_bytes())
+    _add_source(h, source)
     h.update(b"\0".join(f.encode() for f in flags))
     h.update(compiler().encode())
     h.update(sysconfig.get_platform().encode())
@@ -96,6 +155,9 @@ def build_and_load(source: pathlib.Path, prefix: str, flag_sets, configure):
     """
     if not source.exists():
         return None, f"source missing: {source}"
+    lib, note = prebuilt(source, prefix, configure)
+    if lib is not None:
+        return lib, note
 
     last_err = "no usable compiler or cache dir"
     for flags in flag_sets:

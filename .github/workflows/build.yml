@@ -1,0 +1,119 @@
+# The Python package and the app: built, and tried on every system they are for.
+# A tag v1.2.3 also makes a draft of a release with all of it, for a person to
+# look at and publish.
+name: build
+on:
+  push:
+    branches: [correctness-audit]
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  wheels:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.13" }
+      - run: pip install ziglang==0.17.1 build hatchling twine
+      - run: python tools/native.py
+      - name: One wheel for each system, and the source
+        run: |
+          for t in win-x64 win-arm64 mac-arm64 mac-x64 linux-x64 linux-arm64; do
+            VERTSIX_TARGET=$t python -m build -w --no-isolation -o dist .
+          done
+          python -m build -s --no-isolation -o dist .
+          python -m twine check --strict dist/*
+      - uses: actions/upload-artifact@v4
+        with: { name: python, path: dist }
+
+  try-wheels:
+    needs: wheels
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, python: "3.10" }
+          - { os: windows-latest, python: "3.13" }
+          - { os: windows-11-arm, python: "3.13" }
+          - { os: macos-latest, python: "3.13" }
+          - { os: macos-15-intel, python: "3.13" }
+          - { os: ubuntu-latest, python: "3.9" }
+          - { os: ubuntu-latest, python: "3.13" }
+          - { os: ubuntu-24.04-arm, python: "3.13" }
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with: { python-version: "${{ matrix.python }}" }
+      - uses: actions/download-artifact@v4
+        with: { name: python, path: dist }
+      - name: Install it as a person would, and draw samples that are known
+        shell: bash
+        run: |
+          pip install numpy
+          pip install --no-index --find-links dist vertsix
+          mkdir ../elsewhere && cp tools/check_wheel.py app/known.json ../elsewhere
+          cd ../elsewhere
+          python check_wheel.py known.json
+          vertsix sample 60 --delta -1 --seed 1 -o a.png
+
+  app:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, args: "--win --x64", run: "dist/win-unpacked/vertsix.exe" }
+          - { os: macos-latest, args: "--mac --arm64 --x64", run: "dist/mac-arm64/vertsix.app/Contents/MacOS/vertsix" }
+          - { os: ubuntu-latest, args: "--linux --x64", run: "dist/linux-unpacked/vertsix" }
+    runs-on: ${{ matrix.os }}
+    defaults: { run: { working-directory: app, shell: bash } }
+    env: { CSC_IDENTITY_AUTO_DISCOVERY: "false" }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 22 }
+      - run: npm ci
+      - run: npm run pack -- ${{ matrix.args }}
+      - name: The app draws samples that are known
+        run: |
+          export VERTSIX_TEST_LOG="$PWD/test.log"
+          status=0
+          if [ "$RUNNER_OS" = Linux ]; then
+            xvfb-run -a "${{ matrix.run }}" --no-sandbox --self-test || status=$?
+          else
+            "${{ matrix.run }}" --self-test || status=$?
+          fi
+          cat test.log
+          grep -q "all right" test.log && [ $status = 0 ]
+      - uses: actions/upload-artifact@v4
+        with:
+          name: app-${{ matrix.os }}
+          path: |
+            app/dist/*.exe
+            app/dist/*.dmg
+            app/dist/*.zip
+            app/dist/*.AppImage
+            app/dist/*.deb
+          if-no-files-found: error
+
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [try-wheels, app]
+    runs-on: ubuntu-latest
+    permissions: { contents: write }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { path: all, merge-multiple: true }
+      - run: |
+          cd all && sha256sum * > SHA256SUMS.txt
+          gh release create "$GITHUB_REF_NAME" --draft --repo "$GITHUB_REPOSITORY" \
+            --title "vertsix ${GITHUB_REF_NAME#v}" --generate-notes *
+        env: { GH_TOKEN: "${{ github.token }}" }
