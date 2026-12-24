@@ -2598,3 +2598,147 @@ def test_runs_on_a_boundary_typed_in(local_page):
     assert "worth about" in p.text("histogram-note")
     p.page.select_option("#histogram-of", "cov")
     assert "expected" not in p.text("histogram-note")
+
+
+def test_the_live_chain_in_uneven_frames(local_page):
+    """Kept in the module between frames, and still the package's chain: also
+    when its place is taken by others in between, or its weights move."""
+    from sixvertex.bits import chain
+    p = local_page
+    p.set("c1-weight", 1.5)
+    p.set("seed", 11)
+    p.size(70)
+    p.click("btn-init")
+    H = np.abs(np.subtract.outer(np.arange(71), np.arange(71))).astype(float)
+    w, at = dict(a1=1, a2=1, b1=1, b2=1, c1=1.5, c2=1.5), 0
+    for k in (1, 1, 20, 63, 64, 7, 130):
+        p.set("speed", k)
+        p.click("btn-step")
+        H = chain(H, w, 11, at, k)
+        at += k
+        assert (table(p.download("btn-save-heights")) == H).all(), at
+    p.set("c1-weight", 2.2)
+    w = dict(w, c1=2.2, c2=2.2)
+    p.click("btn-step")
+    assert (table(p.download("btn-save-heights")) == chain(H, w, 11, at, k)).all()
+
+
+def pixel(p, x, y):
+    return p.page.evaluate("""([x, y]) => [...document.getElementById('canvas')
+        .getContext('2d').getImageData(x, y, 1, 1).data]""", [x, y])
+
+
+def test_the_kept_picture_is_never_an_old_one(local_page):
+    """The colours are worked out once a picture; whatever changes it must be
+    seen. Compared with the export, which reads the heights."""
+    p, tab = local_page, local_page.page
+    p.set("seed", 3)
+    p.size(12)
+    def body():
+        return tab.evaluate("""() => { const c = document.getElementById('canvas'),
+          d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+          let h = 0; for (let k = 0; k < d.length; k += 4)
+            h = (Math.imul(h, 31) + (d[k] << 16 | d[k + 1] << 8 | d[k + 2])) | 0;
+          return h; }""")
+    p.sample()
+    seen = {}
+    for view in ("height", "active", "vertex6", "paths"):
+        tab.select_option("#viewmode", view)
+        time.sleep(.1)
+        seen[view] = body()
+    assert len(set(seen.values())) == 4
+    tab.select_option("#viewmode", "vertex6")
+    time.sleep(.1)
+    assert body() == seen["vertex6"]
+    tab.evaluate("""() => { const c = document.getElementById('color-c1');
+        c.value = '#010203'; c.dispatchEvent(new Event('input', {bubbles: true})); }""")
+    time.sleep(.1)
+    painted = body()
+    assert painted != seen["vertex6"]
+    p.click("btn-reset-colors")
+    time.sleep(.1)
+    assert body() == seen["vertex6"]
+    p.set("speed", 50)
+    p.click("btn-step")                          # the same heights array, moved
+    time.sleep(.1)
+    assert body() != seen["vertex6"]
+    p.sample()
+    time.sleep(.1)
+    assert body() == seen["vertex6"]
+    average(p, 5, n=12, c=2)
+    first = body()
+    average(p, 6, n=12, c=2)
+    assert body() != first
+
+
+def test_every_vertex_as_a_png(local_page):
+    from matplotlib.image import imread
+    p = local_page
+    p.set("seed", 4)
+    p.size(30)
+    p.sample()
+    p.page.select_option("#viewmode", "vertex6")
+    with p.page.expect_download() as d:
+        p.click("btn-save-full")
+    im = np.rint(imread(d.value.path(), format='png')[..., :3] * 255).astype(int)
+    k = 2048 // 30
+    assert im.shape == (30 * k, 30 * k, 3)
+    small = im[k // 2::k, k // 2::k]
+    assert (np.kron(small[..., 0], np.ones((k, k), int)) == im[..., 0]).all()
+    T = table(p.download("btn-save-types"))
+    colours = {int(t): {tuple(c) for c in small[T == t]} for t in np.unique(T)}
+    assert all(len(c) == 1 for c in colours.values())
+    assert len(set.union(*colours.values())) == len(colours)
+    p.page.select_option("#viewmode", "paths")
+    p.click("btn-save-full")
+    assert "SVG" in p.text("exact-info")
+
+
+def test_beyond_2048(local_page):
+    """Shuffled samples at Delta = 0, and nothing else."""
+    from sixvertex import shuffle_sample
+    p, tab = local_page, local_page.page
+    tab.evaluate("location.hash = '#v=2&model=dwbc&n=2100&a1=1&a2=1&b1=1&b2=1"
+                 "&c1=1.414213562373&c2=1.414213562373&seed=8&view=vertex6'")
+    tab.wait_for_function("document.getElementById('hud-status').textContent"
+                          " === 'exact sample'", timeout=60000)
+    c = 1.414213562373
+    H = shuffle_sample(2100, dict(a1=1, a2=1, b1=1, b2=1, c1=c, c2=c), 8)[0]
+    T = types_of(H)
+    with tab.expect_download() as d:
+        p.click("btn-save-full")
+    from matplotlib.image import imread
+    im = np.rint(imread(d.value.path(), format='png')[..., :3] * 255).astype(int)
+    assert im.shape == (2100, 2100, 3)
+    code = im @ [65536, 256, 1]
+    assert all(len(np.unique(code[T == t])) == 1 for t in np.unique(T))
+    assert len(np.unique(code)) == len(np.unique(T))
+    assert p.disabled("btn-average") and p.disabled("btn-grow")
+    p.set("c1-weight", 2)
+    assert p.disabled("btn-exact") and p.disabled("btn-grow")
+
+
+def test_files_are_kept_by_the_browser_only_as_long_as_they_are_right(monkeypatch):
+    import hashlib
+    import re as R
+    c = srv.app.test_client()
+    page = c.get("/")
+    assert page.headers["Cache-Control"] == "no-cache"
+    html = page.get_data(as_text=True)
+    here = pathlib.Path(srv.app.static_folder)
+    named = R.findall(r'(?:src|href)="([\w.-]+)\?v=(\w+)"', html)
+    assert {f for f, _ in named} >= {"draw.js", "style.css", "exact-worker.js",
+                                     "exact.wasm"}
+    for f, v in named:
+        assert hashlib.sha256((here / f).read_bytes()).hexdigest().startswith(v)
+        r = c.get(f"/{f}?v={v}")
+        assert "immutable" in r.headers["Cache-Control"]
+        assert r.headers["Cross-Origin-Opener-Policy"] == "same-origin"
+        for other in (f"/{f}", f"/{f}?v=1"):       # not by that name
+            assert "immutable" not in c.get(other).headers["Cache-Control"]
+    for f in ("gpu-worker.js", "exact-mt.wasm"):   # those draw.js asks for
+        assert f'"{f}": "{srv._file_version(f)}"' in html
+    again = c.get("/", headers={"If-None-Match": page.headers["ETag"]})
+    assert again.status_code == 304
+    monkeypatch.setitem(srv._versions, "draw.js", (0, "old"))
+    assert srv._file_version("draw.js") != "old"        # written to since

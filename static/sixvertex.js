@@ -10,19 +10,12 @@ function extremalHeight(n, kind) {
   if (kind !== "lo" && kind !== "hi") {
     throw new Error(`extremalHeight: kind must be "lo" or "hi", got ${JSON.stringify(kind)}`);
   }
-  const size = n + 1;
-  const H = new Float64Array(size * size);
-  const corners = [[0, 0, 0], [n, 0, n], [0, n, n], [n, n, 0]];
-  for (let i = 0; i < size; i++) {
-    for (let j = 0; j < size; j++) {
-      let v = kind === "lo" ? -1e9 : 1e9;
-      for (const [a, b, hv] of corners) {
-        const dist = Math.abs(i - a) + Math.abs(j - b);
-        v = kind === "lo" ? Math.max(v, hv - dist) : Math.min(v, hv + dist);
-      }
-      H[i * size + j] = v;
-    }
-  }
+  // The largest and the smallest function with steps of one that has the rim of
+  // domain walls: 0 at two opposite corners and n at the others.
+  const size = n + 1, H = new Int16Array(size * size);
+  for (let i = 0, k = 0; i < size; i++)
+    for (let j = 0; j < size; j++, k++)
+      H[k] = kind === "lo" ? Math.abs(i - j) : Math.min(i + j, 2 * n - i - j);
   return H;
 }
 
@@ -124,9 +117,10 @@ class SixVertexJS {
 
   minMax() {
     let min = Infinity, max = -Infinity;
-    for (let k = 0; k < this.H.length; k++) {
-      if (this.H[k] < min) min = this.H[k];
-      if (this.H[k] > max) max = this.H[k];
+    for (let k = 0, H = this.H; k < H.length; k++) {
+      const h = H[k];
+      if (h < min) min = h;
+      if (h > max) max = h;
     }
     return { min, max };
   }

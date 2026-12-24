@@ -214,6 +214,64 @@ EXPORT(vt_chain) int vt_chain(double *H, int n, double aa, double bb, double cc,
     heap_at = mark;
     return rc;
 }
+/* The same for a page that draws every few sweeps: heights as the page keeps
+ * them, and kept from one call to the next what does not depend on them, above
+ * all where the generators are. vt_chain has to begin the block of BLOCK sweeps
+ * again to find that. */
+typedef struct { bits_t *z; uint32_t seed; int at; } live_t;
+EXPORT(vt_live_open) live_t *vt_live_open(int n, double aa, double bb, double cc) {
+    live_t *s = malloc(sizeof *s);
+    if (!s || !(s->z = bits_open(n, aa, bb, cc, NULL))) return NULL;
+    s->z->chains = 1;
+    s->at = -1;
+    return s;
+}
+EXPORT(vt_live_go) void vt_live_go(live_t *s, int16_t *H, uint32_t seed,
+                                   int at, int count) {
+    bits_t *z = s->z;
+    if (at % BLOCK && (s->at != at || s->seed != seed)) {
+        bits_seed(z, &seed, 1, at / BLOCK, FOR_CHAIN);
+        bits_sweeps(z, 0, at % BLOCK);          /* of whatever is there */
+    }
+    const int n = (int)z->n, W = n / 64 + 1;
+    const size_t m = (size_t)n + 1;
+    uint32_t *X = z->chain[0];
+    z->parity = H[0] & 1;
+    for (int i = 0; i <= n; ++i) {
+        const int16_t *h = H + i * m;
+        for (int w = 0; w < W; ++w) {
+            const int most = n + 1 - 64 * w < 64 ? n + 1 - 64 * w : 64;
+            uint32_t two[2] = {0, 0};
+            for (int b = 0; b < most; ++b)
+                two[b & 1] |= (uint32_t)((h[64 * w + b] >> 1) & 1) << (b >> 1);
+            X[bits_at(z, i & 1, 0, w) + (i >> 1)] = two[0];
+            X[bits_at(z, i & 1, 1, w) + (i >> 1)] = two[1];
+        }
+    }
+    for (const int end = at + count; at < end;) {
+        const int t0 = at % BLOCK;
+        const int t1 = end - at < BLOCK - t0 ? t0 + end - at : BLOCK;
+        if (!t0) bits_seed(z, &seed, 1, at / BLOCK, FOR_CHAIN);
+        bits_sweeps(z, t0, t1);
+        at += t1 - t0;
+    }
+    s->at = at;
+    s->seed = seed;
+    for (int i = 1; i < n; ++i) {
+        int16_t *h = H + i * m, now = h[0];
+        for (int w = 0; w < W; ++w) {
+            const u64 x = loops_spread(X[bits_at(z, i & 1, 0, w) + (i >> 1)])
+                        | loops_spread(X[bits_at(z, i & 1, 1, w) + (i >> 1)]) << 1;
+            const int most = n + 1 - 64 * w < 64 ? n + 1 - 64 * w : 64;
+            for (int b = w ? 0 : 1; b < most; ++b) {
+                /* up if the bit is that of the height above */
+                const int16_t up = (int16_t)(now + 1);
+                now = (int16_t)(up - 2 * (((up >> 1) ^ (int)(x >> b)) & 1));
+                h[64 * w + b] = now;
+            }
+        }
+    }
+}
 
 #include "sequential.c"
 #include "tally.c"

@@ -87,8 +87,13 @@
   // seed gives the same sample in either place. The server remains for
   // browsers that cannot run this; with one that can, the page needs no server
   // at all, only its files.
-  const LOCAL_VERSION = "20";            // bump with exact.wasm or the worker
-  const LOCAL_MAX_CFTP_N = 1024, LOCAL_MAX_AZTEC_N = 2048;
+  // The server gives every file an address that changes with its contents, so
+  // that a browser can keep it. The number is for a server that does not; bump
+  // it with exact.wasm or the worker.
+  const LOCAL_VERSION = "21";
+  const addressOf = (file) =>
+    `${file}?v=${(window.FILE_VERSIONS || {})[file] || LOCAL_VERSION}`;
+  const LOCAL_MAX_CFTP_N = 1024, LOCAL_MAX_AZTEC_N = 4096;
   let localModule = null;
   const localJobs = new Set();
 
@@ -97,7 +102,7 @@
   const idleWorkers = [];
   function takeWorker() {
     return idleWorkers.pop() ||
-           new Worker(`exact-worker.js?v=${LOCAL_VERSION}`);
+           new Worker(addressOf("exact-worker.js"));
   }
   // done: whether it is at rest, or in the middle of work nobody wants
   function returnWorker(worker, done) {
@@ -116,7 +121,7 @@
     if (!teamModule || (team && team.busy)) return null;
     if (!team) {
       const threads = Math.min(16, navigator.hardwareConcurrency);
-      const open = () => new Worker(`exact-worker.js?v=${LOCAL_VERSION}`);
+      const open = () => new Worker(addressOf("exact-worker.js"));
       const memory = new WebAssembly.Memory({ initial: 64, maximum: 2048,
                                               shared: true });
       const halt = new Int32Array(new SharedArrayBuffer(4));
@@ -159,7 +164,7 @@
   let card = null, cardFails = !navigator.gpu;
   function askCard(job, onDone, onProgress) {
     if (cardFails) return null;
-    if (!card) card = new Worker(`gpu-worker.js?v=${LOCAL_VERSION}`);
+    if (!card) card = new Worker(addressOf("gpu-worker.js"));
     const mine = card, fail = () => {
       cardFails = true;                       // and the cores do it
       mine.terminate();
@@ -182,14 +187,14 @@
   async function loadTeam() {
     if (!self.crossOriginIsolated || !(navigator.hardwareConcurrency > 1)) return;
     try {
-      const res = await fetch(`exact-mt.wasm?v=${LOCAL_VERSION}`);
+      const res = await fetch(addressOf("exact-mt.wasm"));
       if (res.ok) teamModule = await WebAssembly.compile(await res.arrayBuffer());
     } catch (e) { /* one worker, then */ }
   }
 
   const localReady = (async () => {
     try {
-      const res = await fetch(`exact.wasm?v=${LOCAL_VERSION}`);
+      const res = await fetch(addressOf("exact.wasm"));
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       localModule = await WebAssembly.compile(await res.arrayBuffer());
       loadTeam();
@@ -1049,7 +1054,10 @@
 
   // Every number beside a slider can be typed over, for values between the
   // slider's steps and beyond its ends, up to these.
-  const SLIDER_LIMITS = { n: [8, 2048], sb1: [0.001, 0.999], sb2: [0.001, 0.999] };
+  // Beyond this, single samples at Delta = 0 only: the rest would take minutes,
+  // or more memory than a page gets.
+  const LARGEST = 2048;
+  const SLIDER_LIMITS = { n: [8, 4096], sb1: [0.001, 0.999], sb2: [0.001, 0.999] };
   const WEIGHT_LIMITS = [0.01, 20];
   const limitsOf = (slider) => SLIDER_LIMITS[slider.id] || WEIGHT_LIMITS;
 
@@ -1057,7 +1065,8 @@
   function setSlider(slider, value) {
     const [lo, hi] = limitsOf(slider), whole = slider.id === "n";
     if (!(value >= lo && value <= hi) || (whole && value % 1)) return false;
-    if (value > Number(slider.max)) slider.max = whole ? hi : Math.ceil(value);
+    if (value > Number(slider.max)) slider.max = !whole ? Math.ceil(value)
+      : value > 2048 ? hi : 2048;
     if (value < Number(slider.min)) slider.min = lo;
     slider.value = value;
     if (Number(slider.value) !== value) {
@@ -1326,16 +1335,22 @@
 
   function frameFromSampler(s) {
     const size = s.size;
-    const { min, max } = s.minMax();
-    const active = s.activeMask();
-    return {
+    // What only some views need is worked out when one asks for it.
+    let ends = null, active = null;
+    const range = () => ends || (ends = s.minMax());
+    const mask = () => active || (active = s.activeMask());
+    const frame = {
       n: s.n,
-      H: s.H, active,                    // for drawing: every face is in use
+      H: s.H,                            // for drawing: every face is in use
       get: (i, j) => s.H[i * size + j],
-      getActive: (i, j) => active[i * size + j] === 1,
+      getActive: (i, j) => mask()[i * size + j] === 1,
       inDomain: () => true,
-      min, max,
     };
+    for (const [name, get] of [["active", mask], ["min", () => range().min],
+                               ["max", () => range().max]])
+      Object.defineProperty(frame, name, { get, configurable: true,
+        set: value => Object.defineProperty(frame, name, { value, writable: true }) });
+    return frame;
   }
 
   function frameFromServerData(data) {
@@ -1417,11 +1432,21 @@
       }
   }
 
+  // The picture, a pixel for a face, in `off`. Zooming, moving and drawing lines
+  // over it leave it as it is, so it is kept until something in it changes.
+  let offscreen = [], offPixels = null;
   function buildOffscreen(frame, mode) {
     const n = frame.n;
-    off.width = n;
-    off.height = n;
-    const img = offCtx.createImageData(n, n);
+    const now = [frame, mode, averages, fluctFrame, arrowFrame,
+                 JSON.stringify(VERTEX6_COLORS)];
+    if (off.width === n && now.every((x, k) => x === offscreen[k])) return n;
+    offscreen = [];                      // until it is done
+    if (off.width !== n || off.height !== n) {
+      off.width = n;
+      off.height = n;
+    }
+    if (!offPixels || offPixels.width !== n) offPixels = offCtx.createImageData(n, n);
+    const img = offPixels;
 
     const quick = !frame.H || arrowFrame ? null : {
       height: heightPixels, active: activePixels, vertex6: typePixels }[mode];
@@ -1544,6 +1569,7 @@
       }
     }
     offCtx.putImageData(img, 0, 0);
+    offscreen = now;
     return n;
   }
 
@@ -2480,6 +2506,14 @@
     return { x: e.clientX - rect.left, y: e.clientY - rect.top };
   }
 
+  // Several moves of the pointer or the wheel can come in one frame.
+  let drawing = false;
+  function drawSoon() {
+    if (drawing) return;
+    drawing = true;
+    requestAnimationFrame(() => { drawing = false; draw(); });
+  }
+
   canvas.addEventListener("wheel", (e) => {
     try {
       e.preventDefault();
@@ -2495,7 +2529,7 @@
       camera.y = worldY - p.y / newScale;
       camera.scale = newScale;
       applyZoomLabel();
-      draw();
+      drawSoon();
     } catch (err) {
       dlog(`WHEEL ERROR: ${err.message}`);
     }
@@ -2551,7 +2585,7 @@
     camera.x = grip.x - mid.x / camera.scale;
     camera.y = grip.y - mid.y / camera.scale;
     applyZoomLabel();
-    draw();
+    drawSoon();
   });
 
   function endDrag(e) {
@@ -2719,19 +2753,14 @@
   // c-density is 0.017 after ONE sweep -- already inside its own equilibrium
   // fluctuation. A badge built on the c-density would report "equilibrated"
   // from the worst possible starting state.
-  function bFraction(S) {
-    const n = S.n, size = n + 1;
+  function bFraction({ n, H }) {
+    // One diagonal of a b vertex has equal heights and the other does not:
+    // the falling one, tl = br, tr != bl.
+    const size = n + 1;
     let cc = 0;
-    for (let i = 0; i < n; i++) {
-      for (let j = 0; j < n; j++) {
-        const tl = S.H[i*size+j], tr = S.H[i*size+j+1],
-              bl = S.H[(i+1)*size+j], br = S.H[(i+1)*size+j+1];
-        const t = (tr-tl) === 1 ? 1 : 0, bo = (br-bl) === 1 ? 1 : 0,
-              l  = (bl-tl) === 1 ? 1 : 0, r  = (br-tr) === 1 ? 1 : 0;
-        if ((l===0 && t===1 && bo===1 && r===0) ||
-            (l===1 && t===0 && bo===0 && r===1)) cc++;
-      }
-    }
+    for (let i = 0; i < n; i++)
+      for (let k = i * size, end = k + n; k < end; k++)
+        cc += (H[k] === H[k + size + 1]) & (H[k + 1] !== H[k + size]);
     return cc / (n * n);
   }
 
@@ -2806,7 +2835,7 @@
   // faster than sixvertex.js, which remains for browsers without it. A chain
   // keeps the program it first moved with, so that its seed and the number of
   // sweeps still name its state.
-  let chainModule = null;
+  let chainModule = null, liveChains = [];
   localReady.then(async () => {
     if (localModule)
       chainModule = (await WebAssembly.instantiate(localModule, {})).exports;
@@ -2817,15 +2846,26 @@
       chain.fast = chainModule !== null && Object.values(chain.w).every(x => x > 0);
     if (!chain.fast) return chain.step(sweeps);
     const x = chainModule, w = chain.w, len = chain.H.length;
-    x.vt_reset();
-    const H = x.vt_alloc(8 * len), seed = x.vt_alloc(4);
-    if (!H || !seed) throw new Error("out of memory for the live chain");
-    new Float64Array(x.memory.buffer, H, len).set(chain.H);
-    new Uint32Array(x.memory.buffer, seed, 1)[0] = chain._rngState;
-    if (x.vt_chain(H, chain.n, w.a1 * w.a2, w.b1 * w.b2, w.c1 * w.c2, seed,
-                   chain.made || 0, sweeps))
-      throw new Error("the live chain could not run");
-    chain.H.set(new Float64Array(x.memory.buffer, H, len));
+    const key = [chain.n, w.a1 * w.a2, w.b1 * w.b2, w.c1 * w.c2];
+    if (!liveChains.includes(chain) || key.some((v, k) => v !== chain.live.key[k])) {
+      // This chain and one other have a place in the module at a time.
+      if (liveChains.length > 1 || liveChains.includes(chain)) {
+        x.vt_reset();
+        liveChains = [];
+      }
+      const at = x.vt_live_open(...key), H = x.vt_alloc(2 * len);
+      if (!at || !H) {
+        x.vt_reset();
+        liveChains = [];
+        throw new Error("out of memory for the live chain");
+      }
+      chain.live = { key, at, H };
+      liveChains.push(chain);
+    }
+    const { at, H } = chain.live;
+    new Int16Array(x.memory.buffer, H, len).set(chain.H);
+    x.vt_live_go(at, H, chain._rngState, chain.made || 0, sweeps);
+    chain.H.set(new Int16Array(x.memory.buffer, H, len));
     chain.made = (chain.made || 0) + sweeps;
   }
 
@@ -2864,6 +2904,27 @@
     requestAnimationFrame(loop);
   }
 
+  // The picture itself, not the window on it.
+  document.getElementById("btn-save-full").addEventListener("click", () => {
+    if (!lastFrame) return;
+    if (viewMode.value === "paths") {
+      exactInfo.textContent = "lattice paths are lines, not squares: save the " +
+        "SVG, or zoom and save the PNG";
+      return;
+    }
+    const n = buildOffscreen(lastFrame, viewMode.value);
+    const k = Math.max(1, Math.floor(2048 / n)), whole = document.createElement("canvas");
+    whole.width = whole.height = k * n;
+    const to = whole.getContext("2d");
+    to.imageSmoothingEnabled = false;
+    to.setTransform(k, 0, 0, k, 0, 0);
+    to.drawImage(off, 0, 0, n, n);
+    drawLines(to, n, k, null);
+    whole.toBlob((blob) => {
+      if (blob) downloadBlob(`vertsix_all_n${n}.png`, blob);
+      else exactInfo.textContent = "this browser could not make so large a picture";
+    });
+  });
   const btnSaveHeights = document.getElementById("btn-save-heights");
   if (btnSaveHeights) btnSaveHeights.addEventListener("click", () => {
     if (!lastFrame) return;
@@ -3520,20 +3581,22 @@
   // depend on it.
   function averageMethod(w, n) {
     if (averageKind.value === "grown" && canGrowHere()) return "grown";
-    if (isStochastic()) return localModule === null ? null : "stochastic";
+    if (isStochastic())
+      return localModule === null || n > LARGEST ? null : "stochastic";
     if (isDomain())
       return localModule !== null && n <= LOCAL_MAX_CFTP_N &&
              domainWeightsOk(w) ? "cftp" : null;
     return averageMethodExact(w, n);
   }
   function averageMethodExact(w, n) {
-    return localModule === null ? null : isBoundary() ? methodFor(w, n)
-      : exactMethod(w, Math.max(n, MAX_EXACT_N + 1));
+    return localModule === null || n > LARGEST ? null
+      : isBoundary() ? methodFor(w, n) : exactMethod(w, Math.max(n, MAX_EXACT_N + 1));
   }
 
   function canGrowHere() {
     return localModule !== null && !isStochastic() && !isDomain() &&
-           !isBoundary() && canGrow(currentWeights());
+           !isBoundary() && Number(nSlider.value) <= LARGEST &&
+           canGrow(currentWeights());
   }
 
   function updateAverageButton() {

@@ -506,9 +506,21 @@ a handful of operations for 128 faces. The derivation is in `_bits.c`; a test
 puts the exact law through a step and gets the exact law one size up, to 1e-14.
 `sixvertex.shuffle_sample` in Python.
 
+**The page itself** keeps the picture it has made, a pixel for a vertex, until
+something in it changes, so that zooming, moving and drawing lines over it do not
+make it again (62 ms at n = 2048, now none), and works out what only some views
+need when one asks. "save every vertex (.png)" writes that picture whole. The
+server ends the address of every file with a hash of its contents, and lets a
+browser keep for good what was asked for by the right one, so a second visit asks
+for the page alone.
+
 **The live chain** runs the same kernel, for any positive weights, since a
 Markov chain does not need the order that coupling from the past does.
 `static/sixvertex.js` remains for browsers without WebAssembly.
+Its heights are 16-bit integers, and the module keeps its generators from one
+frame to the next: it used to begin the block of 64 sweeps again in every frame to
+find where they were. A frame of one sweep at n = 1024 went from 67 ms to 20, with
+the same states.
 
 **One sample on several cores.** From n = 160 a single CFTP sample in the
 browser is shared between the cores, up to sixteen. A sweep takes microseconds,
@@ -575,7 +587,9 @@ On the page, two cores, including the drawing:
 | live chain at n = 400, sweeps per second | 185 | 1200 |
 
 **Exact values.** The numbers beside the sliders can be typed over: weights
-from 0.01 to 20, and n up to 2048, which shuffling draws in under a second;
+from 0.01 to 20, and n up to 4096. At Δ = 0 shuffling draws that, sixteen
+million vertices, in two or three seconds, and 2048 in half a second; beyond 2048
+there are single samples at Δ = 0 and the live chain only;
 coupling from the past is offered up to 1024. "set Δ" scales c1 and c2 together
 to any Δ the other weights allow. An SVG of a raster view is made from the
 raster on the screen, as rectangles up to n = 512 and as an image above.

@@ -10,6 +10,7 @@
 <link rel="icon" type="image/png" sizes="16x16" href="icons/favicon-16x16.png" />
 <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png" />
 <link rel="stylesheet" href="style.css?v=47" />
+<link rel="preload" href="exact.wasm?v=21" as="fetch" crossorigin />
 </head>
 <body>
   <noscript>
@@ -88,6 +89,7 @@
             <select id="examples" aria-label="examples" title="Each opens as a link would: a fixed seed, so the same picture every time.">
               <option value="" selected>examples to try&hellip;</option>
               <option value="#v=2&amp;model=dwbc&amp;n=600&amp;a1=1&amp;a2=1&amp;b1=1&amp;b2=1&amp;c1=1.414213562373&amp;c2=1.414213562373&amp;seed=1&amp;view=vertex6&amp;arctic=1">the arctic circle, &Delta; = 0, n = 600</option>
+              <option value="#v=2&amp;model=dwbc&amp;n=4096&amp;a1=1&amp;a2=1&amp;b1=1&amp;b2=1&amp;c1=1.414213562373&amp;c2=1.414213562373&amp;seed=1&amp;view=vertex6">n = 4096, &Delta; = 0: sixteen million vertices</option>
               <option value="#v=2&amp;model=dwbc&amp;n=200&amp;a1=1&amp;a2=1&amp;b1=1&amp;b2=1&amp;c1=1&amp;c2=1&amp;seed=1&amp;view=vertex6&amp;arctic=1">equal weights, &Delta; = 1/2, n = 200</option>
               <option value="#v=2&amp;model=dwbc&amp;n=100&amp;a1=1&amp;a2=1&amp;b1=1&amp;b2=1&amp;c1=2.8284271247&amp;c2=2.8284271247&amp;seed=1&amp;view=vertex6&amp;arctic=1">antiferroelectric island, &Delta; = -3</option>
               <option value="#v=2&amp;model=dwbc&amp;n=60&amp;a1=1&amp;a2=1&amp;b1=1.5&amp;b2=1.5&amp;c1=1.8&amp;c2=1.8&amp;seed=1&amp;view=paths">lattice paths, a = 1, b = 1.5</option>
@@ -385,6 +387,9 @@
             <button id="btn-save-svg" title="The complete configuration as vector graphics, regardless of zoom or pan. Use this for figures.">save SVG</button>
           </div>
           <div class="stack" style="margin-top:0.4em;">
+            <button id="btn-save-full" title="The whole lattice whatever the zoom, every vertex a square of the same whole number of pixels: one from n = 1025 on. With the arctic curve if it is shown. Lattice paths and surfaces: use the other two.">save every vertex (.png)</button>
+          </div>
+          <div class="stack" style="margin-top:0.4em;">
             <button id="btn-link" title="An address that opens this exact picture again: the same model, size, weights, boundary and seed. It is also written into every text and SVG file saved here.">copy link to this picture</button>
             <span id="link-out" class="note" style="overflow-wrap:anywhere"></span>
           </div>
@@ -489,11 +494,11 @@
     }, 10000);
   });
 </script>
-<script src="sixvertex.js?v=4"></script>
+<script src="sixvertex.js?v=5"></script>
 <script src="arctic.js?v=1"></script>
 <script src="tracy-widom.js?v=1"></script>
 <script src="surface.js?v=1"></script>
-<script src="exact-worker.js?v=20"></script>
-  <script src="draw.js?v=105"></script>
+<script src="exact-worker.js?v=21"></script>
+  <script src="draw.js?v=106"></script>
 </body>
 </html>

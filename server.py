@@ -1,8 +1,11 @@
 from flask import Flask, request, jsonify, send_from_directory
 import base64
+import hashlib
+import json
 import math
 from collections import OrderedDict
 import os
+import re
 import secrets
 import threading
 import time
@@ -22,12 +25,31 @@ from sixvertex import domains as _domains
 
 app = Flask(__name__, static_folder="static", static_url_path="")
 
+_VERSIONED = ("style.css", "sixvertex.js", "arctic.js", "tracy-widom.js",
+              "surface.js", "exact-worker.js", "gpu-worker.js", "draw.js",
+              "exact.wasm", "exact-mt.wasm")
+_versions = {}
+
+
+def _file_version(name):
+    """A hash of a static file, worked out again if it was written to."""
+    path = os.path.join(app.static_folder, name)
+    at = os.stat(path).st_mtime_ns
+    if _versions.get(name, (None,))[0] != at:
+        with open(path, "rb") as f:
+            _versions[name] = (at, hashlib.sha256(f.read()).hexdigest()[:12])
+    return _versions[name][1]
+
 
 @app.after_request
 def allow_shared_memory(response):
     """Browsers let a page's workers share memory, as the threaded sampler
     needs, only if it is cut off from other sites by these two headers. The
     page loads nothing from any."""
+    name = request.path[1:]
+    if (response.status_code in (200, 304) and name in _VERSIONED
+            and request.args.get("v") == _file_version(name)):
+        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
     response.headers["Cross-Origin-Opener-Policy"] = "same-origin"
     response.headers["Cross-Origin-Embedder-Policy"] = "require-corp"
     return response
@@ -298,7 +320,21 @@ MAX_STOCHASTIC_N = 512
 
 @app.route("/")
 def index():
-    return send_from_directory(app.static_folder, "index.html")
+    """The page, with each of its files' addresses ending in the file's own
+    hash, so that a browser may keep a file for good (allow_shared_memory)."""
+    with open(os.path.join(app.static_folder, "index.html"), encoding="utf-8") as f:
+        text = f.read()
+    versions = {f: _file_version(f) for f in _VERSIONED}
+    text = re.sub(r'(src|href)="([\w.-]+)\?v=[^"]*"',
+                  lambda m: f'{m[1]}="{m[2]}?v={versions[m[2]]}"'
+                  if m[2] in versions else m[0], text)
+    text = text.replace("</head>", "<script>window.FILE_VERSIONS = "
+                        f"{json.dumps(versions)};</script>\n</head>", 1)
+    response = app.make_response(text)
+    response.headers["Content-Type"] = "text/html; charset=utf-8"
+    response.headers["Cache-Control"] = "no-cache"
+    response.add_etag()
+    return response.make_conditional(request)
 
 
 class BadRequest(Exception):
