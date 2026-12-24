@@ -235,7 +235,7 @@ runs, so it is refused.
 
 The mean shape at the smallest size is that of eight separate chains, each from
 an exact sample (for c < a or c < b, from one state found by a long run). Links to
-such samples say `v=4`. **Those that say `v=2`** name samples of the program
+such samples say `v=5`. **Those that say `v=2`** name samples of the program
 before, which began one chain at the lowest state; they are still drawn as they
 were (`grown_sample(..., program=2)`), but for Δ < -4. There the chain had not
 settled, and heights were too low: for a = b, where their mean must be n / 2, by
@@ -252,8 +252,17 @@ covariances of heights from averages of such samples are wrong. If a = b none of
 this holds, and `v=3` and `v=4` are the same. The mean height is now not found
 again for every sample but known (`loops_mu` in `sixvertex/_loops.c`): a fit in
 b / a and Δ, made once from long runs at n = 64, which exact samples at n = 2048
-agree with to 0.02. At n = 1024 what is left is a spread 1.2 to 1.5 times the right
-one, and none was seen at n = 512.
+agree with to 0.02. 
+**Links with `v=4`, and `v=2` and `v=3` for a = b**, name samples in which other
+slow waves of the height, sin(πpi/n) sin(πqj/n) with p and q small, spread too
+much at large n: at Δ = 0 and n = 1024 those with (p, q) = (2, 4) and (4, 4) 2.2 to
+2.4 times, and for b = 1.5 a also (1, 3), (3, 3) and (1, 5), 2.3 to 3 times. At
+n = 200 and 256 nothing was off, at Δ = -1 to -2.5 with a ≠ b. All such waves up to
+p, q = 8 are now carried up from the smallest size and weighed against what is
+seen on the way (`loops_waves`). Of ten waves none spreads more than 1.3 times
+the right amount at n = 1024 now, with 150 samples against 300 exact ones; at
+n = 2048, with 60 against 100, most are right but (2, 4) and (4, 4) are 1.5 to 1.6
+times too wide. Means of these waves are within 0.3 of a spread at n = 1024.
 
 From n = 300 the page shares one sample between the cores (`wasm/crew.c`): the
 flips by the bands of rows that an exact sample is cut in, the loops by bands whose
@@ -635,7 +644,8 @@ n = 50, 100, 200, 400, with limit (sqrt(1 - b2) - sqrt(1 - b1))^2 / (b1 - b2)
 exponents 0.32, 0.28, 0.32 per doubling, where 1/3 is expected.
 
 **Histograms.** Under an average, the samples' own values are plotted: the
-number of c vertices, the height at the centre, the length of the frozen
+number of c vertices, the height at the centre, the mean of all heights inside
+the square, the length of the frozen
 stretch along the diagonal from the top left corner, and in the stochastic
 model the height at the top right corner. The last two are drawn with a normal
 curve and the Tracy-Widom (GUE) curve, both at the samples' mean and standard

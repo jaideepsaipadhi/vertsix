@@ -794,8 +794,8 @@ class Crew {
 
 // An approximate sample, grown from a small size (sixvertex/_loops.c). For the
 // weights it can do see canGrow.
-// program: 4, or 2 or 3 for one that a link from before names.
-function drawGrown(x, { n, w, seed, program = 4 }, progress) {
+// program: 5, or 2 to 4 for one that a link from before names.
+function drawGrown(x, { n, w, seed, program = 5 }, progress) {
   x.vt_reset();
   const words = seedWords(normaliseSeed(seed));
   const sd = need(x.vt_alloc(4 * words.length));
@@ -879,7 +879,8 @@ class Tally {
   view(T, at, length) { return new T(this.x.memory.buffer, at, length); }
 
   // Returns the sample, and its row of the per-sample table: vertices of each
-  // type, height at the centre, frozen stretch, height at the far corner.
+  // type, height at the centre, frozen stretch, height at the far corner, and
+  // the sum of the heights inside.
   add(seed) {
     const got = draw(this.x, { ...this.job, seed });
     return { got, row: this.record(got.H) };
@@ -931,7 +932,8 @@ class Tally {
       ...this.view(Int32Array, this.types, 6),
       this.centre ? H[(n >> 1) * size + (n >> 1)] : NaN,
       stochastic || region || edge ? NaN : frozenDiagonal(H, n),
-      stochastic ? H[n] : NaN];
+      stochastic ? H[n] : NaN,
+      region ? NaN : sumInside(H, n)];
   }
 
   close() {
@@ -962,6 +964,14 @@ function countLines(H, n, into) {
       [k, size], [n * size + n - k, -size]])                // left, right
       for (let j = 0, at = start; j < n; j++, at += step)
         if (H[at + step] < H[at]) into[(k - 1) * n + j]++;
+}
+
+// Of the heights that are not on the boundary: a whole number, so exact.
+function sumInside(H, n) {
+  let sum = 0;
+  for (let i = 1; i < n; i++)
+    for (let k = i * (n + 1) + 1, end = k + n - 1; k < end; k++) sum += H[k];
+  return sum;
 }
 
 function countTypes(H, n, cAt, cells, stochastic) {

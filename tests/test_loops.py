@@ -152,7 +152,7 @@ def test_seeds_and_refusals():
 def test_the_browser_draws_the_same():
     jobs = [dict(n=n, w=w, seed=s, program=program) for n in (9, 64, 97, 150) for s, w in (
         (1, weights(1, 1, 1)), (2 ** 40, weights(1, 1.3, 2.6)), (3, weights(1, 1.5, 1)))
-            for program in (2, 3, 4)]
+            for program in (2, 3, 4, 5)]
     script = r"""
 const fs = require("fs"), vm = require("vm"), root = process.argv[1];
 vm.runInThisContext(fs.readFileSync(root + "/static/exact-worker.js", "utf8"));
@@ -206,3 +206,16 @@ def test_if_a_is_b_program_4_is_3():
     for n, c in ((130, 1), (300, 2)):
         A, B = (grown_sample(n, weights(1, 1, c), 7, program=p)[0] for p in (3, 4))
         assert (A == B).all()
+
+
+def test_no_wave_of_the_shape_spreads_too_much():
+    """At n = 1024, Delta = 0, a = b, sin(2 pi x) sin(4 pi y) and sin(4 pi x)
+    sin(4 pi y) had 2.35 and 2.2 times the spread of exact samples before
+    program 5. It is 1.1 now."""
+    n, w = 1024, weights(1, 1, 2 ** .5)
+    x = np.arange(n + 1) / n
+    s, t = np.sin(2 * np.pi * x), np.sin(4 * np.pi * x)
+    def waves(draw, seeds):
+        H = [draw(n, w, master_seed=k)[0].astype(float) for k in range(seeds)]
+        return np.std([[s @ h @ t + t @ h @ s, t @ h @ t] for h in H], 0, ddof=1)
+    assert (waves(grown_sample, 50) < 1.6 * waves(shuffle_sample, 120)).all()

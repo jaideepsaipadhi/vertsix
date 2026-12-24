@@ -10,7 +10,7 @@
 <link rel="icon" type="image/png" sizes="16x16" href="icons/favicon-16x16.png" />
 <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png" />
 <link rel="stylesheet" href="style.css?v=47" />
-<link rel="preload" href="exact.wasm?v=25" as="fetch" crossorigin />
+<link rel="preload" href="exact.wasm?v=26" as="fetch" crossorigin />
 </head>
 <body>
   <noscript>
@@ -104,8 +104,8 @@
               <option value="#v=2&amp;model=dwbc&amp;n=100&amp;a1=1&amp;a2=1&amp;b1=1&amp;b2=1&amp;c1=1.414213562373&amp;c2=1.414213562373&amp;seed=1&amp;average=300&amp;view=avg-var&amp;section=up">height variance over 300 samples</option>
               <option value="#v=2&amp;model=dwbc&amp;n=200&amp;a1=1&amp;a2=1&amp;b1=1&amp;b2=1&amp;c1=1&amp;c2=1&amp;seed=1&amp;view=height&amp;arctic=1&amp;surface=325,50,0.45">the height function as a surface</option>
               <option value="#v=2&amp;model=dwbc&amp;n=300&amp;a1=1&amp;a2=1&amp;b1=1&amp;b2=1&amp;c1=1.414213562373&amp;c2=1.414213562373&amp;seed=1&amp;draw=fluctuations&amp;view=fluct&amp;surface=35,50,0.25">height fluctuations as a surface</option>
-              <option value="#v=4&amp;model=dwbc&amp;n=1000&amp;a1=1&amp;a2=1&amp;b1=1&amp;b2=1&amp;c1=2&amp;c2=2&amp;seed=1&amp;draw=grown&amp;view=vertex6&amp;arctic=1">n = 1000 at &Delta; = -1, fast and approximate</option>
-              <option value="#v=4&amp;model=dwbc&amp;n=256&amp;a1=1&amp;a2=1&amp;b1=1&amp;b2=1&amp;c1=2&amp;c2=2&amp;seed=1&amp;average=100&amp;draw=grown&amp;view=avg-var&amp;arctic=1">variance at &Delta; = -1, n = 256, 100 approximate samples</option>
+              <option value="#v=5&amp;model=dwbc&amp;n=1000&amp;a1=1&amp;a2=1&amp;b1=1&amp;b2=1&amp;c1=2&amp;c2=2&amp;seed=1&amp;draw=grown&amp;view=vertex6&amp;arctic=1">n = 1000 at &Delta; = -1, fast and approximate</option>
+              <option value="#v=5&amp;model=dwbc&amp;n=256&amp;a1=1&amp;a2=1&amp;b1=1&amp;b2=1&amp;c1=2&amp;c2=2&amp;seed=1&amp;average=100&amp;draw=grown&amp;view=avg-var&amp;arctic=1">variance at &Delta; = -1, n = 256, 100 approximate samples</option>
             </select>
           </div>
         </div>
@@ -271,6 +271,7 @@
               <option value="centre">histogram: centre</option>
               <option value="edge">histogram: frozen edge</option>
               <option value="corner">histogram: corner</option>
+              <option value="height">histogram: mean height</option>
               <option value="cov">covariance with the centre</option>
               <option value="line1">GUE corners: line 1</option>
               <option value="line2">GUE corners: line 2</option>
@@ -498,7 +499,7 @@
 <script src="arctic.js?v=1"></script>
 <script src="tracy-widom.js?v=1"></script>
 <script src="surface.js?v=1"></script>
-<script src="exact-worker.js?v=25"></script>
-  <script src="draw.js?v=111"></script>
+<script src="exact-worker.js?v=26"></script>
+  <script src="draw.js?v=112"></script>
 </body>
 </html>

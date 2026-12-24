@@ -62,7 +62,7 @@ if (!isMainThread) {
   };
   for (const job of grow) {
     let good = true;
-    for (const program of [2, 3, 4]) {
+    for (const program of [2, 3, 4, 5]) {
       const go = x => draw(x, { ...job, method: "grown", program });
       const a = go(alone), b = go(team);
       good = good && a.H.every((h, i) => h === b.H[i]);

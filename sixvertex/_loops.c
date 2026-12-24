@@ -368,6 +368,7 @@ static inline int loops_rim(int n, int i, int j) {
  * is enough there, and coupling from the past takes too long, so both now refuse
  * such weights. */
 #define CHAINS 8
+#define WAVES 8
 #define LEAD 32
 typedef struct {
     int32_t *H, *sum;
@@ -392,7 +393,9 @@ typedef struct {
     double swell, sure;                 /* and the variance of what is known */
     uint8_t *only;                      /* the tiles at the frozen edge */
     int edge;                           /* blocks of sweeps they get in a step */
-    int program;                        /* 4, or 2 or 3 for samples named before it */
+    int program;                        /* 5, or 2 to 4 for samples named before it */
+    double *sine;                       /* from program 5 on: see THE WAVES */
+    double wave[WAVES][WAVES], off[WAVES][WAVES];
     double *low, *high;                 /* at the smallest size, not in 2 */
     loops_chain chain[CHAINS];
 } loops_t;
@@ -402,7 +405,7 @@ static void loops_close(loops_t *s) {
     bits_close(s->z);
     loops_room_free(&s->room);
     free(s->H); free(s->X); free(s->sum); free(s->shape); free(s->extra);
-    free(s->only); free(s->low); free(s->high);
+    free(s->only); free(s->low); free(s->high); free(s->sine);
     for (int k = 0; k < CHAINS; ++k) {
         loops_chain *c = &s->chain[k];
         bits_close(c->z);
@@ -456,7 +459,9 @@ static void loops_rows(loops_t *s) {
 /* The number of steps at a size. */
 static int loops_steps(const loops_t *s, int level) {
     if (!level) return LOOPS_LAST;
-    const int most = LOOPS_STEPS * (1 << (level < 4 ? level : 4));
+    /* fewer from program 5 on, which does not leave the slow waves to them */
+    const int most = (s->program > 4 && level < s->levels ? 12 : LOOPS_STEPS)
+                   * (1 << (level < 4 ? level : 4));
     if (level < s->levels) return most;
     const double x = (double)s->n / s->size[level];
     const int first = (int)(LOOPS_FIRST * x * x);
@@ -508,8 +513,9 @@ static void loops_chain_go(const loops_t *s, int k) {
     memset(c->sum, 0, (size_t)m * m * 4);
     for (int t = 0; t < steps; ++t) {
         loops_step(c->X, n, &s->law, &g, &c->room);
-        loops_flips(c->z, c->X, n, BLOCK, 0, NULL, s->seed, s->seed_words,
-                    ((i64)(16 + CHAINS + k) << 25) + ((i64)t << 10), FOR_GROWING);
+        /* three blocks from program 5 on: the flips settle the slow waves */
+        loops_flips(c->z, c->X, n, BLOCK, s->program > 4 ? 2 : 0, NULL, s->seed,
+                    s->seed_words, ((i64)(16 + CHAINS + k) << 25) + ((i64)t << 10), FOR_GROWING);
         if (t < lead) continue;
         for (int i = 0; i < m; ++i) {
             int32_t *h = c->H + (size_t)i * m, *sum = c->sum + (size_t)i * m;
@@ -765,6 +771,110 @@ static void loops_mean(loops_t *s) {
     }
 }
 
+/* THE WAVES, in place of the swell from program 5 on. The mean and the swell are
+ * only the first of what settles slowly. At n = 1024 all the waves
+ * sin(pi p i / n) sin(pi q j / n) that the symmetry allows, up to p, q = 5 at
+ * least, spread two or three times too much without this, though at 256 none did.
+ * So each, up to p, q = WAVES, is carried up from the smallest size and weighed
+ * at every size against what is seen there. Its amplitude c has a spread of about
+ * sqrt(.4 / (p^2 + q^2)) at every n, its mean is in proportion to n but for -k / n,
+ * with the k below, from thousands of exact samples each at n = 64 and 256 or 128,
+ * for five pairs of weights from Delta = -2.5 to 1/2. They hardly depend on the
+ * weights, coming as they do from the corners of the boundary. */
+static const double loops_shift[WAVES][WAVES] = {
+    {1.6, 0, 2.2, 0, 3.5, 0, 4.75, 0}, {0, -1.4, 0, -1.75, 0, -2.25, 0, -2.85},
+    {2.2, 0, 1.1, 0, 1.45, 0, 1.8, 0}, {0, -1.75, 0, -1.15, 0, -1.4, 0, -1.6},
+    {3.5, 0, 1.45, 0, 1.45, 0, 1.4, 0}, {0, -2.25, 0, -1.4, 0, -1.35, 0, -1.45},
+    {4.75, 0, 1.8, 0, 1.4, 0, 1.4, 0}, {0, -2.85, 0, -1.6, 0, -1.45, 0, -1.4}};
+
+static double loops_sine(double x) {            /* of pi x, 0 <= x <= 1 */
+    if (x > 0.5) x = 1 - x;
+    const double y = 3.14159265358979323846 * x, z = y * y;
+    double sum = 1;
+    for (int k = 20; k > 1; k -= 2) sum = 1 - z / (k * (k + 1)) * sum;
+    return y * sum;
+}
+static void loops_sines(loops_t *s, int n) {
+    double *one = s->sine;
+    for (int j = 0; j <= n; ++j) one[j] = loops_sine((double)j / n);
+    for (int p = 1; p < WAVES; ++p) {
+        double *to = one + (size_t)p * (n + 1), *by = to - (n + 1);
+        for (int j = 0; j <= n; ++j) {
+            const double half = loops_sine(2 * j < n ? 0.5 - (double)j / n
+                                                     : (double)j / n - 0.5);
+            const double cosine = 2 * j < n ? half : -half;
+            to[j] = 2 * cosine * by[j] - (p > 1 ? by[j - (n + 1)] : 0);
+        }
+    }
+}
+/* The amplitudes in the shape. */
+static void loops_project(const loops_t *s, double c[WAVES][WAVES]) {
+    const int n = s->size[s->level], m = n + 1;
+    for (int p = 0; p < WAVES; ++p) for (int q = 0; q < WAVES; ++q) c[p][q] = 0;
+    for (int i = 1; i < n; ++i) {
+        const double *h = s->shape + (size_t)i * m;
+        for (int q = 0; q < WAVES; ++q) {
+            const double *w = s->sine + (size_t)q * m;
+            double part[4] = {0, 0, 0, 0};
+            int j = 1;
+            for (; j + 4 <= n; j += 4)
+                for (int l = 0; l < 4; ++l) part[l] += w[j + l] * h[j + l];
+            double sum = (part[0] + part[1]) + (part[2] + part[3]);
+            for (; j < n; ++j) sum += w[j] * h[j];
+            for (int p = q & 1; p < WAVES; p += 2) c[p][q] += sum * s->sine[(size_t)p * m + i];
+        }
+    }
+    for (int p = 0; p < WAVES; ++p)
+        for (int q = 0; q < WAVES; ++q) c[p][q] *= 4 / ((double)n * n);
+}
+static void loops_waves(loops_t *s) {
+    const int n = s->size[s->level], m = n + 1;
+    const int even = s->aa == s->bb;            /* the rest is 0 by symmetry */
+    double c[WAVES][WAVES], add[WAVES][WAVES];
+    loops_sines(s, n);
+    loops_project(s, c);
+    for (int p = 0; p < WAVES; ++p)
+        for (int q = p & 1; q < WAVES; q += 2) {
+            const double k = (p + 1) * (p + 1) + (q + 1) * (q + 1);
+            /* 36 / k steps count as one independent sample at n = 64; the flips
+             * see to it, so it goes like n^2 over the sweeps */
+            double steps = 36 / k * (n / 64.0) * (n / 64.0)
+                         * (s->edge ? 4 : s->level == s->levels ? 1 / 3.0 : 1);
+            steps = steps < 1 ? 1 : steps;
+            const double own = 0.4 / k * (steps < s->counted ? steps / s->counted : 1);
+            if (s->level == s->levels) {
+                s->wave[p][q] = c[p][q]; s->off[p][q] = own;
+                continue;
+            }
+            const double N = s->size[s->level + 1], r = n / N, doubt = 0.3 * r / N;
+            const double was = r * r * s->off[p][q] + doubt * doubt;
+            const double from = r * s->wave[p][q]
+                              + loops_shift[p][q] * (r / N - 1.0 / n);
+            s->wave[p][q] = (from * own + c[p][q] * was) / (own + was);
+            s->off[p][q] = own * was / (own + was);
+        }
+    if (s->level == s->levels) return;
+    /* Nothing is added outside the curve, so it takes a few rounds. */
+    for (int go = 0; go < 6; ++go) {
+        if (go) loops_project(s, c);
+        for (int p = 0; p < WAVES; ++p)
+            for (int q = 0; q < WAVES; ++q)
+                add[p][q] = (p + q) & 1 || (even && !(p & 1)) ? 0 : s->wave[p][q] - c[p][q];
+        for (int i = 1; i < n; ++i) {
+            double row[WAVES], *h = s->shape + (size_t)i * m;
+            for (int q = 0; q < WAVES; ++q) {
+                row[q] = 0;
+                for (int p = 0; p < WAVES; ++p) row[q] += add[p][q] * s->sine[(size_t)p * m + i];
+            }
+            for (int j = 1; j < n; ++j) {
+                double sum = 0;
+                for (int q = 0; q < WAVES; ++q) sum += row[q] * s->sine[(size_t)q * m + j];
+                h[j] += loops_give(h[j], n, i, j) * sum;
+            }
+        }
+    }
+}
+
 /* The average and what the last sample adds to it, for the next size. For
  * domain walls the law is the same after exchanging rows and columns and after
  * half a turn, and if a = b also with left and right exchanged and H turned
@@ -788,8 +898,16 @@ static void loops_settle(loops_t *s) {
                 *p = v;
                 *q = n - v;
             }
-    if (s->program > 3 && s->aa != s->bb) loops_mean(s);
-    loops_swell(s);
+    if (s->program > 4) loops_waves(s);
+    if (s->program > 3 && s->aa != s->bb) {
+        loops_mean(s);
+        if (s->program > 4) {                   /* the first wave is known now */
+            double c[WAVES][WAVES];
+            loops_project(s, c);
+            s->wave[0][0] = c[0][0]; s->off[0][0] = 0;
+        }
+    }
+    if (s->program < 5) loops_swell(s);
     for (size_t k = 0; k < (size_t)m * m; ++k)
         s->extra[k] = s->H[k] - s->shape[k];
 }
@@ -832,7 +950,11 @@ static loops_t *loops_open(int n, double aa, double bb, double cc,
     }
     s->shape = malloc(half * 8);
     s->extra = malloc(half * 8);
-    if (!s->shape || !s->extra) { loops_close(s); return NULL; }
+    if (program > 4) s->sine = malloc((size_t)WAVES * h * 8);
+    if (!s->shape || !s->extra || (program > 4 && !s->sine)) {
+        loops_close(s);
+        return NULL;
+    }
     return s;
 }
 

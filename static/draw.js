@@ -90,7 +90,7 @@
   // The server gives every file an address that changes with its contents, so
   // that a browser can keep it. The number is for a server that does not; bump
   // it with exact.wasm or the worker.
-  const LOCAL_VERSION = "25";
+  const LOCAL_VERSION = "26";
   const addressOf = (file) =>
     `${file}?v=${(window.FILE_VERSIONS || {})[file] || LOCAL_VERSION}`;
   const CREW_N = 300;                    // the same for an approximate one
@@ -208,8 +208,8 @@
   // sampler, which is a hundred times faster, and the one before it. A seed names a different
   // sample in each, so a link from before (v=1) is drawn by the older one.
   let olderProgram = false;
-  // The approximate sampler has its own: 4, and 2 and 3 for links from before.
-  const GROWN = 4;
+  // The approximate sampler has its own: 5, and 2 to 4 for links from before.
+  const GROWN = 5;
   let grownProgram = GROWN;
   function program(method) {
     return olderProgram ? method
@@ -798,12 +798,17 @@
   }
 
   // Of approximate samples that only a link from before can ask for.
-  function spreadNote(program, w) {
-    return program < GROWN && Math.abs(w.a1 * w.a2 - w.b1 * w.b2) > 0
-      ? " It is drawn as when its link was made, which was wrong for these " +
+  function spreadNote(program, w, n) {
+    if (program >= GROWN) return "";
+    return program === 4 || w.a1 * w.a2 === w.b1 * w.b2
+      ? (n < 400 ? "" : " It is drawn as when its link was made: at large n " +
+          "some waves of its height vary up to three times too much from one " +
+          "sample to the next. Press \u201cfast approximate sample\u201d for a " +
+          "better one.")
+      : " It is drawn as when its link was made, which was wrong for these " +
         "weights: where a is not b, heights as a whole spread far too much from " +
         "one sample to the next. Press \u201cfast approximate sample\u201d for a " +
-        "better one." : "";
+        "better one.";
   }
 
   function methodName(info) {
@@ -1788,7 +1793,7 @@
     }
     if (shown.approximate) {
       out.push(`APPROXIMATE sample, NOT exact: ${shown.method}`);
-      const note = spreadNote(shown.program, w);
+      const note = spreadNote(shown.program, w, lastFrame.n);
       if (note) out.push(note.trim());
     } else if (shown.method) {
       out.push(`exact sample: ${shown.method}`);
@@ -1953,7 +1958,7 @@
           throw new Error(`${name} = ${value} is outside the range allowed here`);
       } else el.value = value;
     };
-    if (!(q.get("draw") === "grown" ? ["2", "3", "4"]
+    if (!(q.get("draw") === "grown" ? ["2", "3", "4", "5"]
           : ["1", "2"]).includes(get("v")))
       throw new Error("it was made by a newer version of this page");
     const model = get("model");
@@ -3595,7 +3600,7 @@
       exactInfo.textContent =
         `approximate sample, not exact: ${methodName(inf)}. It has agreed ` +
         `with exact samples wherever they were compared, but is not ` +
-        `guaranteed to.` + spreadNote(inf.program, w);
+        `guaranteed to.` + spreadNote(inf.program, w, frame.n);
     } else if (inf.method === "exact-sequential") {
       exactInfo.textContent =
         `exact sample (sequential transfer-matrix method \u2014 valid for all weights)`;
@@ -3791,7 +3796,7 @@
           .toFixed(2)} ` +
         `(standard error), out of ` +
         `${cells ? cells.reduce((a, b) => a + b) : n * n} vertices` +
-        (method === "grown" ? spreadNote(job.program, w) : "");
+        (method === "grown" ? spreadNote(job.program, w, n) : "");
       hudStatus.textContent = `average of ${count} ${kind} samples`;
     } catch (err) {
       // A stopped run is thrown away, not averaged over what had finished:
@@ -3835,6 +3840,8 @@
   // K. Liechty, arXiv:2310.12735.
   for (const k of [1, 2, 3, 4, 5]) QUANTITIES[`line${k}`] = { line: k };
   // Not a quantity of a sample: drawn against the distance.
+  // Kept as a sum, a whole number; shown over the number of heights.
+  QUANTITIES.height = { of: r => r[9], per: n => (n - 1) ** 2 };
   QUANTITIES.cov = { against: "distance" };
 
   // Where the height is flat, as it is at the centre with domain walls, its
@@ -3974,9 +3981,11 @@
     const { N, mean, moment, sd } = spreadOf(v);
     const lo = v.reduce((a, [b]) => Math.min(a, b), Infinity);
     const hi = v.reduce((a, [b]) => Math.max(a, b), -Infinity);
+    const each = quantity.per ? quantity.per(n) : 1;
+    const label = (a) => (each === 1 ? a : (a / each).toFixed(3));
     if (lo === hi) {
       histogramPlot.innerHTML = "";
-      histogramNote.textContent = `${lo} in every sample`;
+      histogramNote.textContent = `${label(lo)} in every sample`;
       return;
     }
     // One bar for each value it can take, or for a few of them if many.
@@ -4006,13 +4015,13 @@
       return `<rect x="${x(left + k * width)}" y="${y(c)}" ` +
         `width="${((W - 8) / bars.length * 0.88).toFixed(2)}" ` +
         `height="${(y(0) - y(c)).toFixed(1)}" class="bar"><title>` +
-        `${a}${b > a ? ` to ${b}` : ""}: ${c} ${line ? "times" : "samples"}</title></rect>`;
+        `${label(a)}${b > a ? ` to ${label(b)}` : ""}: ${c} ${line ? "times" : "samples"}</title></rect>`;
     }).join("") + `<path d="M4 ${H - B}H${W - 4}" class="axis"/>` +
       `<path d="${curve(normal)}" class="normal"/>` +
       (tw ? `<path d="${curve(tracy)}" class="mean"/>` : "") +
       (line > 1 ? `<path d="${curve(eigenvalueDensity(line))}" class="mean"/>` : "") +
-      `<text x="4" y="${H - 4}">${lo}</text>` +
-      `<text x="${W - 4}" y="${H - 4}" text-anchor="end">${hi}</text>`;
+      `<text x="4" y="${H - 4}">${label(lo)}</text>` +
+      `<text x="${W - 4}" y="${H - 4}" text-anchor="end">${label(hi)}</text>`;
     const skew = sd ** -3 * moment(3);
     const num = (a, d) => a.toFixed(d).replace("-", "\u2212");
     if (line) {
@@ -4035,7 +4044,9 @@
       return;
     }
     histogramNote.textContent =
-      `mean ${num(mean, 2)}, s.d. ${(sd * Math.sqrt(N / (N - 1))).toFixed(2)}, ` +
+      (each === 1 ? "" : "The mean of all heights inside the square. ") +
+      `mean ${num(mean / each, each === 1 ? 2 : 3)}, s.d. ` +
+      `${(sd / each * Math.sqrt(N / (N - 1))).toFixed(each === 1 ? 2 : 3)}, ` +
       `skewness ${num(skew, 3)} \u00b1 ${(averages.runs
         ? overRuns(histogramOf.value, averages, a => a.skew)
         : Math.sqrt(6 / N)).toFixed(3)}. ` +
@@ -4084,7 +4095,9 @@
       const { N, mean, sd, moment } = spreadOf(histogramValues(QUANTITIES[q], some));
       // The values of a line are several for each sample, and not independent;
       // counted as one, the error is if anything too large.
-      of[q] = { mean, sd: sd * (N === count ? Math.sqrt(N / (N - 1)) : 1),
+      const per = QUANTITIES[q].per ? QUANTITIES[q].per(some.n) : 1;
+      of[q] = { mean: mean / per,
+                sd: sd / per * (N === count ? Math.sqrt(N / (N - 1)) : 1),
                 error: some.runs ? overRuns(q, some, a => Math.log(a.sd))
                   : sd > 0 ? Math.sqrt(Math.max(moment(4) / sd ** 4 - 1, 0) /
                                           (4 * count)) : NaN };
@@ -4129,7 +4142,7 @@
     }
     // Powers of n on two logarithmic scales; with domain walls the centre's
     // variance, which grows like log n where it grows, on one.
-    const flat = q === "centre" && job.w.a1 !== undefined;
+    const flat = (q === "centre" || q === "height") && job.w.a1 !== undefined;
     const x = at.map(g => Math.log(g.n));
     const y = at.map(({ of }) => (flat ? of[q].sd ** 2 : Math.log(of[q].sd)));
     const e = at.map(({ of }) => (flat ? 2 * of[q].sd ** 2 : 1) * of[q].error);
@@ -4161,7 +4174,9 @@
       `${at.length} sizes. ` + (flat
         ? `Variance, against n on a logarithmic scale: ${num(slope, 3)} \u00b1 ` +
           `${error.toFixed(3)} more for every factor e.` +
-          (freeField(w) ? " A straight line is expected, with " +
+          (q === "height" ? " Expected to settle as n grows: only the largest " +
+            "waves of the height move its mean over the square."
+            : freeField(w) ? " A straight line is expected, with " +
             `${freeField(w).toFixed(3)}, that is 1/(\u03c0 arccos \u0394): a ` +
             "Gaussian free field."
             : delta < -1 ? " Expected to stay bounded as n grows." : "")
@@ -4216,7 +4231,8 @@
     const { growth, count, n } = averages, q = Object.keys(growth[0].of);
     const names = { c: "number of c vertices", centre: "height at the centre",
                     edge: "length of the frozen stretch",
-                    corner: "height at the top right corner" };
+                    corner: "height at the top right corner",
+                    height: "mean height inside the square" };
     const lines = [`vertsix growth with n, up to n = ${n}`, ...describeShown(),
       `${count} samples at every size; those at the smaller ones, from the ` +
       "largest down, have the seeds that follow in the same sequence",
@@ -4249,7 +4265,8 @@
         `height at corner (${n >> 1}, ${n >> 1}), length of the frozen ` +
         "stretch (domain wall only: how many vertices [0, 0], [1, 1], ... " +
         "are of one type before the first that is not), height at the top " +
-        "right corner (stochastic model only)",
+        "right corner (stochastic model only), sum of the " +
+        "(n - 1)^2 heights not on the boundary",
         averages.runs ? `rows ${averages.runs.size} at a time are a run, ` +
           "which begins at the sample with the seed below in its place; " +
           "exact_run in the Python package draws the same" :

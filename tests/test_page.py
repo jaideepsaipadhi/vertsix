@@ -1620,7 +1620,7 @@ def test_every_example_opens(local_page, k):
     assert p.value("n") == int(want["n"])
     assert f"seed {want['seed']}" in p.text("shown-info")
     assert "could not" not in p.text("exact-info")
-    assert re.search("#v=[24]&", p.page.url)                       # still names the picture
+    assert re.search("#v=[25]&", p.page.url)                       # still names the picture
     assert p.page.evaluate("document.getElementById('examples').value") == ""
     if want.get("c1", "").startswith("1.414"):
         assert "shuffling" in p.download("btn-save-types")   # really Delta = 0
@@ -1841,6 +1841,12 @@ def test_histograms_count_the_samples(local_page):
     per = table(p.download("btn-avg-samples"))
     want = {"c": per[:, 4] + per[:, 5], "centre": A[:, 10, 10],
             "edge": np.array([frozen(H) for H in A])}
+    inside = A[:, 1:-1, 1:-1]
+    assert (per[:, 9] == inside.sum((1, 2))).all()
+    p.page.select_option("#histogram-of", "height")
+    m = inside.mean((1, 2))
+    note = p.text("histogram-note")
+    assert f"mean {m.mean():.3f}, s.d. {m.std(ddof=1):.3f}" in note, note
     assert (per[:, 7] == want["edge"]).all() and np.isnan(per[:, 8]).all()
     for name, v in want.items():
         p.page.select_option("#histogram-of", name)
@@ -2164,7 +2170,7 @@ def test_approximate_averages_and_samples_from_old_links(local_page, extra):
     assert "v=2" in p.download("btn-save-heights")
     p.click("btn-grow")                             # the next is a new one
     time.sleep(1)
-    assert "v=4" in p.download("btn-save-heights")
+    assert "v=5" in p.download("btn-save-heights")
 
 
 def test_when_there_is_an_approximate_sample(local_page):
@@ -2813,7 +2819,7 @@ def test_a_shared_approximate_sample_is_the_package_s(browser, base_url):
     H = grown_sample(420, w, master_seed=6, program=2)[0]
     assert (table(q.download("btn-save-heights")) == H).all()
     q.page.close()
-    for v, b in ((3, 1), (3, 1.5), (4, 1.5)):
+    for v, b in ((3, 1), (3, 1.5), (4, 1.5), (5, 1.5)):
         q = opened(browser, link.replace("v=2", f"v={v}").replace(
             "b1=1&b2=1", f"b1={b}&b2={b}"))
         wait_drawn(q, "approximate sample", timeout=60)
@@ -2823,7 +2829,8 @@ def test_a_shared_approximate_sample_is_the_package_s(browser, base_url):
         assert (table(said) == H).all()
         assert ("far too much" in said) == (v < 4 and b != 1)
         assert ("far too much" in q.text("exact-info")) == (v < 4 and b != 1)
-        if v < 4 or b == 1: q.page.close()
+        assert ("three times too much" in said) == (v == 4 or v == 3 and b == 1)
+        if v < 5: q.page.close()
     # and stopped half way, the team is there for the next
     q.page.evaluate("location.hash = '#v=2&model=dwbc&n=2000&a1=1&a2=1&b1=1&b2=1"
                     "&c1=2&c2=2&seed=6&draw=grown'")
