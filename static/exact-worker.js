@@ -756,6 +756,39 @@ function same(a, b, at = 0) {
   return true;
 }
 
+// The same for an approximate sample (wasm/crew.c), whose steps are few and long:
+// two of them for a trial, and the choice at one size is where the next begins.
+class Crew {
+  constructor(x, s) {
+    Object.assign(this, { x, s, size: 0, best: Math.min(8, x.threads) });
+    need(x.vt_crew_open(s));
+    this.all = [1, 2, 4, 6, 8, 12, 16].filter(k => k <= x.threads);
+  }
+  go() {
+    const { x, s } = this;
+    if (Atomics.load(x.halt, 0)) throw new Error("not needed any more");
+    const size = x.vt_crew_size(s);
+    if (!size) return x.vt_grow_go(s);
+    if (size !== this.size) {
+      this.size = size;
+      const at = this.all.indexOf(this.best);
+      this.queue = this.all.slice(Math.max(0, at - 1), at + 2)
+        .sort((a, b) => (b === this.best) - (a === this.best)).flatMap(k => [k, k]);
+      this.cost = {};
+    }
+    const trial = this.queue.length > 0, k = trial ? this.queue.shift() : this.best;
+    const t = performance.now(), rc = x.vt_crew_go(s, k);
+    const took = performance.now() - t;
+    if (trial && !rc && x.vt_crew_size(s) === size) {
+      this.cost[k] = Math.min(this.cost[k] || Infinity, took);
+      if (!this.queue.length)
+        this.best = Object.keys(this.cost).map(Number)
+          .reduce((a, b) => this.cost[b] < 0.95 * this.cost[a] ? b : a);
+    }
+    return rc;
+  }
+}
+
 // An approximate sample, grown from a small size (sixvertex/_loops.c). For the
 // weights it can do see canGrow.
 function drawGrown(x, { n, w, seed }, progress) {
@@ -765,9 +798,10 @@ function drawGrown(x, { n, w, seed }, progress) {
   new Uint32Array(x.memory.buffer, sd, words.length).set(words);
   const s = need(x.vt_grow_open(n, w.a1 * w.a2, w.b1 * w.b2, w.c1 * w.c2, sd,
                                 words.length));
+  const crew = x.threads > 1 && new Crew(x, s);
   let rc = 0, told = 0;
   while (!rc) {
-    rc = x.vt_grow_go(s);
+    rc = crew ? crew.go() : x.vt_grow_go(s);
     if (performance.now() - told > 100) {
       told = performance.now();
       progress({ done: x.vt_grow_share(s), T: 1, attempts: 1 });

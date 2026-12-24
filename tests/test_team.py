@@ -22,13 +22,13 @@ if (!isMainThread) {
   x.vt_help(workerData.me);
 }
 (async () => {
-  const [root, helpers, bands, jobs] = JSON.parse(process.argv[2]);
+  const [root, helpers, bands, jobs, grow] = JSON.parse(process.argv[2]);
   vm.runInThisContext(fs.readFileSync(root + "/static/exact-worker.js", "utf8")
-                      + ";globalThis.Bands = Bands");
+                      + ";globalThis.Bands = Bands;globalThis.Crew = Crew");
   const load = f => new WebAssembly.Module(fs.readFileSync(root + "/static/" + f));
   const alone = new WebAssembly.Instance(load("exact.wasm"), {}).exports;
   const module = load("exact-mt.wasm");
-  const memory = new WebAssembly.Memory({ initial: 64, maximum: 2048, shared: true });
+  const memory = new WebAssembly.Memory({ initial: 64, maximum: 4096, shared: true });
   const team = { ...start(module, memory), memory, threads: bands,
                  halt: new Int32Array(1) };
   const workers = [];
@@ -53,7 +53,19 @@ if (!isMainThread) {
     const a = go(alone), b = go(team);
     same += a.info.sweeps === b.info.sweeps && a.H.every((h, i) => h === b.H[i]);
   }
-  console.log(JSON.stringify([same, [...used]]));
+  // approximate samples as well: the same way, by bands and never by the clock
+  let grown = 0, sizes = 0;
+  Crew.prototype.go = function () {
+    const { x, s } = this, size = x.vt_crew_size(s);
+    sizes += size > 0;
+    return x.vt_crew_go(s, bands);
+  };
+  for (const job of grow) {
+    const go = x => draw(x, { ...job, method: "grown" });
+    const a = go(alone), b = go(team);
+    grown += a.H.every((h, i) => h === b.H[i]);
+  }
+  console.log(JSON.stringify([same, [...used], grown, sizes]));
   process.exit();
 })();
 """
@@ -69,14 +81,22 @@ JOBS = [dict(n=n, w=weights(*w), seed=s) for n, w, s in (
     (128, (1, 1, 1.5), 7), (147, (1, 1, 1), 8), (180, (1, 1, 1), 9))]
 
 
+GROW = [dict(n=n, w=weights(*w), seed=s) for n, w, s in (
+    (199, (1, 1, 1), 1), (200, (1, 1, 1), 2), (201, (1, 1, 2), 3),
+    (255, (1, 1.4, 1.5), 4), (256, (1, 1, 3), 5), (333, (1, 1, 2 ** .5), 6),
+    (420, (1, .7, .6), 7), (513, (1, 1, 1), 8), (640, (1, 1, 2), 9))]
+
+
 @pytest.mark.parametrize("helpers, bands", [(1, 2), (0, 4), (3, 4), (7, 8)])
 def test_a_shared_sample_is_the_same(tmp_path, helpers, bands):
     script = tmp_path / "team.js"
     script.write_text(JS)
     out = subprocess.run(
-        ["node", str(script), json.dumps([str(ROOT), helpers, bands, JOBS])],
+        ["node", str(script), json.dumps([str(ROOT), helpers, bands, JOBS,
+                                             GROW])],
         capture_output=True, text=True, timeout=300)
     assert out.returncode == 0, out.stderr
-    same, used = json.loads(out.stdout)
+    same, used, grown, sizes = json.loads(out.stdout)
+    assert grown == len(GROW) and sizes > 100
     assert same == len(JOBS)
     assert max(used) >= min(bands, 4) and 1 in used       # n = 37 is too small

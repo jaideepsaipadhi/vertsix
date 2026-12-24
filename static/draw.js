@@ -90,9 +90,10 @@
   // The server gives every file an address that changes with its contents, so
   // that a browser can keep it. The number is for a server that does not; bump
   // it with exact.wasm or the worker.
-  const LOCAL_VERSION = "21";
+  const LOCAL_VERSION = "22";
   const addressOf = (file) =>
     `${file}?v=${(window.FILE_VERSIONS || {})[file] || LOCAL_VERSION}`;
+  const CREW_N = 300;                    // the same for an approximate one
   const LOCAL_MAX_CFTP_N = 1024, LOCAL_MAX_AZTEC_N = 4096;
   let localModule = null;
   const localJobs = new Set();
@@ -122,7 +123,7 @@
     if (!team) {
       const threads = Math.min(16, navigator.hardwareConcurrency);
       const open = () => new Worker(addressOf("exact-worker.js"));
-      const memory = new WebAssembly.Memory({ initial: 64, maximum: 2048,
+      const memory = new WebAssembly.Memory({ initial: 64, maximum: 4096,
                                               shared: true });
       const halt = new Int32Array(new SharedArrayBuffer(4));
       const shared = { module: teamModule, memory, threads, halt };
@@ -235,7 +236,8 @@
         return frame;
       });
     return new Promise((resolve, reject) => {
-      const shared = method === "cftp-bits" && n >= TEAM_N && takeTeam();
+      const shared = (method === "cftp-bits" && n >= TEAM_N ||
+                      method === "grown" && n >= CREW_N) && takeTeam();
       const worker = shared ? shared.leader : takeWorker();
       let stopCard = null, byCard = false;
       const job = { end(settle, value) {
@@ -2444,6 +2446,7 @@
       try { drawSurface(); } catch (err) { dlog(`DRAW ERROR: ${err.message}`); }
       return;
     }
+    const began = performance.now();
     try {
       const n = buildOffscreen(lastFrame, viewMode.value);
       ctx.imageSmoothingEnabled = viewMode.value === "height";
@@ -2460,6 +2463,10 @@
       drawLines(ctx, n, s, cut);
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       plotSection(cut);
+      if (viewMode.value === "paths") {
+        ctx.getImageData(0, 0, 1, 1);      // until it is really there
+        keepDrawn(performance.now() - began);
+      }
     } catch (err) {
       dlog(`DRAW ERROR: ${err.message}`);
     }
@@ -2511,7 +2518,40 @@
   function drawSoon() {
     if (drawing) return;
     drawing = true;
-    requestAnimationFrame(() => { drawing = false; draw(); });
+    requestAnimationFrame(() => {
+      drawing = false;
+      if (!drawMoved()) draw();
+    });
+  }
+
+  // Lines take long to draw at large n. So while the view moves, what was last
+  // drawn is moved, and drawn again as soon as it rests.
+  const SLOW = 30;                       // ms
+  let drawn = null, rest = null;         // { canvas, frame, camera, dpr }
+  function keepDrawn(took) {
+    clearTimeout(rest);
+    rest = null;
+    if (took < SLOW) { drawn = null; return; }
+    const copy = drawn ? drawn.canvas : document.createElement("canvas");
+    copy.width = canvas.width;
+    copy.height = canvas.height;
+    copy.getContext("2d").drawImage(canvas, 0, 0);
+    drawn = { canvas: copy, frame: lastFrame, camera: { ...camera }, dpr };
+  }
+  function drawMoved() {
+    if (!drawn || drawn.frame !== lastFrame || viewMode.value !== "paths" ||
+        surfaceOn() || drawn.dpr !== dpr || drawn.canvas.width !== canvas.width ||
+        drawn.canvas.height !== canvas.height) return false;
+    const was = drawn.camera, by = camera.scale / was.scale, s = dpr * camera.scale;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.fillStyle = "#050607";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+    ctx.setTransform(by, 0, 0, by, (was.x - camera.x) * s, (was.y - camera.y) * s);
+    ctx.drawImage(drawn.canvas, 0, 0);
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    clearTimeout(rest);
+    rest = setTimeout(draw, 120);
+    return true;
   }
 
   canvas.addEventListener("wheel", (e) => {

@@ -153,7 +153,7 @@ static void band_message(band_t *p, uint32_t *m, i64 row, i64 deep, int in) {
  * the first since the sample was cut. Returns 1 if this ends the block and
  * the chains still differ here. */
 static int bands_go(bands_t *s, int k, int step, int first, i64 block, int t0,
-                    const uint32_t *seed, int seed_words) {
+                    const uint32_t *seed, int seed_words, uint32_t purpose) {
     band_t *p = &s->band[k];
     bits_t *z = &p->z;
     const int deep = s->deep;
@@ -163,7 +163,7 @@ static int bands_go(bands_t *s, int k, int step, int first, i64 block, int t0,
         if (k < s->bands - 1)
             band_message(p, s->band[k + 1].out[was][0], p->b, deep, 1);
     }
-    if (!t0) bits_seed(z, seed, seed_words, block, FOR_CFTP);
+    if (!t0) bits_seed(z, seed, seed_words, block, purpose);
     const uint32_t words = bits_words(z);
     for (int t = 0; t < deep; ++t) {
         const i64 from = k ? t + 1 : 0;

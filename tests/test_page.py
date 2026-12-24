@@ -2742,3 +2742,61 @@ def test_files_are_kept_by_the_browser_only_as_long_as_they_are_right(monkeypatc
     assert again.status_code == 304
     monkeypatch.setitem(srv._versions, "draw.js", (0, "old"))
     assert srv._file_version("draw.js") != "old"        # written to since
+
+
+def test_paths_are_moved_at_once_and_then_drawn_again(local_page):
+    """At large n the last picture is moved while the view does; at rest it must
+    be what drawing afresh gives."""
+    p, tab = local_page, local_page.page
+    p.click("btn-delta0")
+    p.set("seed", 2)
+    p.size(900)
+    p.sample()
+    tab.select_option("#viewmode", "paths")
+    time.sleep(1)
+    look = """() => { const c = document.getElementById('canvas'),
+      d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data;
+      let h = 0; for (let k = 0; k < d.length; k += 4) h = (Math.imul(h, 31) + d[k]) | 0;
+      return h; }"""
+    whole = tab.evaluate(look)
+    box = tab.query_selector("#canvas").bounding_box()
+    x, y = box["x"] + box["width"] / 2, box["y"] + box["height"] / 2
+    tab.mouse.move(x, y)
+    tab.mouse.wheel(0, -100)
+    tab.mouse.wheel(0, -100)
+    tab.mouse.down()
+    tab.mouse.move(x + 60, y + 25, steps=4)
+    tab.mouse.up()
+    time.sleep(1.5)
+    rested = tab.evaluate(look)
+    assert rested != whole
+    # the same again without anything to move: another view and back
+    tab.select_option("#viewmode", "vertex6")
+    time.sleep(.2)
+    tab.select_option("#viewmode", "paths")
+    time.sleep(1)
+    assert tab.evaluate(look) == rested
+
+
+def test_a_shared_approximate_sample_is_the_package_s(browser, base_url):
+    from sixvertex import grown_sample
+    q = opened(browser, f"{base_url}#v=2&model=dwbc&n=420&a1=1&a2=1&b1=1&b2=1&c1=2"
+                        "&c2=2&seed=6&draw=grown")
+    wait_drawn(q, "approximate sample", timeout=60)
+    H = grown_sample(420, dict(a1=1, a2=1, b1=1, b2=1, c1=2, c2=2), master_seed=6)[0]
+    assert (table(q.download("btn-save-heights")) == H).all()
+    # and stopped half way, the team is there for the next
+    q.page.evaluate("location.hash = '#v=2&model=dwbc&n=2000&a1=1&a2=1&b1=1&b2=1"
+                    "&c1=2&c2=2&seed=6&draw=grown'")
+    q.page.wait_for_function("document.getElementById('btn-grow').textContent"
+                             ".includes('growing')")
+    q.click("btn-stop")
+    time.sleep(.5)
+    q.set("seed", 7)
+    q.size(420)
+    q.click("btn-grow")
+    wait_drawn(q, "approximate sample", timeout=60)
+    H = grown_sample(420, dict(a1=1, a2=1, b1=1, b2=1, c1=2, c2=2), master_seed=7)[0]
+    assert (table(q.download("btn-save-heights")) == H).all()
+    assert not q.errors
+    q.page.close()

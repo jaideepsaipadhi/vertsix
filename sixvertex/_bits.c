@@ -93,6 +93,7 @@ typedef struct {
     uint32_t count;             /* the generators' common counter */
     uint64_t key[2];
     int chains;
+    i64 end;                    /* busy_rows of the whole, if this is a band */
     const uint8_t *only;        /* for _loops.c: if set, and there is one chain,
                                  * the tiles to sweep, bits_tile() of them */
 } bits_t;
@@ -115,10 +116,12 @@ static inline int bv_any(bv x) {
 }
 
 /* A tile is 32 rows of 64 columns: whatever the width of a vector, all of it is
- * inside one, so that what is drawn does not depend on the machine. */
+ * inside one, so that what is drawn does not depend on the machine. In a band
+ * (wasm/crew.c) that begins between two it can lie in both; then the rows of the
+ * one that is off are put back as they were, generators and all. */
 #define TILE 16
 static inline size_t bits_tile(const bits_t *z, i64 r, i64 w) {
-    return (size_t)(r / TILE * z->words + w);
+    return (size_t)((z->first + r) / TILE * z->words + w);
 }
 
 /* the bits of rows of parity rp, columns of parity cp, word w */
@@ -280,8 +283,9 @@ static void bits_seed(bits_t *z, const uint32_t *seed, int seed_words, i64 block
     z->count = (uint32_t)(w4[1] >> 32) + 16;
 }
 
-#define DRAW(out) do {                                                        \
-        const bv o_ = ra + rb + bv_all(count++);                              \
+#define DRAW(out) DRAW_AT(out, bv_all(count++))
+#define DRAW_AT(out, k) do {                                                  \
+        const bv o_ = ra + rb + (k);                                          \
         ra = rb ^ (rb >> 9);                                                  \
         rb = rc + (rc << 3);                                                  \
         rc = ((rc << 21) | (rc >> 11)) + o_;                                  \
@@ -319,6 +323,12 @@ bv bits_settle(const bits_t *z, bv up, bv s, bv xp, bv xm, bv yp, bv ym,
     return up;
 }
 
+/* With tiles, the rows of a vector can have drawn different numbers of times. */
+#define DRAW_ROW(out) do {                                                    \
+        if (tiles) { DRAW_AT(out, counts); counts += bv_all(1); }             \
+        else DRAW(out);                                                       \
+    } while (0)
+
 /* Rows [r0, r1) of parity rp, both parities of column, and up to a vector
  * less one beyond. Everything about the weights is a compile-time constant in
  * the copies made below. */
@@ -335,6 +345,13 @@ void bits_rows(bits_t *z, int chains, int kind, int tiles, uint32_t sweep,
         const bv turn = bv_all(((z->parity + rp + cp + 1) & 1) ? 0u : ~0u);
         const i64 no = rp ? 0 : -1;              /* the row above, in the other
                                                   * parity; below is one on */
+        if (tiles && cp) {
+            /* on from where the last row there is stopped */
+            count = count0;
+            for (i64 w = 0; w < z->busy_words; ++w)
+                if (z->only[(size_t)((z->end - 1) / TILE * z->words + w)])
+                    count += 1 + (levels ? PLANES : 0);
+        }
         const uint32_t from = count;
         for (i64 r = r0; r < r1; r += BV_LANES) {
             /* along the rows, so that a generator stays in registers */
@@ -343,18 +360,27 @@ void bits_rows(bits_t *z, int chains, int kind, int tiles, uint32_t sweep,
             size_t up_ = bits_at(z, !rp, cp, 0), ot_ = bits_at(z, rp, !cp, 0);
             size_t di_ = bits_at(z, !rp, !cp, 0);
             count = from;
+            bv counts = bv_all(from);           /* with tiles, a row's own */
             for (i64 w = 0; w < z->busy_words;
                     ++w, me += S, up_ += S, ot_ += S, di_ += S) {
                 bv s, E[4], open[4];
-                if (tiles && !z->only[bits_tile(z, r, w)]) continue;
-                DRAW(s);
+                int part = 0;                   /* some of the rows are off */
+                bv ra0, rb0, rc0, counts0;
+                if (tiles) {
+                    const int a = z->only[bits_tile(z, r, w)];
+                    const int b = z->only[bits_tile(z, r + BV_LANES - 1, w)];
+                    if (!(a | b)) continue;
+                    part = a != b;
+                    if (part) ra0 = ra, rb0 = rb, rc0 = rc, counts0 = counts;
+                }
+                DRAW_ROW(s);
                 if (levels) {
                     /* open: every bit so far is that of |q|. The first to
                      * differ decides, for V < |q| if it is a 1 of |q|. */
                     for (int k = 0; k < levels; ++k) E[k] = (bv){0}, open[k] = ~(bv){0};
                     for (int b = 0; b < PLANES; ++b) {
                         bv R;
-                        DRAW(R);
+                        DRAW_ROW(R);
                         for (int k = 0; k < levels; ++k) {
                             if (kind == 1 && k == 1) continue;       /* is k = 0 */
                             if (z->plane[k][b]) {
@@ -369,7 +395,16 @@ void bits_rows(bits_t *z, int chains, int kind, int tiles, uint32_t sweep,
                     if (levels < 4) { E[3] = open[3] = (bv){0}; }
                 }
 
-                const bv may = bv_load(z->free_ + me + r);
+                bv may = bv_load(z->free_ + me + r);
+                if (tiles && __builtin_expect(part, 0)) {
+                    bv on;
+                    for (int l = 0; l < BV_LANES; ++l)
+                        on[l] = z->only[bits_tile(z, r + l, w)] ? ~0u : 0u;
+                    ra ^= (ra ^ ra0) & ~on; rb ^= (rb ^ rb0) & ~on;
+                    rc ^= (rc ^ rc0) & ~on;
+                    counts ^= (counts ^ counts0) & ~on;
+                    may &= on;
+                }
                 for (int c = 0; c < chains; ++c) {
                     uint32_t *X = z->chain[c];
                     const bv N = bv_load(X + up_ + r + no);
@@ -498,6 +533,7 @@ static bits_t *bits_open(i64 n, double aa, double bb, double cc,
     z->rows = n / 2 + 1;
     z->busy_words = ((n - 1) / 2) / 32 + 1;
     z->busy_rows = (n - 1) / 2 + 1;
+    z->end = z->busy_rows;
     z->stride = ((z->rows + 15) & ~(i64)15) + 2 * PAD;
     z->cells = (size_t)(4 * (z->words + 2) * z->stride);
     z->chain[0] = calloc(z->cells, 4);

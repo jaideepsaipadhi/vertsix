@@ -233,6 +233,11 @@ faster), use the exact sample. n = 1000 takes 0.9 s at Δ = 1/2 and 2.4 s at
 part of which no exact method reaches; at Δ = 0.95 it did not agree with long
 runs, so it is refused.
 
+From n = 300 the page shares one sample between the cores (`wasm/crew.c`): the
+flips by the bands of rows that an exact sample is cut in, the loops by bands whose
+labels are joined afterwards. It is the sample one thread draws, bit for bit. The
+steps at the smallest size, about a fifth of the work, are not shared.
+
 Two things settle more slowly than the steps allow, and are seen to by
 themselves. The first version did not, and at n = 1024 had the frozen edge a
 quarter of its spread too far in, and the whole shape swelling 2.4 times as much
@@ -509,7 +514,10 @@ puts the exact law through a step and gets the exact law one size up, to 1e-14.
 **The page itself** keeps the picture it has made, a pixel for a vertex, until
 something in it changes, so that zooming, moving and drawing lines over it do not
 make it again (62 ms at n = 2048, now none), and works out what only some views
-need when one asks. "save every vertex (.png)" writes that picture whole. The
+need when one asks. Lattice paths are
+lines, and slow to draw at large n; there the last picture is moved while the view
+does, and drawn again when it rests. "save every vertex (.png)" writes the picture
+whole. The
 server ends the address of every file with a hash of its contents, and lets a
 browser keep for good what was asked for by the right one, so a second visit asks
 for the page alone.

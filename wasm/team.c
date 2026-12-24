@@ -17,6 +17,7 @@
  * Included by kernel.c.
  */
 #include "bands.c"
+#include "crew.c"
 
 #define SPIN 20000                      /* looks before sleeping */
 #define PATIENCE 1000                   /* looks before doing another's band */
@@ -29,7 +30,7 @@ static struct {
     _Atomic int32_t claim[MOST_BANDS];
     _Atomic int32_t differ;             /* where the chains do, after a block */
     bands_t s;
-    int bands, deep;
+    int bands, deep, what;              /* what: of the enum in crew.c */
     /* what the step is */
     int first, t0, block, seed_words;
     const uint32_t *seed;
@@ -51,9 +52,16 @@ static void team_take(int32_t step, int k) {
                                               __ATOMIC_ACQ_REL, __ATOMIC_ACQUIRE))
         return;
     /* the step cannot end before this band does, so the rest of team is its */
-    if (bands_go(&team.s, k, step, team.first, team.block, team.t0, team.seed,
-                 team.seed_words))
-        PUT(&team.differ, 1);
+    switch (team.what) {
+    case CREW_SWEEP: crew_sweep(k); break;
+    case CREW_TURN: crew_turn(k); break;
+    case CREW_FLIP: crew_flip(k, step); break;
+    case CREW_TALLY: crew_tally(k); break;
+    default:
+        if (bands_go(&team.s, k, step, team.first, team.block, team.t0, team.seed,
+                     team.seed_words, FOR_CFTP))
+            PUT(&team.differ, 1);
+    }
     if (__c11_atomic_fetch_sub(&team.left, 1, __ATOMIC_ACQ_REL) == 1)
         WAKE(&team.left);
 }
@@ -78,6 +86,16 @@ static void team_step(int32_t step) {
     for (int32_t n; (n = LOOK(&team.left)) != 0;) team_sleep(&team.left, n);
 }
 
+/* The number of the next step, with every band free to be taken in it. Steps are
+ * numbered on from the last, and begin again before 2^23. A number then comes
+ * back only after far longer than any thread is late. */
+static int32_t team_ready(void) {
+    int32_t step = (LOOK(&team.ticket) >> 8) + 2;
+    if (step > 1 << 22) step = 2;
+    for (int k = 0; k < MOST_BANDS; ++k) PUT(&team.claim[k], step - 1);
+    return step;
+}
+
 static void team_run(bits_t *z, const uint32_t *seed, int seed_words, int from,
                      int count) {
     if (team.bands < 2) {
@@ -88,11 +106,8 @@ static void team_run(bits_t *z, const uint32_t *seed, int seed_words, int from,
     team.first = 1;
     team.seed = seed;
     team.seed_words = seed_words;
-    /* Steps are numbered on from the last, and begin again before 2^23. A
-     * number then comes back only after far longer than any thread is late. */
-    int32_t step = (LOOK(&team.ticket) >> 8) + 2;
-    if (step > 1 << 22) step = 2;
-    for (int k = 0; k < MOST_BANDS; ++k) PUT(&team.claim[k], step - 1);
+    int32_t step = team_ready();
+    team.what = FOR_SAMPLE;
     for (int b = from; b > from - count; --b) {
         if (step > (1 << 22) + (1 << 21)) {
             step = 2 | (step & 1);
@@ -135,4 +150,84 @@ EXPORT(vt_help) void vt_help(int me) {
 EXPORT(vt_help_stack) void *vt_help_stack(int me) {
     static char stacks[32 + 1][16384] __attribute__((aligned(64)));
     return stacks[me + 1];              /* they grow down, from the end of me */
+}
+
+/* loops_go in _loops.c, with the rows cut in `bands`: one step at the present
+ * size, and on to the next after its last. */
+static int crew_go(loops_t *s, int bands) {
+    const int n = s->size[s->level];
+    if (bands < 2 || !s->edge) return loops_go(s);
+    if (crew.level != s->level) {
+        if (!bands_open(&crew.b, s->z, MOST_BANDS)) return -2;
+        crew.level = s->level;
+        crew.bands = 0;
+    }
+    int deep;
+    bands = bands_plan(s->z, bands, &deep);
+    if (bands < 2) return loops_go(s);
+    if (crew.bands != bands) bands_cut(&crew.b, crew.bands = bands, deep);
+    team.bands = bands;
+    int32_t step = team_ready();
+
+    /* loops */
+    loops_many g = s->g;
+    uint32_t none[LANES];
+    for (int k = 0; k <= bands; ++k) crew.row[k] = (int)((i64)n * k / bands);
+    for (int k = 0; k < bands; ++k) {
+        crew.base[k] = crew.row[k] * n + k * (n + 3);
+        crew.from[k] = g;
+        for (i64 q = (i64)(crew.row[k + 1] - crew.row[k]) * ((n + LANES - 1) / LANES);
+             k < bands - 1 && q > 0; --q)
+            loops_draws(&g, none);
+    }
+    team.what = CREW_SWEEP;
+    team_step(step++);
+    int good = 1;
+    for (int k = 0; k < bands - 1; ++k)
+        good &= !memcmp(&crew.to[k], &crew.from[k + 1], sizeof g);
+    if (!good) loops_step(s->X, n, &s->law, &s->g, &s->room);
+    else {
+        for (int k = 0; k < bands; ++k) {
+            const int32_t *out = crew.out + (size_t)k * (n + 16);
+            const int32_t next = k < bands - 1 ? crew.base[k + 1] : 0;
+            if (next) loops_join(crew.up, next, 0);
+            for (int j = 0; j < n; ++j)
+                loops_join(crew.up, out[j], next ? next + 1 + j : 0);
+            crew.shift[k] = k ? crew.shift[k - 1] + (crew.base[k] + 1 + n)
+                                - crew.end[k - 1] : 0;
+        }
+        s->g = crew.to[bands - 1];
+        const int32_t labels = crew.end[bands - 1] - crew.shift[bands - 1];
+        for (int32_t e = 0; e < labels; e += 32 * LANES)
+            loops_draws(&s->g, crew.coins + (e >> 5));
+        team.what = CREW_TURN;
+        team_step(step++);
+    }
+
+    /* flips, as loops_flips has them */
+    team.what = CREW_FLIP;
+    const i64 block = ((i64)s->level << 25) + ((i64)s->step << 10);
+    crew.first = 1;
+    for (int b = 0; b <= s->edge; ++b) {
+        const int sweeps = b ? BLOCK : LOOPS_INSIDE;
+        const int by = deep < sweeps ? deep : sweeps;
+        crew.only = b ? s->only : NULL;
+        crew.block = block + b;
+        for (crew.t0 = 0; crew.t0 < sweeps; crew.t0 += by) {
+            crew.last = b == s->edge && crew.t0 + by >= sweeps;
+            team_step(step++);
+            crew.first = 0;
+        }
+    }
+    if (loops_wanted(s)) {
+        team.what = CREW_TALLY;
+        team_step(step++);
+    }
+    return loops_next(s);
+}
+EXPORT(vt_crew_open) int vt_crew_open(loops_t *s) { return crew_open(s); }
+EXPORT(vt_crew_go) int vt_crew_go(loops_t *s, int bands) { return crew_go(s, bands); }
+/* 0 where a step is not shared out: the sizes to begin with. */
+EXPORT(vt_crew_size) int vt_crew_size(const loops_t *s) {
+    return s->edge ? s->size[s->level] : 0;
 }
