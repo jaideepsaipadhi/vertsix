@@ -19,8 +19,8 @@ jobs:
   wheels:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with: { python-version: "3.13" }
       - run: pip install ziglang==0.17.1 build hatchling twine
       - run: python tools/native.py
@@ -31,7 +31,7 @@ jobs:
           done
           python -m build -s --no-isolation -o dist .
           python -m twine check --strict dist/*
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with: { name: python, path: dist }
 
   try-wheels:
@@ -50,10 +50,10 @@ jobs:
           - { os: ubuntu-24.04-arm, python: "3.13" }
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
         with: { python-version: "${{ matrix.python }}" }
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         with: { name: python, path: dist }
       - name: Install it as a person would, and draw samples that are known
         shell: bash
@@ -77,8 +77,8 @@ jobs:
     defaults: { run: { working-directory: app, shell: bash } }
     env: { CSC_IDENTITY_AUTO_DISCOVERY: "false" }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with: { node-version: 22 }
       - run: npm ci
       - run: npm run pack -- ${{ matrix.args }}
@@ -98,9 +98,12 @@ jobs:
           macOS)
             for f in dist/*.dmg; do
               echo "$f"
-              hdiutil attach -quiet -mountpoint disk "$f"
-              rm -rf copied.app; cp -R disk/vertsix.app copied.app
-              hdiutil detach -quiet disk
+              mkdir -p "$PWD/disk"; rm -rf copied.app
+              hdiutil attach -nobrowse -mountpoint "$PWD/disk" "$f" > out.txt 2>&1 ||
+                { echo "::error::attach $(tr '\n' ' ' < out.txt)"; exit 1; }
+              echo "holds: $(ls disk)"
+              cp -R disk/*.app copied.app || { echo "::error::holds $(ls disk)"; exit 1; }
+              hdiutil detach -force "$PWD/disk"
               said=$(codesign --verify --deep --strict copied.app 2>&1) ||
                 echo "::error::$f codesign: $(echo "$said" | tr '\n' ' ')"
               try copied.app/Contents/MacOS/vertsix ||
@@ -110,7 +113,7 @@ jobs:
             sudo apt-get install -y ./dist/vertsix-*.deb
             try xvfb-run -a vertsix --no-sandbox ;;
           esac
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with:
           name: app-${{ matrix.os }}
           path: |
@@ -127,7 +130,7 @@ jobs:
     runs-on: ubuntu-latest
     permissions: { contents: write }
     steps:
-      - uses: actions/download-artifact@v4
+      - uses: actions/download-artifact@v5
         with: { path: all, merge-multiple: true }
       - run: |
           cd all && sha256sum * > SHA256SUMS.txt
