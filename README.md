@@ -109,7 +109,8 @@ other samples unnoticed.
 `.github/workflows/build.yml` builds both, installs them on every system, and
 compares samples there with known ones. To release: the same new version in
 `pyproject.toml`, `sixvertex/__init__.py` and `app/package.json`, then a tag
-`v1.2.3`, which makes a draft of a release with everything in it.
+`v1.2.3`, which makes a draft of a release with everything in it. Publishing that
+sends the Python files to PyPI (`.github/workflows/pypi.yml`).
 
 ## Setup
 

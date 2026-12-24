@@ -1,0 +1,23 @@
+# When a person publishes a release: its Python files, the very ones that were
+# tried, to PyPI. PyPI knows this repository as a trusted publisher (workflow
+# pypi.yml, environment pypi), so there is no password anywhere.
+name: pypi
+on:
+  release:
+    types: [published]
+permissions:
+  contents: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - run: |
+          gh release download "$TAG" --repo "$GITHUB_REPOSITORY" --dir dist \
+            --pattern 'vertsix-*.whl' --pattern 'vertsix-*.tar.gz'
+          ls -l dist
+        env: { GH_TOKEN: "${{ github.token }}", TAG: "${{ github.event.release.tag_name }}" }
+      - uses: pypa/gh-action-pypi-publish@release/v1
