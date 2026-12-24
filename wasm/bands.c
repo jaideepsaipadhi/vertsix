@@ -84,17 +84,17 @@ static int bands_plan(const bits_t *z, int bands, int *deep) {
     return bands;
 }
 
-/* Cut the sample, in two or more. deep must divide BLOCK, and bands must have
- * that many rows. */
-static void bands_cut(bands_t *s, int bands, int deep) {
+/* Cut the sample, in two or more: before rows cut[1], cut[2], ..., or evenly if
+ * cut is NULL. deep must divide BLOCK, and bands must have that many rows. */
+static void bands_cut(bands_t *s, int bands, int deep, const i64 *cut) {
     const bits_t *z = s->z;
     s->bands = bands;
     s->deep = deep;
     size_t at = 0;
     for (int k = 0; k < bands; ++k) {
         band_t *p = &s->band[k];
-        p->a = z->busy_rows * k / bands;
-        p->b = z->busy_rows * (k + 1) / bands;
+        p->a = cut ? cut[k] : z->busy_rows * k / bands;
+        p->b = cut ? cut[k + 1] : z->busy_rows * (k + 1) / bands;
         p->lo = k ? p->a - deep : 0;
         p->hi = k < bands - 1 ? p->b + deep : z->busy_rows;
         p->z = *z;

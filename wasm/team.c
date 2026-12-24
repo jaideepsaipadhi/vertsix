@@ -28,6 +28,7 @@ static struct {
     _Atomic int32_t left;               /* bands not finished */
     char apart2[60];
     _Atomic int32_t claim[MOST_BANDS];
+    _Atomic int32_t here;               /* helpers that have come */
     _Atomic int32_t differ;             /* where the chains do, after a block */
     bands_t s;
     int bands, deep, what;              /* what: of the enum in crew.c */
@@ -102,7 +103,7 @@ static void team_run(bits_t *z, const uint32_t *seed, int seed_words, int from,
         bits_run(z, seed, seed_words, from, count);
         return;
     }
-    bands_cut(&team.s, team.bands, team.deep);
+    bands_cut(&team.s, team.bands, team.deep, NULL);
     team.first = 1;
     team.seed = seed;
     team.seed_words = seed_words;
@@ -139,6 +140,7 @@ EXPORT(vt_team_bands) int vt_team_bands(bits_t *z, int bands) {
 
 /* Helper `me` = 1, 2, ...; does not return. */
 EXPORT(vt_help) void vt_help(int me) {
+    __c11_atomic_fetch_add(&team.here, 1, __ATOMIC_ACQ_REL);
     for (int32_t seen = 0;;) {
         team_sleep(&team.ticket, seen);
         seen = LOOK(&team.ticket);
@@ -160,13 +162,18 @@ static int crew_go(loops_t *s, int bands) {
     if (crew.level != s->level) {
         if (!bands_open(&crew.b, s->z, MOST_BANDS)) return -2;
         crew.level = s->level;
-        crew.bands = 0;
+        crew.asked = 0;
     }
-    int deep;
-    bands = bands_plan(s->z, bands, &deep);
-    if (bands < 2) return loops_go(s);
-    if (crew.bands != bands) bands_cut(&crew.b, crew.bands = bands, deep);
-    team.bands = bands;
+    if (bands > MOST_BANDS) bands = MOST_BANDS;
+    if (crew.asked != bands) {
+        i64 cut[MOST_BANDS + 1];
+        const int deep = 8;
+        crew.asked = bands;
+        crew.bands = crew_cut(bands, 2 * deep, cut);
+        if (crew.bands > 1) bands_cut(&crew.b, crew.bands, deep, cut);
+    }
+    if (crew.bands < 2) return loops_go(s);
+    bands = team.bands = crew.bands;
     int32_t step = team_ready();
 
     /* loops */
@@ -210,7 +217,7 @@ static int crew_go(loops_t *s, int bands) {
     crew.first = 1;
     for (int b = 0; b <= s->edge; ++b) {
         const int sweeps = b ? BLOCK : LOOPS_INSIDE;
-        const int by = deep < sweeps ? deep : sweeps;
+        const int by = crew.b.deep;
         crew.only = b ? s->only : NULL;
         crew.block = block + b;
         for (crew.t0 = 0; crew.t0 < sweeps; crew.t0 += by) {
@@ -227,6 +234,8 @@ static int crew_go(loops_t *s, int bands) {
 }
 EXPORT(vt_crew_open) int vt_crew_open(loops_t *s) { return crew_open(s); }
 EXPORT(vt_crew_go) int vt_crew_go(loops_t *s, int bands) { return crew_go(s, bands); }
+/* Threads there are by now: helpers take a while to start. */
+EXPORT(vt_crew_here) int vt_crew_here(void) { return 1 + LOOK(&team.here); }
 /* 0 where a step is not shared out: the sizes to begin with. */
 EXPORT(vt_crew_size) int vt_crew_size(const loops_t *s) {
     return s->edge ? s->size[s->level] : 0;

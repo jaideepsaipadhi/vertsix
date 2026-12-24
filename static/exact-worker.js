@@ -760,21 +760,24 @@ function same(a, b, at = 0) {
 // two of them for a trial, and the choice at one size is where the next begins.
 class Crew {
   constructor(x, s) {
-    Object.assign(this, { x, s, size: 0, best: Math.min(8, x.threads) });
+    Object.assign(this, { x, s, size: 0, here: 0, best: 1 });
     need(x.vt_crew_open(s));
     this.all = [1, 2, 4, 6, 8, 12, 16].filter(k => k <= x.threads);
   }
   go() {
     const { x, s } = this;
     if (Atomics.load(x.halt, 0)) throw new Error("not needed any more");
-    const size = x.vt_crew_size(s);
+    const size = x.vt_crew_size(s), here = x.vt_crew_here();
     if (!size) return x.vt_grow_go(s);
-    if (size !== this.size) {
-      this.size = size;
+    if (size !== this.size || here !== this.here) {
+      // Another size, or more helpers than before: try the numbers about the
+      // best so far, or, when helpers have come, about two thirds of them all.
+      if (here !== this.here)
+        this.best = this.all.reduce((a, k) => k <= Math.max(1, here * 2 / 3) ? k : a, 1);
+      Object.assign(this, { size, here, cost: {} });
       const at = this.all.indexOf(this.best);
-      this.queue = this.all.slice(Math.max(0, at - 1), at + 2)
-        .sort((a, b) => (b === this.best) - (a === this.best)).flatMap(k => [k, k]);
-      this.cost = {};
+      this.queue = [this.best, this.all[at + 1], this.all[at - 1]]
+        .filter(k => k && k <= here).flatMap(k => [k, k]);
     }
     const trial = this.queue.length > 0, k = trial ? this.queue.shift() : this.best;
     const t = performance.now(), rc = x.vt_crew_go(s, k);

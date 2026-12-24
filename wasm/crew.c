@@ -20,7 +20,7 @@
  */
 static struct {
     loops_t *s;
-    int bands, level, first, last;
+    int bands, asked, level, first, last;
     bands_t b;
     int row[MOST_BANDS + 1];            /* rows of vertices, a band's first */
     int32_t base[MOST_BANDS], end[MOST_BANDS], shift[MOST_BANDS];
@@ -105,6 +105,33 @@ static void crew_rows(band_t *p, i64 from, i64 to, int load) {
                 } else x[w] = loops_spread(*even) | loops_spread(*odd) << 1;
             }
         }
+}
+
+/* Rows for bands with as much to do each: most sweeps are of the marked tiles
+ * only, and those crowd where the curve runs along the rows, at the top and the
+ * bottom. No band has fewer than `least` rows. Returns how many there are. */
+static int crew_cut(int bands, int least, i64 *cut) {
+    const loops_t *s = crew.s;
+    const bits_t *z = s->z;
+    const i64 rows = z->busy_rows;
+    double all = 0, done = 0;
+#define COST(r) ({                                                            \
+        int on = 0;                                                           \
+        for (i64 w = 0; w < z->busy_words; ++w)                               \
+            on += s->only[(r) / TILE * z->words + w];                         \
+        (double)LOOPS_INSIDE * z->busy_words + (double)BLOCK * s->edge * on; })
+    for (i64 r = 0; r < rows; ++r) all += COST(r);
+    int k = 0;
+    cut[0] = 0;
+    for (i64 r = 0; r < rows && k < bands - 1; ++r) {
+        done += COST(r);
+        if (done * bands >= all * (k + 1) && r + 1 - cut[k] >= least
+                && rows - (r + 1) >= least)
+            cut[++k] = r + 1;
+    }
+#undef COST
+    cut[++k] = rows;
+    return k;
 }
 
 static void crew_flip(int k, int step) {

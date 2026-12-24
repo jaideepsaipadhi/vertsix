@@ -90,7 +90,7 @@
   // The server gives every file an address that changes with its contents, so
   // that a browser can keep it. The number is for a server that does not; bump
   // it with exact.wasm or the worker.
-  const LOCAL_VERSION = "22";
+  const LOCAL_VERSION = "23";
   const addressOf = (file) =>
     `${file}?v=${(window.FILE_VERSIONS || {})[file] || LOCAL_VERSION}`;
   const CREW_N = 300;                    // the same for an approximate one

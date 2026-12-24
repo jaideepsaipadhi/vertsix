@@ -235,8 +235,10 @@ runs, so it is refused.
 
 From n = 300 the page shares one sample between the cores (`wasm/crew.c`): the
 flips by the bands of rows that an exact sample is cut in, the loops by bands whose
-labels are joined afterwards. It is the sample one thread draws, bit for bit. The
-steps at the smallest size, about a fifth of the work, are not shared.
+labels are joined afterwards. Most of the flips are near the frozen edge, so the
+bands are cut to have as much of it each, not as many rows. It is the sample one
+thread draws, bit for bit. The steps at the smallest size are not shared: at
+n = 1000 on twelve threads they are half of 1.3 s, where one thread takes 2.5 s.
 
 Two things settle more slowly than the steps allow, and are seen to by
 themselves. The first version did not, and at n = 1024 had the frozen edge a
