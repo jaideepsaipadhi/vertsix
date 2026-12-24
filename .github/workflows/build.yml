@@ -1,12 +1,16 @@
 # The Python package and the app: built, and tried on every system they are for.
-# A tag v1.2.3 also makes a draft of a release with all of it, for a person to
-# look at and publish.
+# Started by hand ("Run workflow", with the box ticked) it also makes a draft of a
+# release with all of it, for a person to look at and publish; that makes the tag.
 name: build
 on:
   push:
     branches: [correctness-audit]
-    tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      release:
+        description: Make a draft of a release
+        type: boolean
+        default: true
 
 permissions:
   contents: read
@@ -125,7 +129,7 @@ jobs:
           if-no-files-found: error
 
   release:
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: github.event_name == 'workflow_dispatch' && inputs.release
     needs: [try-wheels, app]
     runs-on: ubuntu-latest
     permissions: { contents: write }
@@ -133,7 +137,28 @@ jobs:
       - uses: actions/download-artifact@v5
         with: { path: all, merge-multiple: true }
       - run: |
-          cd all && sha256sum * > SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" --draft --repo "$GITHUB_REPOSITORY" \
-            --title "vertsix ${GITHUB_REF_NAME#v}" --generate-notes *
-        env: { GH_TOKEN: "${{ github.token }}" }
+          cd all && rm -f *.blockmap && sha256sum * > SHA256SUMS.txt
+          version=$(ls vertsix-*.tar.gz | sed 's/vertsix-\(.*\).tar.gz/\1/')
+          if gh release view "v$version" --repo "$GITHUB_REPOSITORY" > /dev/null 2>&1; then
+            echo "::error::There is a release v$version already: raise the version, or delete it."
+            exit 1
+          fi
+          gh release create "v$version" --draft --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --title "vertsix $version" --notes "$NOTES" *
+        env:
+          GH_TOKEN: "${{ github.token }}"
+          NOTES: |
+            Exact samples of the six-vertex model, as an app that needs no network and
+            as a Python package. The samples are those of https://www.vertsix.com.
+
+            **The app**
+            - Windows: `win-x64.exe` installs it; `win-x64.zip` runs without installing
+            - Mac: `mac-arm64.dmg` for Apple processors, `mac-x64.dmg` for Intel
+            - Linux: `.AppImage` or `.deb`
+
+            It is not signed with a paid certificate, so the system warns the first
+            time. Windows: "More info", then "Run anyway". Mac: open it once, then
+            System Settings, Privacy & Security, "Open Anyway".
+
+            **Python**: the `.whl` for your system, or from PyPI once it is there,
+            `pip install vertsix`

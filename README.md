@@ -108,9 +108,9 @@ other samples unnoticed.
 `app/` is the page as an app for the three systems, without the network.
 `.github/workflows/build.yml` builds both, installs them on every system, and
 compares samples there with known ones. To release: the same new version in
-`pyproject.toml`, `sixvertex/__init__.py` and `app/package.json`, then a tag
-`v1.2.3`, which makes a draft of a release with everything in it. Publishing that
-sends the Python files to PyPI (`.github/workflows/pypi.yml`).
+`pyproject.toml`, `sixvertex/__init__.py` and `app/package.json`, then on
+GitHub Actions, build, "Run workflow", which makes a draft of a release with
+everything in it. Publishing that makes the tag and sends the Python files to PyPI (`.github/workflows/pypi.yml`).
 
 ## Setup
 
