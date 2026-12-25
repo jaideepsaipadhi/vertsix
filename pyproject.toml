@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "vertsix"
-version = "1.1.0"
+version = "1.2.0"
 description = "Exact samples of the six-vertex model, in Python and on a page that runs offline"
 readme = "PACKAGE.md"
 requires-python = ">=3.9"

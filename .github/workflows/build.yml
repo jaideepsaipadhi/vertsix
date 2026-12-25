@@ -74,9 +74,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { os: windows-latest, args: "--win --x64" }
-          - { os: macos-latest, args: "--mac --arm64 --x64" }
-          - { os: ubuntu-latest, args: "--linux --x64" }
+          - { os: windows-latest, args: "--win --x64", engine: "win-x64" }
+          - { os: macos-latest, args: "--mac --arm64 --x64", engine: "mac-arm64 mac-x64" }
+          - { os: ubuntu-latest, args: "--linux --x64", engine: "linux-x64" }
     runs-on: ${{ matrix.os }}
     defaults: { run: { working-directory: app, shell: bash } }
     env: { CSC_IDENTITY_AUTO_DISCOVERY: "false" }
@@ -84,6 +84,10 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with: { node-version: 22 }
+      - uses: actions/setup-python@v6
+        with: { python-version: "3.13" }
+      - run: pip install ziglang==0.17.1
+      - run: python ../tools/native.py --engine ${{ matrix.engine }}
       - run: npm ci
       - run: npm run pack -- ${{ matrix.args }}
       - name: Install it, and it draws samples that are known

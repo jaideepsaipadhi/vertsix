@@ -90,9 +90,14 @@
   // The server gives every file an address that changes with its contents, so
   // that a browser can keep it. The number is for a server that does not; bump
   // it with exact.wasm or the worker.
-  const LOCAL_VERSION = "29";
+  const LOCAL_VERSION = "30";
   const addressOf = (file) =>
     `${file}?v=${(window.FILE_VERSIONS || {})[file] || LOCAL_VERSION}`;
+  // The app has a faster program for these workers to ask ("the engine of the
+  // app" in exact-worker.js).
+  let engine = !!window.VERTSIX_ENGINE;
+  const samplerWorker = () =>
+    new Worker(addressOf("exact-worker.js") + (engine ? "&engine=1" : ""));
   const CREW_N = 300;                    // the same for an approximate one
   const LOCAL_MAX_CFTP_N = 1024, LOCAL_MAX_AZTEC_N = 4096;
   let localModule = null;
@@ -102,8 +107,7 @@
   // than most samples do, and one keeps the tables of the sequential method.
   const idleWorkers = [];
   function takeWorker() {
-    return idleWorkers.pop() ||
-           new Worker(addressOf("exact-worker.js"));
+    return idleWorkers.pop() || samplerWorker();
   }
   // done: whether it is at rest, or in the middle of work nobody wants
   function returnWorker(worker, done) {
@@ -239,8 +243,11 @@
         return frame;
       });
     return new Promise((resolve, reject) => {
-      const shared = (method === "cftp-bits" && n >= TEAM_N ||
-                      method === "grown" && n >= CREW_N) && takeTeam();
+      const large = method === "cftp-bits" && n >= TEAM_N ||
+                    method === "grown" && n >= CREW_N;
+      const shared = large && !engine && takeTeam();
+      if (large && engine)
+        task.threads = Math.min(16, navigator.hardwareConcurrency || 1);
       const worker = shared ? shared.leader : takeWorker();
       let stopCard = null, byCard = false;
       const job = { end(settle, value) {
@@ -269,7 +276,11 @@
       worker.onmessage = ({ data }) => {
         if (data.progress) advance(data.progress);
         else if (data.error) job.end(reject, new Error(data.error));
-        else finish(data.done);
+        else {
+          // it did without: then the threads of the page are the faster ones
+          if (large && !shared && !data.done.info.engine) engine = false;
+          finish(data.done);
+        }
       };
       worker.onerror = (e) => {
         e.preventDefault();

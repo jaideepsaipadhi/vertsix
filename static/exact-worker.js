@@ -840,6 +840,114 @@ function* drawRun(x, job, seed, count) {
   }
 }
 
+// --- the engine of the app ------------------------------------------------
+// The app has the same C as a program of its own (engine/engine.c, which says what
+// goes to and fro; app/engine.js runs it), faster than a page can be. The samples
+// are the same, so if anything is wrong with it, the module here goes on from the
+// sample where it stopped.
+let engineHere = typeof location !== "undefined" && typeof fetch !== "undefined" &&
+                 /[?&]engine=1/.test(location.search);
+const ENGINE_METHODS = ["cftp-bits", "shuffle-bits", "grown"];
+
+// Samples of the job from each of the seeds, or `count` of a run from the one.
+async function* samples(x, job, seeds, count = 0, progress = () => {}) {
+  let k = 0;
+  // shuffling takes no longer than bringing the samples here
+  if (engineHere && (job.method === "cftp-bits" || job.method === "grown")) {
+    try {
+      for await (const got of fromEngine(job, seeds, count, progress)) {
+        k++;
+        yield got;
+      }
+      return;
+    } catch (err) {
+      if (err.final) throw err;
+      engineHere = false;
+    }
+  }
+  if (count) {
+    for (const got of drawRun(x, job, seeds[0], count)) if (k-- <= 0) yield got;
+  } else for (; k < seeds.length; k++)
+    yield draw(x, { ...job, seed: seeds[k] }, progress);
+}
+
+function engineRequest({ n, w, method, edge, region, program = 6 }, seeds, count) {
+  const N = (n + 1) * (n + 1), bits = method === "cftp-bits";
+  const ends = !bits ? null : region || (edge ? extremesOf(n, edge) : null);
+  let gap = n;                       // of the two extremes, where they are widest
+  if (ends) {
+    gap = 1;
+    for (let k = 0; k < N; k++) gap = Math.max(gap, ends.hi[k] - ends.lo[k]);
+  }
+  const out = new ArrayBuffer(64 + 20 * seeds.length +
+                              (ends ? 4 * N + (region ? N : 0) : 0));
+  const head = new DataView(out);
+  [0x36787476, ENGINE_METHODS.indexOf(method), n, program, seeds.length, count,
+   runSteps(n), !ends ? 0 : region ? 2 : 1,
+   bits ? firstBlocks(gap, w, edge ? 0.6 : 1) : 1, MOST_SWEEPS / BLOCK]
+    .forEach((v, k) => head.setUint32(4 * k, v, true));
+  [w.a1 * w.a2, w.b1 * w.b2, w.c1 * w.c2]
+    .forEach((v, k) => head.setFloat64(40 + 8 * k, v, true));
+  let at = 64;
+  for (const seed of seeds) {
+    const words = seedWords(normaliseSeed(seed));
+    [words.length, ...words].forEach((v, k) => head.setUint32(at + 4 * k, v, true));
+    at += 20;
+  }
+  if (ends) {
+    for (const h of [ends.lo, ends.hi])
+      for (let k = 0; k < N; k++, at += 2) head.setInt16(at, h[k], true);
+    if (region) new Uint8Array(out, at).set(region.fixed);
+  }
+  return out;
+}
+
+async function* fromEngine(job, seeds, count, progress) {
+  const res = await fetch(`engine?threads=${job.threads || 1}`,
+                          { method: "POST", body: engineRequest(job, seeds, count) });
+  if (!res.ok) throw new Error("no engine");
+  const reader = res.body.getReader();
+  let chunk = new Uint8Array(0), from = 0, k = 0;
+  const read = async (length) => {
+    const out = new Uint8Array(length);
+    for (let have = 0; have < length;) {
+      if (from === chunk.length) {
+        const { value, done } = await reader.read();
+        if (done) throw new Error("the engine stopped");
+        chunk = value;
+        from = 0;
+      }
+      const some = Math.min(length - have, chunk.length - from);
+      out.set(chunk.subarray(from, from + some), have);
+      have += some;
+      from += some;
+    }
+    return out.buffer;
+  };
+  const N = (job.n + 1) * (job.n + 1);
+  for (;;) {
+    const [type, length] = new Uint32Array(await read(8));
+    const body = await read(length);
+    if (type === 4) break;
+    if (type === 1) {
+      const [done, T, attempts] = new Float64Array(body);
+      progress({ done, T, attempts });
+    } else if (type === 2) {
+      const [sweeps, attempts] = new Uint32Array(body, 0, 2);
+      const seed = Number(normaliseSeed(seeds[count ? 0 : k]));
+      yield { H: new Int16Array(body, 8, N), info: job.method === "grown"
+        ? { method: "grown", program: job.program || 6, seed, engine: true }
+        : { sweeps, attempts, method: job.method, seed, engine: true } };
+      k++;
+    } else {
+      const err = new Error(new TextDecoder().decode(body));
+      err.final = /coalesce/.test(err.message);
+      throw err;
+    }
+  }
+  if (k !== (count || seeds.length)) throw new Error("the engine stopped");
+}
+
 function canGrow(w) {
   const A = w.a1 * w.a2, B = w.b1 * w.b2, C = w.c1 * w.c2;
   const a = Math.sqrt(A), b = Math.sqrt(B), c = Math.sqrt(C);
@@ -878,22 +986,27 @@ class Tally {
   // The memory moves when it grows, so a view is good for one use.
   view(T, at, length) { return new T(this.x.memory.buffer, at, length); }
 
-  // Returns the sample, and its row of the per-sample table: vertices of each
+  // Returns the first sample, and for each its row of the per-sample table: vertices of each
   // type, height at the centre, frozen stretch, height at the far corner, and
   // the sum of the heights inside.
-  add(seed) {
-    const got = draw(this.x, { ...this.job, seed });
-    return { got, row: this.record(got.H) };
+  async add(seeds) {
+    const rows = [];
+    let first = null;
+    for await (const got of samples(this.x, this.job, seeds)) {
+      first = first || got;
+      rows.push(this.record(got.H));
+    }
+    return { first, rows };
   }
 
   // The samples of one run, and where its lines go down. The sums over a run,
   // squared, are added up as well: the variance needs them (setAverages).
-  run(seed, count, tell) {
+  async run(seed, count, tell) {
     const { n } = this.job, N = (n + 1) * (n + 1), rows = [];
     const before = this.view(Float64Array, this.sum, N).slice();
     const lines = this.lines && this.lines.slice();
     let first = null, told = performance.now(), quiet = 0;
-    for (const got of drawRun(this.x, this.job, seed, count)) {
+    for await (const got of samples(this.x, this.job, [seed], count)) {
       first = first || got;
       rows.push(this.record(got.H));
       quiet++;
@@ -1032,19 +1145,13 @@ if (typeof self !== "undefined" && typeof window === "undefined") {
         return;
       }
       if (e.data.tally === "add") {
-        const rows = [];
-        let first;
-        e.data.seeds.forEach((seed, k) => {
-          const { got, row } = tally.add(seed);
-          rows.push(row);
-          if (e.data.from + k === 0) first = got;
-        });
-        self.postMessage({ added: rows, first });
+        const { first, rows } = await tally.add(e.data.seeds);
+        self.postMessage({ added: rows, first: e.data.from === 0 ? first : undefined });
         return;
       }
       if (e.data.tally === "run") {
         const { seed, count, from } = e.data;
-        const got = tally.run(seed, count, some => self.postMessage({ some }));
+        const got = await tally.run(seed, count, some => self.postMessage({ some }));
         self.postMessage({ added: got.rows, lines: got.lines,
                            first: from === 0 ? got.first : undefined });
         return;
@@ -1052,7 +1159,7 @@ if (typeof self !== "undefined" && typeof window === "undefined") {
       if (e.data.run) {                 // the samples themselves
         const { seed, count } = e.data.run;
         let at = 0;
-        for (const got of drawRun(exports, e.data, seed, count))
+        for await (const got of samples(exports, e.data, [seed], count))
           self.postMessage({ done: got, at: at++, more: at < count });
         return;
       }
@@ -1062,8 +1169,8 @@ if (typeof self !== "undefined" && typeof window === "undefined") {
         self.postMessage({ closed }, Object.values(closed).map(a => a.buffer));
         return;
       }
-      const got = draw(exports, e.data, progress);
-      self.postMessage({ done: got }, [got.H.buffer]);
+      for await (const got of samples(exports, e.data, [e.data.seed], 0, progress))
+        self.postMessage({ done: got }, [got.H.buffer]);
     } catch (err) {
       self.postMessage({ error: err.message });
     }

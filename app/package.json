@@ -1,7 +1,7 @@
 {
   "name": "vertsix",
   "productName": "vertsix",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Exact samples of the six-vertex model",
   "author": "Jaideep Sai Padhi <jpadhi@purdue.edu>",
   "license": "MIT",
@@ -25,10 +25,20 @@
     },
     "files": [
       "main.js",
+      "engine.js",
       "preload.js",
       "self-test.js",
       "known.json",
       "page/**"
+    ],
+    "extraResources": [
+      {
+        "from": "../build/engine/${os}-${arch}",
+        "to": "engine",
+        "filter": [
+          "engine-*"
+        ]
+      }
     ],
     "electronLanguages": [
       "en-US",

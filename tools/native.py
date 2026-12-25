@@ -1,6 +1,8 @@
 """Build the C parts for every system, from any one of them.
 
-    python tools/native.py [target ...]        into build/native/<target>/
+    python tools/native.py [target ...]            into build/native/<target>/
+    python tools/native.py --engine [target ...]   the app's engine/engine.c, into
+                                                   build/engine/<target>/
 
 Uses zig as a C compiler (pip install ziglang), which carries what it needs for
 all of them. The flags that decide the numbers are those of sixvertex/_cbuild.
@@ -48,6 +50,27 @@ def compile_one(target, name, source, level):
         raise SystemExit(f"{target} {name} {level}:\n{got.stderr}")
 
 
+def build_engine(targets):
+    def one(job):
+        target, level = job
+        zig, _, _, levels = TARGETS[target]
+        exe = ".exe" if target.startswith("win") else ""
+        out = ROOT / "build" / "engine" / target / f"engine-{level}{exe}"
+        out.parent.mkdir(parents=True, exist_ok=True)
+        cmd = [sys.executable, "-m", "ziglang", "cc", "-target", zig,
+               "-O3", "-ffp-contract=off", "-funroll-loops", "-fno-sanitize=undefined",
+               *([f"-march={levels[level]}"] if levels[level] else []), "-s",
+               str(ROOT / "engine" / "engine.c"), "-o", str(out),
+               *([] if exe else ["-lm", "-lpthread"])]
+        got = subprocess.run(cmd, capture_output=True, text=True)
+        if got.returncode:
+            raise SystemExit(f"engine {target} {level}:\n{got.stderr}")
+        for extra in out.parent.glob("*.pdb"):
+            extra.unlink()
+    with concurrent.futures.ThreadPoolExecutor(os.cpu_count()) as pool:
+        list(pool.map(one, [(t, v) for t in targets for v in TARGETS[t][3]]))
+
+
 def build(targets):
     jobs = []
     for target in targets:
@@ -72,4 +95,7 @@ def build(targets):
 
 
 if __name__ == "__main__":
-    build(sys.argv[1:] or list(TARGETS))
+    if sys.argv[1:2] == ["--engine"]:
+        build_engine(sys.argv[2:] or list(TARGETS))
+    else:
+        build(sys.argv[1:] or list(TARGETS))

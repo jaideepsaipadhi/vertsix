@@ -1,8 +1,9 @@
 // The page of vertsix.com in a window of its own. Everything is in the app: it
 // never asks the network for anything.
-const { app, BrowserWindow, Menu, clipboard, dialog, net, protocol, shell } =
+const { app, BrowserWindow, Menu, clipboard, dialog, net, protocol, session, shell } =
   require("electron");
 const fs = require("fs"), path = require("path"), { pathToFileURL } = require("url");
+const engine = require("./engine.js");
 
 const HOME = "https://www.vertsix.com/";
 const NEWS = "https://github.com/jaideepsaipadhi/vertsix/releases";
@@ -13,6 +14,9 @@ for (const no of ["disable-component-update", "disable-background-networking",
                   "disable-domain-reliability"])
   app.commandLine.appendSwitch(no);
 app.commandLine.appendSwitch("dns-prefetch-disable");
+// Whatever else it may think of asking for, it finds no address in the world.
+app.commandLine.appendSwitch("host-resolver-rules", "MAP * ~NOTFOUND");
+app.commandLine.appendSwitch("no-proxy-server");
 
 // Pages of this scheme count as secure, which shared memory and the clipboard need.
 protocol.registerSchemesAsPrivileged([{ scheme: "vertsix-app", privileges: {
@@ -20,6 +24,7 @@ protocol.registerSchemesAsPrivileged([{ scheme: "vertsix-app", privileges: {
 
 async function serve(request) {
   const name = decodeURIComponent(new URL(request.url).pathname).slice(1) || "index.html";
+  if (name === "engine") return engine.answer(request);
   const file = path.normalize(path.join(PAGE, name));
   if (!file.startsWith(PAGE + path.sep) || !fs.existsSync(file) ||
       !fs.statSync(file).isFile())
@@ -35,7 +40,8 @@ async function serve(request) {
   if (name !== "index.html") return new Response(got.body, { headers });
   // copied links lead to the site, where others can open them
   const text = (await got.text()).replace("</head>",
-    `<script>window.VERTSIX_HOME = "${HOME}";</script>\n</head>`);
+    `<script>window.VERTSIX_HOME = "${HOME}"; ` +
+    `window.VERTSIX_ENGINE = ${await engine.file !== null};</script>\n</head>`);
   return new Response(text, { headers });
 }
 
@@ -161,6 +167,7 @@ else {
     if (app.isReady()) show(pictureOf(url)); else early = pictureOf(url);
   });
   app.whenReady().then(() => {
+    session.defaultSession.setSpellCheckerEnabled(false);   // it fetches a dictionary
     protocol.handle("vertsix-app", serve);
     if (app.isPackaged) app.setAsDefaultProtocolClient("vertsix");
     Menu.setApplicationMenu(menu());

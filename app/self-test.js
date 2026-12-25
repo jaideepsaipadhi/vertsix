@@ -6,6 +6,11 @@ const crypto = require("crypto"), fs = require("fs"), os = require("os"),
 // tests/test_vertsix.py draws the same with the Python package.
 const W = "&a1=1&a2=1&b1=1&b2=1.2&c1=1.6&c2=1.7&seed=11";
 const KNOWN = require("./known.json");
+const AVERAGE = "v=2&model=dwbc&n=60&average=60", KNOWN_MEAN = "1046.40";
+const { app } = require("electron"), engine = require("./engine.js");
+const until = async (what) => {
+  while (!what()) await new Promise(r => setTimeout(r, 20));
+};
 
 module.exports = async (open, bad, good) => {
   // a Windows program with a window has no console: then to a file as well
@@ -16,6 +21,7 @@ module.exports = async (open, bad, good) => {
   };
   setTimeout(() => { say("FAILED: it took too long"); bad(); }, 120000);
   try {
+    const there = await engine.file;
     const win = open(), page = win.webContents;
     await new Promise(r => page.once("did-finish-load", r));
     const run = (code) => page.executeJavaScript(code, true);
@@ -48,6 +54,39 @@ module.exports = async (open, bad, good) => {
       say(`${got === want ? "right" : "WRONG"} ${took} ms  ${link}`);
       if (got !== want) throw new Error(`${got} for ${want}`);
     }
+    // An average, by many at a time, and one stopped in the middle.
+    const status = (t) => wait(`document.getElementById('hud-status').textContent === '${t}'`);
+    const go = (hash) => run(`document.getElementById('hud-status').textContent = "";
+                              location.hash = ${JSON.stringify(hash)}; 0`);
+    const text = () => run("document.getElementById('exact-info').textContent");
+    let start = Date.now();
+    await go("#" + AVERAGE + W);
+    await status("average of 60 exact samples");
+    const mean = (await text()).match(/sample: ([\d.]+)/)[1];
+    say(`${mean === KNOWN_MEAN ? "right" : "WRONG"} ${Date.now() - start} ms  ${AVERAGE}`);
+    if (mean !== KNOWN_MEAN) throw new Error(`${mean} for ${KNOWN_MEAN}`);
+    await go("#v=2&model=dwbc&n=200&average=2000" + W);
+    await wait("/ of 2000/.test(document.getElementById('btn-average').textContent)");
+    if (there) await until(() => engine.running() > 0);
+    await run("document.getElementById('btn-stop').click(); 0");
+    await status("ready");
+    await until(() => engine.running() === 0);
+    say("right  stopped");
+    // The engines die in the middle, and the page goes on without them.
+    if (there) {
+      await go("#" + AVERAGE + W);
+      await until(() => engine.running() > 0);
+      engine.kill();
+      await status("average of 60 exact samples");
+      const again = (await text()).match(/sample: ([\d.]+)/)[1];
+      say(`${again === KNOWN_MEAN ? "right" : "WRONG"}  without the engine half way`);
+      if (again !== KNOWN_MEAN) throw new Error(`${again} for ${KNOWN_MEAN}`);
+    }
+    // and that it was the engine, where there is one
+    say(`engine: ${there ? path.basename(there) : "none"}, answers: ${engine.answered}`);
+    if (app.isPackaged && process.env.VERTSIX_ENGINE !== "0" && !there)
+      throw new Error("the engine is not there");
+    if (there && !engine.answered) throw new Error("the engine was not used");
     say("all right");
     good();
   } catch (e) {
