@@ -21,7 +21,6 @@
 #ifdef _WIN32
 #include <fcntl.h>
 #include <io.h>
-#include <windows.h>
 #else
 #include <pthread.h>
 #include <time.h>
@@ -59,6 +58,22 @@ static void give_all(void) { while (kept.next != &kept) give(kept.next + 1); }
 
 #include "../sixvertex/_loops.c"         /* which includes _bits.c */
 #include "../sixvertex/_cpu.c"
+_Static_assert(PLANES == 10, "a seed names a sample of this many planes");
+
+/* Only now: windows.h has names of its own, one of them PLANES, which the
+ * samplers would take for theirs. */
+#undef malloc
+#undef calloc
+#undef free
+#ifdef _WIN32
+#define WIN32_LEAN_AND_MEAN
+#define NOGDI
+#define NOMINMAX
+#include <windows.h>
+#endif
+#define malloc take
+#define calloc take0
+#define free give
 
 /* --- wasm/team.c, on threads of the system -------------------------------- */
 #define EXPORT(name) static __attribute__((unused))
