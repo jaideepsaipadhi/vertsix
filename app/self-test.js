@@ -19,12 +19,22 @@ module.exports = async (open, bad, good) => {
     process.stdout.write(text + "\n");
     if (log) fs.appendFileSync(log, text + "\n");
   };
-  setTimeout(() => { say("FAILED: it took too long"); bad(); }, 120000);
+  let shown = async () => "";
+  setTimeout(async () => {
+    const late = new Promise(r => setTimeout(r, 5000, "no answer"));
+    const now = await Promise.race([late, shown().catch(e => e.message)]);
+    say(`FAILED: it took too long; engines at work: ${engine.running()}, ` +
+        `answers: ${engine.answered}, shows: ${now}`);
+    bad();
+  }, app.runningUnderARM64Translation ? 600000 : 120000);
   try {
     const there = await engine.file;
     const win = open(), page = win.webContents;
     await new Promise(r => page.once("did-finish-load", r));
     const run = (code) => page.executeJavaScript(code, true);
+    shown = () => run("document.getElementById('hud-status').textContent + ' / ' + " +
+                      "document.getElementById('btn-average').textContent + ' / ' + " +
+                      "document.getElementById('exact-info').textContent");
     const wait = async (code) => {
       while (!await run(code)) await new Promise(r => setTimeout(r, 50));
     };

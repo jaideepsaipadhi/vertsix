@@ -97,12 +97,14 @@ jobs:
             rm -f test.log; status=0
             "$@" --self-test || status=$?
             cat test.log
+            echo "::notice::engine ${VERTSIX_ENGINE:-1}, status $status: $(tr '\n' ' ' < test.log)"
             grep -q "all right" test.log && [ $status = 0 ]
           }
+          twice() { VERTSIX_ENGINE=0 try "$@"; try "$@"; }     # and without its engine
           case "$RUNNER_OS" in
           Windows)
             powershell -Command "Start-Process -Wait (Get-Item dist/vertsix-*.exe).FullName /S"
-            try "$LOCALAPPDATA/Programs/vertsix/vertsix.exe" ;;
+            twice "$LOCALAPPDATA/Programs/vertsix/vertsix.exe" ;;
           macOS)
             for f in dist/*.dmg; do
               echo "$f"
@@ -114,12 +116,12 @@ jobs:
               hdiutil detach -force "$PWD/disk"
               said=$(codesign --verify --deep --strict copied.app 2>&1) ||
                 echo "::error::$f codesign: $(echo "$said" | tr '\n' ' ')"
-              try copied.app/Contents/MacOS/vertsix ||
+              twice copied.app/Contents/MacOS/vertsix ||
                 { echo "::error::$f status $status: $(tr '\n' ' ' < test.log)"; exit 1; }
             done ;;
           Linux)
             sudo apt-get install -y ./dist/vertsix-*.deb
-            try xvfb-run -a vertsix --no-sandbox ;;
+            twice xvfb-run -a vertsix --no-sandbox ;;
           esac
       - uses: actions/upload-artifact@v5
         with:
