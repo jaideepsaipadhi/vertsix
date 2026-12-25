@@ -151,8 +151,8 @@ def test_the_team_is_free_again_after_the_card_wins(browser, base_url):  # noqa:
     """The card is made to win by holding back what the leader says."""
     p = opened(browser, base_url, edits=[
         ("const TEAM_N = 160;", "const TEAM_N = 64;"),
-        ("        else finish(data.done);\n",
-         "        else if (!window.deaf) finish(data.done);\n")],
+        ("          finish(data.done);\n",
+         "          if (!window.deaf) finish(data.done);\n")],
         init="Object.defineProperty(navigator, 'hardwareConcurrency',"
              "{ get: () => 3 });")
     p.size(75)

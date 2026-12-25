@@ -90,7 +90,7 @@
   // The server gives every file an address that changes with its contents, so
   // that a browser can keep it. The number is for a server that does not; bump
   // it with exact.wasm or the worker.
-  const LOCAL_VERSION = "31";
+  const LOCAL_VERSION = "32";
   const addressOf = (file) =>
     `${file}?v=${(window.FILE_VERSIONS || {})[file] || LOCAL_VERSION}`;
   // The app has a faster program for these workers to ask ("the engine of the
@@ -939,6 +939,10 @@
     // on every slider move and would undo that.
     updateGrowButton();
     btnExact.disabled = !safe || exactInFlight || isStochastic() || isDomain();
+    // The difference of two exact samples can be had where one can. This is the
+    // only place that says so: when each task did for itself, the button stayed
+    // off after the stochastic model or a domain, and on where it did nothing.
+    document.getElementById("btn-fluct").disabled = btnExact.disabled;
     updateAverageButton();
 
     // Warn when CFTP is valid but likely to be impractically slow.
@@ -3181,8 +3185,6 @@
       btnStop.style.display = "none";
       exactInFlight = false;
       busy = false;
-      // not simply back on: the model may have no such view
-      btnFluct.disabled = isStochastic() || isDomain();
       updateDeltaDisplay();
       catchUpWithSize();
     }
@@ -3852,8 +3854,6 @@
       btnAverage.textContent = "average over samples";
       btnStop.style.display = "none";
       exactInFlight = busy = false;
-      // not simply back on: the model may have no such view
-      btnFluct.disabled = isStochastic() || isDomain();
       updateDeltaDisplay();
       catchUpWithSize();
     }
@@ -4263,7 +4263,6 @@
       btnGrowth.disabled = false;
       btnGrowth.textContent = "how it grows with n";
       btnStop.style.display = "none";
-      btnFluct.disabled = isStochastic() || isDomain();
       updateDeltaDisplay();
       catchUpWithSize();
     }
@@ -4436,7 +4435,6 @@
       btnGrow.textContent = "fast approximate sample";
       btnStop.style.display = "none";
       exactInFlight = busy = false;
-      btnFluct.disabled = isStochastic() || isDomain();
       updateDeltaDisplay();
       catchUpWithSize();
     }

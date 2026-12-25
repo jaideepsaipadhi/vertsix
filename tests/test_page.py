@@ -2993,3 +2993,28 @@ def test_samples_after_a_link_are_new_ones(local_page):
     assert p.page.evaluate("document.getElementById('seed-note').offsetParent !== null")
     p.click("btn-random")
     assert shows(p, "seed") == ""
+
+
+def test_fluctuations_can_be_had_wherever_a_sample_can(local_page):
+    """After the stochastic model or a domain the button stayed off for good; and
+    where no exact sample can be had it was on, and did nothing."""
+    p = local_page
+    for model, button in (("stochastic", "btn-stoch"), ("domain", "btn-domain")):
+        p.page.select_option("#model", model)
+        p.click(button)
+        settle_any(p)
+        assert p.disabled("btn-fluct")
+        p.page.select_option("#model", "dwbc")
+        time.sleep(0.4)
+        assert not p.disabled("btn-exact") and not p.disabled("btn-fluct")
+    p.set("n", 100)
+    p.set("a1-weight", 3)
+    time.sleep(0.4)
+    assert p.disabled("btn-exact") and p.disabled("btn-fluct")
+
+
+def settle_any(p):
+    time.sleep(0.2)
+    p.page.wait_for_function("!/\\.\\.\\.$/.test(document.getElementById("
+                             "'hud-status').textContent)")
+    time.sleep(0.2)

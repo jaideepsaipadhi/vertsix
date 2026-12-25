@@ -43,6 +43,7 @@ import math
 import pathlib
 import os
 import sys
+import time
 from itertools import product
 
 import numpy as np
@@ -6675,6 +6676,11 @@ def test_the_documented_size_limits_are_the_enforced_ones():
     def post(path, body, n):
         d = dict(body)
         d["n"] = n
+        # the limit on jobs at a time is another matter
+        end = time.time() + 60
+        while time.time() < end and any(
+                server._jobs.get(k, {}).get("status") == "running" for k in started):
+            time.sleep(.02)
         if path == "/api/domain/start" and n >= 6:
             d["x_cuts"] = [max(1, n // 3), max(2, 2 * n // 3)]
             d["y_cuts"] = [max(1, n // 3), max(2, 2 * n // 3)]
