@@ -1,7 +1,7 @@
 {
   "name": "vertsix",
   "productName": "vertsix",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "description": "Exact samples of the six-vertex model",
   "author": "Jaideep Sai Padhi <jpadhi@purdue.edu>",
   "license": "MIT",

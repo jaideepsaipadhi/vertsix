@@ -1156,6 +1156,7 @@ def test_an_old_delta_zero_link(browser, base_url):
     wait_drawn(q, "domino shuffling")
     assert (table(q.download("btn-save-heights"))
             == free_fermion_sample(30, w, 1, master_seed=7)[0]).all()
+    q.set("seed", 7)
     q.sample()
     from sixvertex import shuffle_sample
     assert (table(q.download("btn-save-heights"))
@@ -1176,6 +1177,7 @@ def test_an_old_link_draws_the_old_picture(browser, base_url, local):
             == cftp_sample(20, w, master_seed=7)[0]).all()
     url, text = link_of(q)
     assert url.endswith(OLD) and "bit sampler" not in text
+    q.set("seed", 7)
     q.sample()
     assert (table(q.download("btn-save-heights"))
             == bits_sample(20, w, 7)[0]).all()
@@ -2929,3 +2931,65 @@ def test_where_to_get_the_app_and_the_package(browser, base_url):
     tab.wait_for_function("document.documentElement.dataset.exact === 'browser'")
     assert not tab.is_visible("#get-it-section") and not tab.is_visible("header .get-it")
     tab.close()
+
+
+def shows(p, el):
+    return p.page.evaluate("id => document.getElementById(id).value", el)
+
+
+def settle(p):
+    p.page.wait_for_timeout(150)
+    p.page.wait_for_function("document.getElementById('btn-stop').style.display === "
+                            "'none' && document.getElementById('btn-exact').disabled"
+                            " === false")
+    p.page.wait_for_timeout(150)
+
+
+def picture(p):
+    return p.page.evaluate("document.querySelector('canvas').toDataURL()")
+
+
+def test_a_sample_after_fluctuations_is_what_is_shown(local_page):
+    """Reported by V. Gorin: the difference of two samples stayed on screen after
+    another sample was drawn, with that one's name on it."""
+    p = local_page
+    for change in (None, ("c", 3), ("n", 30), ("n", 12)):
+        p.set("seed", 7)
+        p.click("btn-fluct")
+        settle(p)
+        assert shows(p, "viewmode") == "fluct"
+        if change and change[0] == "n":
+            p.set("n", change[1])
+        elif change:
+            p.set("c1-weight", change[1])
+        p.set("seed", 8)
+        p.click("btn-exact")
+        settle(p)
+        assert shows(p, "viewmode") == "height"
+        assert p.page.evaluate("document.getElementById('opt-fluct').disabled")
+        got = picture(p)
+        p.click("btn-exact")
+        settle(p)
+        assert picture(p) == got, change
+
+
+def test_samples_after_a_link_are_new_ones(local_page):
+    """Reported by V. Gorin: "exactly the same picture all the time". The seed of
+    a link or an example stayed in the box."""
+    p = local_page
+    p.page.evaluate(f"location.hash = '#{GOOD}'")
+    settle(p)
+    assert shows(p, "seed") == ""
+    seen = {picture(p)}
+    for _ in range(3):
+        p.click("btn-exact")
+        settle(p)
+        seen.add(picture(p))
+    assert len(seen) == 4
+    p.set("seed", 7)                      # one that was typed stays, and says so
+    p.click("btn-exact")
+    settle(p)
+    assert shows(p, "seed") == "7"
+    assert p.page.evaluate("document.getElementById('seed-note').offsetParent !== null")
+    p.click("btn-random")
+    assert shows(p, "seed") == ""

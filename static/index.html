@@ -10,7 +10,7 @@
 <link rel="icon" type="image/png" sizes="16x16" href="icons/favicon-16x16.png" />
 <link rel="apple-touch-icon" sizes="180x180" href="icons/apple-touch-icon.png" />
 <link rel="stylesheet" href="style.css?v=47" />
-<link rel="preload" href="exact.wasm?v=30" as="fetch" crossorigin />
+<link rel="preload" href="exact.wasm?v=31" as="fetch" crossorigin />
 </head>
 <body>
   <noscript>
@@ -297,6 +297,9 @@
             <label for="seed">seed <span class="hint">(blank = random)</span></label>
             <input type="text" id="seed" placeholder="e.g. 12345"
                    title="Fixing the seed makes a sample reproducible. For exact samples, the same seed, n and weights give the same configuration. For the in-browser chain it fixes the trajectory from each reset, so the same seed, n, weights and number of sweeps give the same state." />
+            <p class="note" id="seed-note" style="display:none">This seed gives the same
+              picture every time.
+              <button id="btn-random" title="Empty the box, so that every sample is a new one.">new random samples instead</button></p>
           </div>
           <p class="note" id="mixing-badge" style="display:none;padding-left:0.6em;"></p>
           <p class="note" id="slow-exact-note" style="display:none;color:#e8a05c;"></p>
@@ -516,7 +519,7 @@
 <script src="arctic.js?v=1"></script>
 <script src="tracy-widom.js?v=1"></script>
 <script src="surface.js?v=1"></script>
-<script src="exact-worker.js?v=30"></script>
-  <script src="draw.js?v=116"></script>
+<script src="exact-worker.js?v=31"></script>
+  <script src="draw.js?v=117"></script>
 </body>
 </html>

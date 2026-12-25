@@ -90,7 +90,7 @@
   // The server gives every file an address that changes with its contents, so
   // that a browser can keep it. The number is for a server that does not; bump
   // it with exact.wasm or the worker.
-  const LOCAL_VERSION = "30";
+  const LOCAL_VERSION = "31";
   const addressOf = (file) =>
     `${file}?v=${(window.FILE_VERSIONS || {})[file] || LOCAL_VERSION}`;
   // The app has a faster program for these workers to ask ("the engine of the
@@ -1773,6 +1773,14 @@
     shown = record;
     // Any other picture replaces the averages along with it.
     if (!record.average) setAverages(null);
+    // And the difference of two samples: it used to stay on screen, with the new
+    // sample's name on it.
+    if (record.seed2 === undefined && fluctFrame) {
+      fluctFrame = null;
+      setFluctAvailable(false);
+      if (viewMode.value === "fluct") viewMode.value = "height";
+      draw();
+    }
     updateShownNote();
     if (arcticCheck.checked) draw();       // it was drawn for the last picture
     // The address bar names the picture on screen or nothing at all.
@@ -1950,6 +1958,19 @@
     draw();
   }
 
+  // A seed in the box is for good: say so, with a way out.
+  const seedBox = document.getElementById("seed");
+  function updateSeedNote() {
+    document.getElementById("seed-note").style.display =
+      currentSeed() === null ? "none" : "";
+  }
+  for (const kind of ["input", "change"]) seedBox.addEventListener(kind, updateSeedNote);
+  document.getElementById("btn-random").addEventListener("click", () => {
+    seedBox.value = "";
+    updateSeedNote();
+  });
+  updateSeedNote();                    // a browser may have kept what was in it
+
   const examples = document.getElementById("examples");
   examples.addEventListener("change", () => {
     const link = examples.value;
@@ -2024,7 +2045,7 @@
                                           DOMAIN_I[u][v] ? "true" : "false");
         }
     }
-    document.getElementById("seed").value = get("seed");
+    seedBox.value = get("seed");
     if (average !== null) {
       averageCount.value = average;
       averageKind.value = ["runs", "grown"].includes(q.get("draw"))
@@ -2067,6 +2088,10 @@
         olderProgram = false;                // it was for this picture only
         grownProgram = GROWN;
         if (namesPicture(hash)) applyView(hash);
+        // So was its seed. Left in the box, it would have every sample asked for
+        // from now on be this one again.
+        if (seedBox.value === q.get("seed")) seedBox.value = "";
+        updateSeedNote();
       })();
     } catch (e) {
       olderProgram = false;
