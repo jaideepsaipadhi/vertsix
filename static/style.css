@@ -454,7 +454,7 @@ button.exact:disabled {
 .note strong { color: var(--accent-soft); }
 
 @media (max-height: 48em) {
-  .note:not(#exact-gate-note):not(#ordered-regime-note) { display: none; }
+  .note:not(#exact-gate-note):not(#ordered-regime-note):not(#seed-note) { display: none; }
   .section-title { padding-bottom: 0.15em; font-size: 0.68em; }
   .field label { font-size: 0.78em; }
   .field { margin-bottom: 0.05em; }
